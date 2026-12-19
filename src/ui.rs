@@ -291,6 +291,11 @@ impl Ui {
         }
     }
 
+    /// Counts the pictures drawn.
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
     /// For how long the mouse has been still.
     pub fn rest(&self) -> f64 {
         (self.now - self.rested.1).max(0.0)

@@ -14,8 +14,8 @@ use crate::screens;
 use crate::ui::{Cursor, Ui, id};
 use std::time::Instant;
 
-const JUMP: f64 = 0.78;
-const STAGGER: f64 = 0.045;
+pub const JUMP: f64 = 0.78;
+pub const STAGGER: f64 = 0.045;
 
 struct Row {
     y: f32,
@@ -82,6 +82,12 @@ fn spring(t: f64) -> f64 {
     (1.0 - (1.0 + K * t) * (-K * t).exp()) / (1.0 - (1.0 + K) * (-K).exp())
 }
 
+/// How much of its way something still has in front of it (1..0), `secs` after it set off.
+pub fn way_left(secs: f64) -> f32 {
+    let t = secs / JUMP;
+    if t <= 0.0 { 1.0 } else if t >= 1.0 { 0.0 } else { 1.0 - spring(t) as f32 }
+}
+
 fn smooth(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
@@ -90,8 +96,7 @@ fn smooth(x: f32) -> f32 {
 impl LyricView {
     fn shift(&self, i: usize, now: f64) -> f32 {
         let Some((from, start)) = self.jumps.get(i).copied() else { return 0.0 };
-        let t = (now - start) / JUMP;
-        if t <= 0.0 { from } else if t >= 1.0 { 0.0 } else { from * (1.0 - spring(t) as f32) }
+        from * way_left(now - start)
     }
 
     fn lay(&mut self, ui: &mut Ui, lines: &[Line], l: &Look, w: f32) {

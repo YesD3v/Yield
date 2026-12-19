@@ -32,6 +32,7 @@ mod opus;
 mod outline;
 mod overlays;
 mod place;
+mod queue;
 mod releases;
 mod screens;
 mod settings;

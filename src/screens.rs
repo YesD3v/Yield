@@ -51,7 +51,7 @@ pub struct Stage {
     wave: Wave,
     library: (u64, Arc<Vec<LibItem>>),
     pub main: Rect,
-    queue_seen: u64,
+    queue: crate::queue::QueueView,
     accent: Option<Color>,
     /// The tiles' outlines while speed and effects are open, for where they were worked out.
     tiles: Option<(crate::outline::Corner, f32, Tiles)>,
@@ -415,7 +415,7 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
         }
         ui.clip(inner);
         if app.set.show_queue {
-            queue(app, ui, st, inner);
+            crate::queue::draw(app, ui, &mut st.queue, inner);
         } else {
             crate::lyric_view::side(app, ui, &mut st.side, inner);
         }
@@ -893,14 +893,6 @@ fn home(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
             ui.spinner(b.mid().0, b.mid().1, 7.5, p.text);
         } else if ui.glass_button(id("new picks"), &icons::ROUND, b, t("Get new picks"), false) {
             app.build_home_from(crate::app::dice());
-        }
-        if !app.stats.songs.is_empty() {
-            let hours = app.stats.seconds / 3600.0;
-            let much = if hours < 1.0 { tf("{0} min of music", &[&((hours * 60.0).round() as u32)]) } else { tf("{0}h of music", &[&format!("{hours:.0}")]) };
-            let f = Font::new(12.0, 500);
-            let a = format!("{} ", t("You've listened to"));
-            let n = ui.g.text(&a, rect(x + 2.0, top + 241.0, w, 18.0), &f, p.subtle).0;
-            ui.g.text(&format!("{}, {much}", tf("{0} songs", &[&app.stats.songs.len()])), rect(x + 2.0 + n, top + 241.0, w, 18.0), &f, p.text);
         }
     }
     let mut y = top + 278.0;
@@ -2068,169 +2060,6 @@ fn page_buttons(app: &mut App, ui: &mut Ui, page: &Page, songs: &[Song], mine: &
             app.open.filter = e;
         }
     }
-}
-
-// ---------------------------------------------------------------- the queue
-
-fn label(ui: &mut Ui, text: &str, x: f32, y: f32) {
-    let c = ui.p.faint;
-    ui.g.text(&t(text).to_uppercase(), rect(x, y, 260.0, 16.0), &Font::new(11.0, 700), c);
-}
-
-fn queue(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
-    let p = ui.p;
-    let coming = app.coming(400);
-    let played: Vec<Song> = app.history.iter().rev().cloned().collect();
-    let past = if played.is_empty() { 0.0 } else { 34.0 + played.len() as f32 * ROW };
-    let now_h = 34.0 + 68.0;
-    let tall = 8.0 + past + now_h + 44.0 + coming.len().max(1) as f32 * ROW + 16.0;
-    let sid = Ui::scroll_id("queue", false);
-    // Opens on the playing song: scroll up to go back.
-    let seen = id((app.current.as_ref().map(|s| s.key()), played.len()));
-    if st.queue_seen != seen {
-        let first = st.queue_seen == 0;
-        st.queue_seen = seen;
-        ui.scrolls.entry(sid).or_default().max = tall;
-        ui.scroll_to(sid, past, first);
-    }
-    let off = ui.scroll(sid, r, tall.max(r.h + past));
-    let (x, w) = (r.x + 10.0, r.w - 20.0);
-    let mut y = r.y + 8.0 - off;
-    let fill = ui.p.raised;
-    ui.slide(id("queue list"), (x, y), fill, false);
-    if past > 0.0 {
-        label(ui, "Recently played", x + 6.0, y + 10.0);
-        y += 34.0;
-        for (n, s) in played.iter().enumerate() {
-            let b = rect(x, y + n as f32 * ROW, w, ROW);
-            if ui.sees(&b) && queue_row(app, ui, s, id(("past", n)), b, 0.55, false) {
-                app.play_list_one(s.clone());
-            }
-        }
-        y += played.len() as f32 * ROW;
-    }
-    label(ui, "Now playing", x + 6.0, y + 12.0);
-    y += 34.0;
-    if let Some(s) = app.current.clone() {
-        let b = rect(x, y, w, 68.0);
-        ui.g.fill(b, 12.0, p.raised);
-        song_cover(app, ui, &s, rect(b.x + 8.0, b.y + 8.0, 52.0, 52.0), 8.0);
-        ui.g.text(&s.title, rect(b.x + 72.0, b.y + 14.0, w - 112.0, 20.0), &Font::new(14.0, 700), p.accent);
-        ui.g.text(&s.artist, rect(b.x + 72.0, b.y + 36.0, w - 112.0, 18.0), &Font::new(12.0, 500), p.subtle);
-        if app.playing() {
-            ui.g.icon(&icons::VOLUME, rect(b.right() - 32.0, b.y, 24.0, b.h), 14.0, p.accent);
-        }
-        if ui.hit(id("now card"), b).right {
-            let items = app.song_menu(&s, None);
-            app.show_menu(ui.mouse, items);
-        }
-    }
-    y += 68.0;
-    label(ui, "Up next", x + 6.0, y + 20.0);
-    if !coming.is_empty() {
-        if ui.icon_button(id("queue save"), &icons::PLAYLIST, rect(x + w - 60.0, y + 12.0, 28.0, 28.0), 13.0, t("Save the queue as a playlist"), false) {
-            let all = app.current.iter().cloned().chain(coming.iter().map(|c| c.0.clone())).collect();
-            app.edit_playlist(None, all);
-        }
-        if ui.icon_button(id("queue clear"), &icons::REMOVE, rect(x + w - 30.0, y + 12.0, 28.0, 28.0), 13.0, t("Clear the queue"), false) {
-            app.clear_queue();
-        }
-    } else {
-        ui.g.text(t("Nothing queued. Right-click a song to play it next or add it to the queue."), rect(x + 6.0, y + 46.0, w - 12.0, 40.0), &Font::new(12.0, 500).wrap(3), p.faint);
-    }
-    y += 44.0;
-    let held = app.drag_queue.filter(|h| h.0 < coming.len());
-    if held.is_some() && ui.is_down {
-        // Near the top or the bottom, the list goes on by itself.
-        let (up, down) = (r.y + 56.0 - ui.mouse.1, ui.mouse.1 - r.bottom() + 56.0);
-        let by = if up > 0.0 { -up } else { down.max(0.0) };
-        ui.nudge(sid, by.clamp(-90.0, 90.0) * 9.0 * ui.dt);
-    }
-    let target = held.map(|(_, grab)| (((ui.mouse.1 - grab - y) / ROW).round().max(0.0) as usize).min(coming.len() - 1));
-    // The same song can be in here more than once.
-    let mut times: HashMap<(String, bool), usize> = HashMap::new();
-    let mut lifted = None;
-    for (n, (s, queued, at)) in coming.iter().enumerate() {
-        let time = times.entry((s.key(), *queued)).or_default();
-        *time += 1;
-        let k = id(("next", s.key(), queued, *time)) & !0xF;
-        let mut to = n as f32 * ROW;
-        if let (Some((from, _)), Some(target)) = (held, target) {
-            if n == from {
-                lifted = Some((s, k));
-                continue; // drawn last, over the others
-            } else if from < n && n <= target {
-                to -= ROW;
-            } else if target <= n && n < from {
-                to += ROW;
-            }
-            to = ui.glide(k ^ 4, to, 200.0);
-        } else {
-            ui.glide(k ^ 4, to, 1.0);
-        }
-        let b = rect(x, y + to, w, ROW);
-        if !ui.sees(&b) {
-            continue;
-        }
-        let over = ui.inside(&b) && held.is_none();
-        if queue_row(app, ui, s, k ^ 1, b, 1.0, false) && held.is_none() {
-            app.play_coming(*queued, *at);
-        }
-        if held.is_none() && ui.holds(k ^ 1) && (ui.mouse.1 - ui.down_at.1).abs() > 5.0 {
-            app.drag_queue = Some((n, ui.down_at.1 - b.y));
-            ui.busy = true;
-        }
-        if over && ui.icon_button(k ^ 2, &icons::CLOSE, rect(b.right() - 34.0, b.y + 12.0, 28.0, 28.0), 11.0, t("Take it out of the queue"), false) {
-            app.take_out(*queued, *at);
-        }
-    }
-    if let (Some((s, k)), Some((_, grab))) = (lifted, held) {
-        let b = rect(x, (ui.mouse.1 - grab).clamp(r.y, r.bottom() - ROW), w, ROW);
-        queue_row(app, ui, s, k ^ 1, b, 1.0, true);
-    }
-    ui.slide_end();
-    if !ui.is_down {
-        app.drag_queue = None;
-        if let (Some((from, _)), Some(to)) = (held, target) {
-            app.move_coming(from, to);
-        }
-    }
-    if held.is_some() {
-        ui.busy = true;
-    }
-    ui.scrollbar(sid, r);
-}
-
-fn queue_row(app: &mut App, ui: &mut Ui, s: &Song, k: u64, b: Rect, dim: f32, lifted: bool) -> bool {
-    let p = ui.p;
-    let got = ui.press(k, b);
-    let h = ui.glide(k, if got.hover || lifted { 1.0 } else { 0.0 }, 180.0);
-    let dim = if app.is_away(s) { 0.36 } else { dim };
-    if lifted {
-        ui.g.shadow(b, 8.0, 20.0, 5.0, 0.35);
-        ui.g.fill(b, 8.0, p.floor);
-    }
-    if lifted { ui.g.fill(b, 8.0, p.hover.fade(h * 0.8)) } else { ui.light(k, b, 8.0, got.hover) }
-    let o = dim + (1.0 - dim) * h;
-    if o < 1.0 {
-        ui.g.push_opacity(b, o);
-    }
-    song_cover(app, ui, s, rect(b.x + 6.0, b.y + 6.0, 40.0, 40.0), 6.0);
-    let mut x = b.x + 56.0;
-    if app.is_pick(s) {
-        ui.g.icon(&icons::SPARKLE, rect(x - 1.0, b.y + 9.0, 11.0, 18.0), 7.2, p.accent);
-        x += 15.0;
-    }
-    ui.g.text(&s.title, rect(x, b.y + 8.0, b.right() - x - 38.0, 19.0), &Font::new(13.0, 700), p.text);
-    ui.g.text(&s.artist, rect(b.x + 56.0, b.y + 27.0, b.w - 96.0, 18.0), &Font::new(12.0, 500), p.subtle);
-    if o < 1.0 {
-        ui.g.pop_layer();
-    }
-    if got.right {
-        let items = app.song_menu(s, None);
-        app.show_menu(ui.mouse, items);
-    }
-    got.clicked
 }
 
 // ---------------------------------------------------------------- the player bar

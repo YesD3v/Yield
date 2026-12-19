@@ -942,9 +942,9 @@ impl Gfx {
 
     /// Yield's mark, as wide as `r`.
     pub fn mark(&mut self, r: Rect, c: Color) {
-        let k = (r.w / 185.244).min(r.h / 169.0);
+        let k = (r.w / 171.92).min(r.h / 158.0);
         let (x, y) = r.mid();
-        self.push_move(Matrix3x2 { m11: k, m12: 0.0, m21: 0.0, m22: k, m31: x, m32: y + 17.5 * k });
+        self.push_move(Matrix3x2 { m11: k, m12: 0.0, m21: 0.0, m22: k, m31: x, m32: y + 15.0 * k });
         if let Some(g) = self.shape(crate::icons::MARK) {
             unsafe { self.ctx.FillGeometry(&g, self.paint(c), None) };
         }
