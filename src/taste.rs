@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! What you're not interested in, and which type of music an artist makes. Everything Yield picks for you goes by
 //! both; what you open or search for yourself isn't touched.

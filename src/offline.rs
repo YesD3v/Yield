@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Songs downloaded to play without the internet: the Offline folder and its list.
 

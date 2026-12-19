@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Explore: an album you may like in the spotlight, what's hot with a list per type of music, and rows that go on
 //! sideways. The charts are the same for everyone; what's put first goes by what you play.

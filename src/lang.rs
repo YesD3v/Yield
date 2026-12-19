@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! What Yield says in other languages. The English text is the key; texts a language doesn't have stay English.
 

@@ -44,5 +44,10 @@ be built with the same version: `version` in Cargo.toml, or `YIELD_VERSION=2026.
 
 ## License
 
-GPL-3.0-only, with the additional terms in [NOTICE.md](NOTICE.md). Copyright © 2026 YesD3v. What it's built with is credited
-in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+[Yield License 1.0](LICENSE). Copyright © 2026 YesD3v. All the rules of the [GPL v3](GPL-3.0.txt) apply, and these too:
+
+- **No AI**: using AI to edit or update Yield, or to release it or a version of it, is not allowed.
+- **Credit for any code**: if you use code from Yield, even a chunk or a single line, credit
+  [YesD3v](https://github.com/YesD3v/Yield) for Yield.
+
+What it's built with is credited in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

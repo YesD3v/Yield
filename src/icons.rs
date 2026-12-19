@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! The icons: bold, rounded shapes in a 24 by 24 box, drawn as lines with round ends and as filled parts.
 

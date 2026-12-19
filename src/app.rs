@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Everything Yield knows and does: the queue, the library, the pages, the settings. It lives on the window's
 //! thread; slow work runs elsewhere and posts back what it found.
@@ -705,6 +705,10 @@ pub struct App {
     pub full_screen: bool,
     /// How the lyrics look, under its button in cinema.
     pub cinema_look: bool,
+    /// There: speed and effects, instead of the lyrics.
+    pub cinema_sound: bool,
+    /// Speed and effects, in the tile over the player bar.
+    pub sound_open: bool,
     pub mini: bool,
     // lyrics
     pub lyrics: Vec<Lyrics>,
@@ -852,6 +856,8 @@ impl App {
             cinema: false,
             full_screen: false,
             cinema_look: false,
+            cinema_sound: false,
+            sound_open: false,
             mini: false,
             lyrics: vec![],
             lyrics_pick: 0,

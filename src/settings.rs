@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Settings: the pages on the left, and a page's settings in cards.
 
@@ -491,22 +491,10 @@ fn playback(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let mut sound = false;
     r.label(ui, "Speed and effects");
     r.card(ui);
-    let plain = s.semitones == 0.0 && !s.orbit;
-    let mut style = match (s.speed, s.reverb) {
-        (v, 0.0) if plain && v == 1.0 => "normal",
-        (v, 0.0) if plain && s.pitch_follows && v == 0.85 => "slowed",
-        (v, e) if plain && s.pitch_follows && v == 0.85 && e == 35.0 => "slowedreverb",
-        (v, 0.0) if plain && s.pitch_follows && v == 1.25 => "nightcore",
-        _ => "own",
-    }.to_string();
-    if r.choice(ui, &icons::ALBUM, "Style", "The usual edits, in one click", &mut style, &[("normal", "Normal"), ("slowed", "Slowed"), ("slowedreverb", "Slowed + reverb"), ("nightcore", "Nightcore")]) {
+    let mut style = crate::sound::style(&s).to_string();
+    if r.choice(ui, &icons::ALBUM, "Style", "The usual edits, in one click", &mut style, &crate::sound::STYLES) {
+        crate::sound::set_style(&mut s, &style);
         sound = true;
-        (s.speed, s.pitch_follows, s.reverb, s.semitones, s.orbit) = match style.as_str() {
-            "slowed" => (0.85, true, 0.0, 0.0, false),
-            "slowedreverb" => (0.85, true, 35.0, 0.0, false),
-            "nightcore" => (1.25, true, 0.0, 0.0, false),
-            _ => (1.0, false, 0.0, 0.0, false),
-        };
     }
     let detail = if s.pitch_follows { "The pitch goes along with it" } else { "The pitch stays as it is" };
     sound |= r.slide(ui, &icons::SPEED, "Speed", detail, &mut s.speed, (0.5, 2.0, 0.05), |v| format!("{}×", (v * 100.0).round() / 100.0));
@@ -515,13 +503,13 @@ fn playback(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let off = t("Off");
     sound |= r.slide(ui, &icons::ECHO, "Reverb", "How much of a room is around the music", &mut s.reverb, (0.0, 100.0, 1.0), |v| if v == 0.0 { off.into() } else { format!("{v:.0}%") });
     let on = s.reverb > 0.0;
-    sound |= r.only(ui, on).choice(ui, &icons::HOME, "Which room", "", &mut s.room, &[("room", "A room"), ("hall", "A hall"), ("space", "Huge")]);
+    sound |= r.only(ui, on).choice(ui, &icons::HOME, "Which room", "", &mut s.room, &crate::sound::ROOMS);
     sound |= r.switch(ui, &icons::HEADPHONES, "8D audio", "The music circles around your head. Made for headphones", &mut s.orbit);
     let on = s.orbit;
     sound |= r.only(ui, on).slide(ui, &icons::AGAIN, "One turn takes", "", &mut s.orbit_seconds, (3.0, 30.0, 1.0), |v| format!("{v:.0} s"));
-    let changed = s.speed != 1.0 || s.pitch_follows || s.semitones != 0.0 || s.reverb != 0.0 || s.orbit;
+    let changed = crate::sound::changed(&s);
     if r.only(ui, changed).button(ui, &icons::UNDO, "Back to normal", "Speed, pitch and effects as they came", (Some(&icons::UNDO), "Reset")) {
-        (s.speed, s.pitch_follows, s.semitones, s.reverb, s.orbit) = (1.0, false, 0.0, 0.0, false);
+        crate::sound::set_style(&mut s, "normal");
         sound = true;
     }
     r.label(ui, "Loudness");
@@ -1719,7 +1707,7 @@ fn about(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         t("A native music player for Windows. No account, no ads, unlimited skips, and nothing you play leaves this PC."),
         "Music: YouTube Music and YouTube. Imports read Spotify's and Deezer's public pages. Charts: Apple Music.",
         "Lyrics: NetEase Cloud Music (word by word), LRCLIB and YouTube Music.",
-        "Copyright © 2026 YesD3v. Free software under the GNU General Public License, version 3, with absolutely no warranty.",
+        "Copyright © 2026 YesD3v. Under the Yield License: share it under the same rules, don't edit or release it with AI, and credit YesD3v for any code you use. With absolutely no warranty.",
     ] {
         r.words(ui, w, 21.0, 0.0, p.subtle);
         r.y += 9.0;
@@ -1729,7 +1717,7 @@ fn about(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         let w = ui.small_width(t(words), true);
         if ui.small(id(("about", n)), t(words), Some(icon), rect(x, r.y + 6.0, w, 36.0), false, false) {
             match n {
-                0 => legal("Yield license.txt", concat!(include_str!("../NOTICE.md"), "\n\n\n", include_str!("../LICENSE"))),
+                0 => legal("Yield license.txt", concat!(include_str!("../LICENSE"), "\n\n\n", include_str!("../NOTICE.md"), "\n\n\n", include_str!("../GPL-3.0.txt"))),
                 1 => legal("Yield third-party notices.txt", include_str!("../THIRD-PARTY-NOTICES.txt")),
                 _ => crate::win::open(&store::LOCAL.join("logs").join("yield.log").to_string_lossy()),
             }

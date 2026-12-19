@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Drawing, with Direct2D and DirectWrite on the graphics card. Sizes are in points (1/96 inch): the screen's scale
 //! is taken care of here.
@@ -154,6 +154,9 @@ pub struct Pixels {
     pub w: u32,
     pub h: u32,
 }
+
+/// A shape made of closed lines.
+pub struct Outline(ID2D1PathGeometry);
 
 pub struct Surface {
     chain: IDXGISwapChain1,
@@ -817,6 +820,37 @@ impl Gfx {
             self.shapes.insert(key, g);
         }
         self.shapes.get(&key).cloned()
+    }
+
+    pub fn outline(&self, lines: &[Vec<(f32, f32)>]) -> Option<Outline> {
+        unsafe {
+            let g: ID2D1PathGeometry = self.factory.cast::<ID2D1Factory>().ok()?.CreatePathGeometry().ok()?;
+            let s = g.Open().ok()?;
+            for l in lines.iter().filter(|l| l.len() > 2) {
+                s.BeginFigure(pt(l[0].0, l[0].1), D2D1_FIGURE_BEGIN_FILLED);
+                l[1..].iter().for_each(|p| s.AddLine(pt(p.0, p.1)));
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+            s.Close().ok()?;
+            Some(Outline(g))
+        }
+    }
+
+    /// Filled from top to bottom.
+    pub fn fill_outline(&self, o: &Outline, top: f32, bottom: f32, stops: &[(f32, Color)]) {
+        self.gradient((0.0, top), (0.0, bottom), stops, |g, b| unsafe { g.ctx.FillGeometry(&o.0, b, None) });
+    }
+
+    /// Its line, one point wide.
+    pub fn edge_outline(&self, o: &Outline, top: f32, bottom: f32, stops: &[(f32, Color)]) {
+        if !stops.is_empty() {
+            self.gradient((0.0, top), (0.0, bottom), stops, |g, b| unsafe { g.ctx.DrawGeometry(&o.0, b, 1.0, None) });
+        }
+    }
+
+    /// Only what's inside of it is drawn, until `pop_layer`.
+    pub fn push_outline(&self, r: Rect, o: &Outline) {
+        self.layer(r, o.0.cast().ok(), 1.0, None);
     }
 
     /// Closed shapes as one, filled and drawn round with a round pen (which gives them their size and corners).

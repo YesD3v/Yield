@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! The covers Yield draws itself: mixes and YouTube's own playlists as dots in one color, and the cards of moods and
 //! genres with a picture of each. Only the dots are made here, as big as they're shown; the mark and the letters go

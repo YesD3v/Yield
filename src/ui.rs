@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! The toolkit the screens are made of. Every frame is drawn from scratch: whatever is drawn also says what can be
 //! clicked, and the next click goes to what's on top there. Frames are only drawn when something moves or changes.
@@ -367,6 +367,8 @@ impl Ui {
         }
         self.draw_tip();
         std::mem::swap(&mut self.before, &mut self.hits);
+        // What was clicked may have changed something that's already drawn: once more, so it starts to move.
+        self.busy |= self.clicked.is_some() || self.double.is_some() || self.right.is_some();
         (self.clicked, self.double, self.right) = (None, None, None);
         self.keys.clear();
         let now = self.frame;

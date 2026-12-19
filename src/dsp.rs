@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! What's done to the sound: speed and pitch, the same loudness for every song, the equalizer, a room, 8D and the
 //! limiter. All of it works on stereo, and with nothing switched on the sound passes through untouched.

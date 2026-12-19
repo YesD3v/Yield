@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Public playlists, albums and songs from Spotify, YouTube and Deezer, without any account. Spotify's embed page
 //! gives the first 100 songs; the token it hands every visitor reads the rest (an undocumented door: if it closes,

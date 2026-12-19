@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! What the window shows: the background, the sidebar, the pages, the player bar.
 
@@ -40,6 +40,16 @@ pub struct Stage {
     pub main: Rect,
     queue_seen: u64,
     accent: Option<Color>,
+    /// The tiles' outlines while speed and effects are open, for where they were worked out.
+    tiles: Option<(crate::outline::Corner, f32, Tiles)>,
+    /// Where the mouse last went down, so a click next to speed and effects closes them once.
+    pressed: (f32, f32),
+}
+
+/// The page, and the side panel with the player bar and the tile between them: their insides and their edges.
+struct Tiles {
+    page: [Outline; 2],
+    joined: [Outline; 2],
 }
 
 pub struct LibItem {
@@ -279,8 +289,49 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     st.main = main;
     let p = ui.p;
     let inner = main.inset(1.0);
-    ui.g.fill(inner, 15.0, p.main);
-    ui.g.push_round(inner, 15.0, 1.0);
+    let bar = rect(8.0, ui.h - BAR + 8.0, ui.w - 16.0, BAR - 16.0);
+    // Speed and effects: a tile that grows out of the corner between the side panel and the bar. The three become one,
+    // and the page makes room. Without a side panel, the window's edge is in its place.
+    let wall = rect(ui.w - right, TITLE, wide, main.h);
+    let part = ui.drift(id("sound open"), if app.sound_open { 1.0 } else { 0.0 }, if app.sound_open { 460.0 } else { 360.0 });
+    let corner = crate::outline::Corner { main, side: wall, bar, size: if part > 0.0 { crate::sound::size(app, ui, main.h - 56.0) } else { (0.0, 0.0) }, part };
+    if part <= 0.0 {
+        st.tiles = None;
+    } else if st.tiles.as_ref().is_none_or(|t| t.0 != corner || t.1 != ui.h) {
+        let (page, joined) = (corner.page_edge([1.0, 0.5]).map(|e| ui.g.outline(&e)), corner.joined_edge([1.0, 0.5]).map(|e| ui.g.outline(&e)));
+        st.tiles = match (page, joined) {
+            ([Some(a), Some(b)], [Some(c), Some(d)]) => Some((corner, ui.h, Tiles { page: [a, b], joined: [c, d] })),
+            _ => None,
+        };
+    }
+    if app.cinema {
+        app.sound_open = false;
+    }
+    if st.pressed != ui.down_at {
+        // A click on the page or the sidebar closes it, and does what it does.
+        st.pressed = ui.down_at;
+        let (x, y) = ui.down_at;
+        let mine = corner.room().has(x, y) || bar.has(x, y) || shown > 0.0 && wall.inset(-8.0).has(x, y);
+        if app.sound_open && !mine && app.menu.is_none() && app.overlay == Overlay::None {
+            app.sound_open = false;
+            ui.busy = true;
+        }
+    }
+    let mouse = ui.mouse;
+    if part > 0.0 && corner.room().has(mouse.0, mouse.1) {
+        ui.mouse = (-1.0, -1.0); // it's not on the page
+    }
+    let tiles = st.tiles.take();
+    match &tiles {
+        Some((_, _, t)) => {
+            ui.g.fill_outline(&t.page[0], main.y, main.bottom(), &[(0.0, p.main), (1.0, p.main)]);
+            ui.g.push_outline(inner, &t.page[0]);
+        }
+        None => {
+            ui.g.fill(inner, 15.0, p.main);
+            ui.g.push_round(inner, 15.0, 1.0);
+        }
+    }
     if app.set.halftone() {
         let n = st.wash.len();
         for (i, (_, img, since)) in st.wash.iter().enumerate() {
@@ -318,13 +369,32 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     }
     ui.unclip();
     ui.g.pop_layer();
-    ui.pane_edge(main, 16.0);
+    ui.mouse = mouse;
+    if let Some((_, _, t)) = &tiles {
+        ui.g.edge_outline(&t.page[1], main.y, main.bottom(), &p.edge());
+        // One color over all three, from the panel's to the bar's; the edge's light goes on from one to the other.
+        let (top, long) = (wall.y, bar.bottom() - wall.y);
+        let at = |y: f32| ((y - top) / long).clamp(0.0, 1.0);
+        let low = p.panel.mix(p.bar, part);
+        ui.g.fill_outline(&t.joined[0], top, bar.bottom(), &[(0.0, p.panel), (at(bar.y - 8.0 - corner.size.1 * part), p.panel), (at(bar.y - 8.0), low), (at(bar.y), p.bar), (1.0, p.bar)]);
+        let mut light: Vec<(f32, Color)> = p.edge().iter().map(|(a, c)| (a * wall.h / long, *c)).collect();
+        if let (Some(first), Some(last)) = (p.edge().first(), light.pop()) {
+            light.push((at(bar.y - 8.0 - 40.0 * part), last.1));
+            light.extend(p.edge().iter().map(|(a, c)| (at(bar.y) + a * bar.h / long, *c)));
+            debug_assert_eq!(first.0, 0.0);
+        }
+        ui.g.edge_outline(&t.joined[1], top, bar.bottom(), &light);
+    } else {
+        ui.pane_edge(main, 16.0);
+    }
 
     if shown > 0.0 {
-        let r = rect(ui.w - 8.0 - right + 8.0, TITLE, wide, main.h);
+        let r = wall;
         let inner = r.inset(1.0);
-        ui.g.fill(inner, 15.0, p.panel);
-        ui.pane_edge(r, 16.0);
+        if tiles.is_none() {
+            ui.g.fill(inner, 15.0, p.panel);
+            ui.pane_edge(r, 16.0);
+        }
         ui.clip(inner);
         if app.set.show_queue {
             queue(app, ui, st, inner);
@@ -344,7 +414,16 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
             app.save_settings();
         }
     }
-    player_bar(app, ui, rect(8.0, ui.h - BAR + 8.0, ui.w - 16.0, BAR - 16.0));
+    if tiles.is_none() {
+        ui.g.fill(bar.inset(1.0), 15.0, p.bar);
+        ui.pane_edge(bar, 16.0);
+    }
+    player_bar(app, ui, bar);
+    if part > 0.0 {
+        let (w, h) = corner.size;
+        crate::sound::tile(app, ui, rect(wall.x - w, bar.y - h, w, h), corner.room(), part);
+    }
+    st.tiles = tiles;
 }
 
 pub fn window_buttons(app: &mut App, ui: &mut Ui, right: f32, y: f32) {
@@ -2156,8 +2235,6 @@ pub fn volume(app: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, key: &str) {
 
 fn player_bar(app: &mut App, ui: &mut Ui, r: Rect) {
     let p = ui.p;
-    ui.g.fill(r.inset(1.0), 15.0, p.bar);
-    ui.pane_edge(r, 16.0);
     let inner = rect(r.x + 11.0, r.y, r.w - 29.0, r.h);
     let part = inner.w / 10.0;
     let (left, middle) = ((part * 3.0).max(220.0), part * 4.0);
@@ -2212,8 +2289,11 @@ fn player_bar(app: &mut App, ui: &mut Ui, r: Rect) {
             app.toggle_like(&s);
         }
     }
-    let w = middle.min(640.0);
     let cx = inner.x + left + (inner.w - left - (part * 3.0).max(240.0)) / 2.0;
+    // lyrics, queue, cinema, miniplayer, speed and effects, the volume
+    let loud = if inner.w < 1150.0 { 60.0 } else { 92.0 };
+    let buttons = inner.right() - 6.0 - loud - 32.0 - 10.0 - 5.0 * 40.0;
+    let w = middle.min(640.0).min((buttons - 24.0 - cx) * 2.0);
     transport(app, ui, cx, r.y + 28.0, 1.0, "bar");
     let y = r.y + 63.0;
     let shown = seek_line(app, ui, rect(cx - w / 2.0 + 44.0, y - 8.0, w - 88.0, 16.0), "bar");
@@ -2221,10 +2301,8 @@ fn player_bar(app: &mut App, ui: &mut Ui, r: Rect) {
     ui.g.text_mid(&clock(shown), rect(cx - w / 2.0 - 12.0, y - 8.0, 48.0, 16.0), &f.right(), p.subtle);
     ui.g.text_mid(&clock(app.length), rect(cx + w / 2.0 - 36.0, y - 8.0, 48.0, 16.0), &f, p.subtle);
 
-    // lyrics, queue, cinema, miniplayer, the volume
-    let right = inner.right();
-    volume(app, ui, right - 6.0 - 92.0 - 32.0, r.mid().1, 92.0, "bar");
-    let mut x = right - 6.0 - 92.0 - 32.0 - 10.0 - 4.0 * 40.0;
+    volume(app, ui, inner.right() - 6.0 - loud - 32.0, r.mid().1, loud, "bar");
+    let mut x = buttons;
     let none = app.no_lyrics();
     ui.slide(id("bar right"), (x, r.y), p.raised, true);
     for (n, (icon, tip, on)) in [
@@ -2232,6 +2310,7 @@ fn player_bar(app: &mut App, ui: &mut Ui, r: Rect) {
         (&icons::QUEUE, "Queue", app.set.show_queue),
         (&icons::CINEMA, "Cinema: full-window cover and lyrics (Esc to leave)", app.cinema),
         (&icons::MINI, "Open miniplayer", app.mini),
+        (&icons::EQUALIZER, "Speed and effects", app.sound_open),
     ].into_iter().enumerate() {
         let b = rect(x, r.mid().1 - 16.0, 38.0, 32.0);
         let i = id(("bar", n));
@@ -2251,7 +2330,8 @@ fn player_bar(app: &mut App, ui: &mut Ui, r: Rect) {
                     }
                 }
                 2 => app.cinema = true,
-                _ => app.mini = !app.mini,
+                3 => app.mini = !app.mini,
+                _ => app.sound_open = !app.sound_open,
             }
             app.save_settings();
         }

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Downloading songs to play without the internet: one from its menu, or everything on a page. One queue for all of it,
 //! with one notice that fills up as it goes; a click on it (or on the page's button) pauses it.

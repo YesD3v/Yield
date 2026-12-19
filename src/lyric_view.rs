@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! The lyrics, in the side panel and in cinema: the sung line is sharp and bright, the others are blurred and dimmed
 //! by distance, each word fills in as it's sung, and when the next line starts every line travels there on its own.
@@ -487,7 +487,7 @@ pub fn cinema(app: &mut App, ui: &mut Ui, v: &mut LyricView) {
         ui.g.fill(look, 11.0, p.chip);
         ui.slide(id("cinema tools"), (look.x, look.y), p.hover, true);
         let c = if app.cinema_look { p.accent } else { p.subtle };
-        if ui.icon_button_in(id("cinema look"), &icons::EQUALIZER, rect(look.x + 3.0, 9.0, 38.0, 28.0), 12.0, t("Lyrics settings"), c, 8.0) {
+        if ui.icon_button_in(id("cinema look"), &icons::EQUALIZER, rect(look.x + 3.0, 9.0, 38.0, 28.0), 12.0, t("Settings"), c, 8.0) {
             app.cinema_look = !app.cinema_look;
         }
         let (icon, tip) = if app.full_screen { (&icons::LEAVE_FULL_SCREEN, "Exit full screen (Esc)") } else { (&icons::FULL_SCREEN, "Full screen (F11)") };
@@ -506,10 +506,13 @@ pub fn cinema(app: &mut App, ui: &mut Ui, v: &mut LyricView) {
     }
 }
 
-/// How the lyrics look in cinema, under its button.
+/// Cinema's settings, under their button: how the lyrics look, and speed and effects.
 fn look_panel(app: &mut App, ui: &mut Ui, v: f32) {
     let p = ui.p;
-    let r = rect(ui.w - 342.0, 54.0 - 8.0 * (1.0 - v), 330.0, 366.0);
+    // It grows or shrinks to what's picked.
+    let sound = ui.glide(id("cinema sound"), if app.cinema_sound { 1.0 } else { 0.0 }, 260.0);
+    let tall = 60.0 + 317.0 * (1.0 - sound) + crate::sound::tall(app, ui) * sound;
+    let r = rect(ui.w - 342.0, 54.0 - 8.0 * (1.0 - v), 330.0, tall.min(ui.h - 66.0));
     let k = id("cinema panel wall");
     if app.cinema_look {
         // A click anywhere else closes it.
@@ -527,14 +530,35 @@ fn look_panel(app: &mut App, ui: &mut Ui, v: f32) {
     ui.pane_edge(r, 16.0);
     let (x, w) = (r.x + 18.0, r.w - 36.0);
     let (f, bold) = (Font::new(13.0, 500), Font::new(13.0, 700));
-    ui.g.text_mid(t("Lyrics"), rect(x, r.y + 14.0, 160.0, 28.0), &Font::new(15.0, 700), p.text);
     let mut l = app.set.cinema_lyrics.clone();
-    let bw = ui.small_width(t("Reset"), true);
-    let mut hit = ui.icon_words(id("cinema reset"), &icons::UNDO, t("Reset"), rect(x + w + 8.0 - bw, r.y + 14.0, bw, 28.0));
-    if hit {
+    let now = if app.cinema_sound { "sound" } else { "lyrics" };
+    if let Some(to) = crate::sound::picks(ui, id("cinema tabs"), rect(x, r.y + 14.0, w - 36.0, 36.0), 2, now, &[("lyrics", "Lyrics"), ("sound", "Speed and effects")]) {
+        app.cinema_sound = to == "sound";
+    }
+    let mut hit = ui.icon_button_in(id("cinema reset"), &icons::UNDO, rect(x + w - 26.0, r.y + 16.0, 32.0, 32.0), 13.0, t("Reset"), p.subtle, 9.0);
+    if hit && app.cinema_sound {
+        crate::sound::set_style(&mut app.set, "normal");
+        app.apply_sound();
+        hit = false;
+    } else if hit {
         l = Default::default();
     }
-    let mut y = r.y + 42.0;
+    let view = rect(r.x, r.y + 58.0, r.w, r.h - 60.0);
+    if app.cinema_sound {
+        let (sid, all) = (Ui::scroll_id("cinema sound", false), crate::sound::tall(app, ui));
+        ui.clip(view);
+        ui.g.push_opacity(view, sound);
+        let off = ui.scroll(sid, view, all);
+        crate::sound::rows(app, ui, "cinema", x, view.y + 4.0 - off, w);
+        ui.scrollbar(sid, view);
+        ui.g.pop_layer();
+        ui.unclip();
+        ui.g.pop_layer();
+        return;
+    }
+    ui.clip(view);
+    ui.g.push_opacity(view, 1.0 - sound);
+    let mut y = r.y + 52.0;
     for (name, value, from, to, step) in [("Distance between lines", &mut l.gap, 20.0, 300.0, 5.0), ("Text size", &mut l.size, 60.0, 160.0, 1.0), ("Blur strength", &mut l.blur, 0.0, 200.0, 5.0)] {
         ui.g.text(t(name), rect(x, y + 12.0, w - 60.0, 18.0), &f, p.text);
         ui.g.text(&format!("{value:.0}%"), rect(x + w - 60.0, y + 12.0, 60.0, 18.0), &bold.right(), p.text);
@@ -581,6 +605,8 @@ fn look_panel(app: &mut App, ui: &mut Ui, v: f32) {
             app.show_menu((s.x, s.bottom() + 4.0), items);
         }
     }
+    ui.g.pop_layer();
+    ui.unclip();
     ui.g.pop_layer();
 }
 

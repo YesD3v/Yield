@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! The two looks, each dark or light. Liquid glass: see-through panels over the cover's own colors. Halftone: flat,
 //! with one accent color. And the colors taken from covers.

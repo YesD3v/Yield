@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! What the miniplayer shows. A wide one has the cover on the left, a tall or square one has it on top; the buttons,
 //! the times and the line being sung come in when there's room. (Its window is in win.rs.)

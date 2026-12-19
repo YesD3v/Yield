@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Where the big things are: downloads, your own files and the song cache. Usually with the rest of Yield's data;
 //! Settings, Storage can move them to another folder or drive.

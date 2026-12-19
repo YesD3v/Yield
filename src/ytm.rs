@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! YouTube Music, through the API its own website uses: search, artists, albums, playlists, charts, moods and
 //! radio. No account and no key. Songs from here play the exact upload it lists.

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Plays songs through WASAPI. One thread decodes a little ahead; another hands the sound to Windows and knows
 //! exactly which moment of the song is coming out of the speakers.

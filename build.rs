@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Puts the icon, the version and the manifest in the program. The version is YIELD_VERSION's if that's set (for a second
 //! release in a day: 2026.12.19.2), else Cargo.toml's.
@@ -31,7 +31,7 @@ fn version(v: &str) -> Vec<u8> {
         let value: Vec<u8> = s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
         block(name, &value, Some(value.len() as u16 / 2), &[])
     };
-    let all = [("CompanyName", "YesD3v"), ("FileDescription", "Yield"), ("FileVersion", v), ("InternalName", "Yield"), ("LegalCopyright", "\u{a9} 2026 YesD3v, GPL-3.0-only"), ("OriginalFilename", "Yield.exe"), ("ProductName", "Yield"), ("ProductVersion", v)];
+    let all = [("CompanyName", "YesD3v"), ("FileDescription", "Yield"), ("FileVersion", v), ("InternalName", "Yield"), ("LegalCopyright", "\u{a9} 2026 YesD3v, Yield License 1.0"), ("OriginalFilename", "Yield.exe"), ("ProductName", "Yield"), ("ProductVersion", v)];
     let table = block("040904B0", &[], Some(0), &all.map(|(k, s)| text(k, s)));
     block("VS_VERSION_INFO", &fixed, None, &[block("StringFileInfo", &[], Some(0), &[table]), block("VarFileInfo", &[], Some(0), &[block("Translation", &[0x09, 0x04, 0xB0, 0x04], None, &[])])])
 }

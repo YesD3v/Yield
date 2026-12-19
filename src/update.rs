@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Updates. Yield looks for a newer release on GitHub when it starts and every few hours. Getting one goes on behind
 //! whatever you do and can be paused: the download goes to Yield's own folder, carries on from what's there after a pause

@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! The status on Discord: the song, its artist, a bar with the time and the cover. It talks to the Discord app on
 //! this PC over its pipe; without Discord it quietly looks again now and then.

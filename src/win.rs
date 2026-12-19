@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! The window, the tray icon, the keyboard, Windows' media controls, and pictures of the screens for tests.
 
@@ -274,7 +274,14 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
             "done" => app.done(with),
             "bad" => app.fail(with, "a test"),
             "update" => app.pretend_update(with),
-            "panel" => app.cinema_look = true,
+            "panel" => (app.cinema_look, app.cinema_sound) = (true, with == "sound"),
+            "sound" => app.sound_open = with != "off",
+            "style" => {
+                crate::sound::set_style(&mut app.set, with);
+                app.apply_sound();
+            }
+            "orbit" => app.set.orbit = true,
+            "closed" => (app.set.show_queue, app.set.show_lyrics) = (false, false),
             "words" => (app.lyrics, app.lyrics_busy) = (vec![], with == "late"),
             "mix" => app.go(View::Mix(with.into())),
             "stats" => app.set.show_stats = true,
@@ -1210,6 +1217,8 @@ fn shortcut(app: &mut App, ui: &mut Ui, c: Chord) -> bool {
             ui.focus = None;
         } else if app.cinema_look {
             app.cinema_look = false;
+        } else if app.sound_open {
+            app.sound_open = false;
         } else if app.full_screen {
             app.actions.push(WindowAction::FullScreen);
         } else if app.cinema {

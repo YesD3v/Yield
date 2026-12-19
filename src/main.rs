@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 #![windows_subsystem = "windows"]
 
@@ -29,11 +29,13 @@ mod model;
 mod net;
 mod offline;
 mod opus;
+mod outline;
 mod overlays;
 mod place;
 mod releases;
 mod screens;
 mod settings;
+mod sound;
 mod store;
 mod taste;
 mod ui;

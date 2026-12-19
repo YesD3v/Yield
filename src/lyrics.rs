@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Synced lyrics, matched to the exact length of the audio playing: NetEase times every word, LRCLIB and YouTube
 //! Music every line. The best come first; all that was found is kept, so switching is instant.

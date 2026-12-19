@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Covers: fetched and made smaller on worker threads, kept on disk, and only as many on the graphics card as fit a
 //! budget (the ones that weren't shown for the longest go first).
