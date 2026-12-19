@@ -1284,5 +1284,9 @@
   "You have the newest version": "Você tem a versão mais recente",
   "Remove every download": "Remover todos os downloads",
   "The songs stay in your playlists, and play from the internet again": "As músicas continuam nas suas playlists e voltam a tocar da internet",
-  "Couldn't put the update in": "Não foi possível instalar a atualização"
+  "Couldn't put the update in": "Não foi possível instalar a atualização",
+  "Open Yesify": "Abrir o Yesify",
+  "Quit": "Sair",
+  "Yesify is still running": "O Yesify continua aberto",
+  "It's in the system tray, by the clock. To close it, right-click its icon there and choose Quit.": "Ele está na bandeja do sistema, perto do relógio. Para fechar, clique com o botão direito no ícone e escolha Sair."
 }

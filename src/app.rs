@@ -131,7 +131,8 @@ pub struct Settings {
     pub taste: home::Taste,
     pub hot_list: Option<String>,
     pub close_to_tray: bool,
-    pub tray_hint_shown: bool,
+    /// Said once, the first time the window is closed: it's still running.
+    pub told_running: bool,
     // covers
     pub mix_dots: bool,
     pub mix_dynamic: bool,
@@ -267,7 +268,7 @@ impl Default for Settings {
             taste: home::Taste::default(),
             hot_list: None,
             close_to_tray: true,
-            tray_hint_shown: false,
+            told_running: false,
             mix_dots: true,
             mix_dynamic: false,
             mix_names: true,
@@ -2059,6 +2060,15 @@ impl App {
             self.build_order(at);
         }
         self.queue_changed();
+        self.actions.push(WindowAction::State);
+    }
+
+    /// On or off, for Windows' media controls, which know nothing of smart shuffle.
+    pub fn set_shuffle(&mut self, on: bool) {
+        if on != self.shuffle {
+            self.smart = !on; // (so that turning it off doesn't stop at smart shuffle)
+            self.toggle_shuffle();
+        }
     }
 
     /// One in four songs to come is one like the list's own.
@@ -2104,6 +2114,7 @@ impl App {
             Repeat::One => Repeat::Off,
         };
         self.queue_changed();
+        self.actions.push(WindowAction::State);
     }
 
     // ---------------------------------------------------------------- playing

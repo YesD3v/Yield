@@ -3,19 +3,21 @@
 
 //! The window, the tray icon, the keyboard, Windows' media controls, and pictures of the screens for tests.
 
-use crate::app::{self, App, Overlay, View, WindowAction};
+use crate::app::{self, App, Overlay, Repeat, View, WindowAction};
 use crate::gfx::{self, Gfx, Surface};
 use crate::lang::t;
+use crate::images;
 use crate::keys::{self, Chord};
 use crate::links;
 use crate::mini::{self, Mini};
 use crate::screens::{self, Stage};
+use crate::tray::{self, Tray};
 use crate::ui::{Cursor, Key, Press, Ui};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 use windows::Foundation::TypedEventHandler;
-use windows::Media::{MediaPlaybackStatus, MediaPlaybackType, SystemMediaTransportControls, SystemMediaTransportControlsButton as Button};
+use windows::Media::{AutoRepeatModeChangeRequestedEventArgs, MediaPlaybackAutoRepeatMode as RepeatMode, MediaPlaybackStatus, ShuffleEnabledChangeRequestedEventArgs, MediaPlaybackType, SystemMediaTransportControls, SystemMediaTransportControlsButton as Button};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -24,6 +26,7 @@ use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference};
 use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::Controls::Dialogs::*;
@@ -53,6 +56,19 @@ struct Window {
     before_full: Option<(WINDOWPLACEMENT, i32)>,
     taskbar: Taskbar,
     mini: Option<MiniWindow>,
+    tray: Option<TrayWindow>,
+}
+
+/// The tray icon's menu, while it's open.
+struct TrayWindow {
+    hwnd: HWND,
+    ui: Ui,
+    surface: Option<Surface>,
+    state: Tray,
+    dirty: bool,
+    /// How solid it is, 0..1, and since when it's been open.
+    solid: f32,
+    since: Instant,
 }
 
 struct MiniWindow {
@@ -72,6 +88,7 @@ struct MiniWindow {
 
 thread_local! {
     static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
+    static TOLD: RefCell<Option<windows::UI::Notifications::ToastNotification>> = const { RefCell::new(None) };
 }
 
 fn main_window() -> HWND {
@@ -394,6 +411,7 @@ pub fn run(tray: bool) {
         };
         RegisterClassExW(&class);
         RegisterClassExW(&WNDCLASSEXW { lpfnWndProc: Some(on_mini), lpszClassName: w!("YieldMini"), ..class });
+        RegisterClassExW(&WNDCLASSEXW { lpfnWndProc: Some(on_tray), lpszClassName: w!("YieldTray"), ..class });
 
         let mut app = App::new();
         let dpi = GetDpiForSystem() as f32 / 96.0;
@@ -424,7 +442,7 @@ pub fn run(tray: bool) {
         if std::env::args().any(|a| a == "--play-on") {
             app.toggle_play(); // it was playing when the update went in
         }
-        let win = Window { app, ui: Ui::new(Gfx::new().expect("graphics")), stage: Stage::default(), surface: None, media, hidden: tray, last_click: None, dirty: true, before_full: None, taskbar: Taskbar::default(), mini: None };
+        let win = Window { app, ui: Ui::new(Gfx::new().expect("graphics")), stage: Stage::default(), surface: None, media, hidden: tray, last_click: None, dirty: true, before_full: None, taskbar: Taskbar::default(), mini: None, tray: None };
         WINDOW.with(|s| *s.borrow_mut() = Some(win));
         listen_for_keys(hwnd);
         if !test {
@@ -457,7 +475,8 @@ pub fn run(tray: bool) {
                 DispatchMessageW(&m);
             }
             let more = frame(hwnd);
-            if !(frame_mini() || more) {
+            let (mini, tray) = (frame_mini(), frame_tray());
+            if !(more || mini || tray) {
                 let _ = WaitMessage();
             }
         }
@@ -483,6 +502,60 @@ fn tray_icon(hwnd: HWND, icon: HICON, add: bool) {
         *a = b;
     }
     unsafe { let _ = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &d); }
+}
+
+/// A notification that stays on the screen until it's closed. A click on it opens Yield.
+fn tell_running(hwnd: HWND) {
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastFailedEventArgs, ToastNotification, ToastNotificationManager};
+    let (title, text) = (t("Yesify is still running"), t("It's in the system tray, by the clock. To close it, right-click its icon there and choose Quit."));
+    let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    // (Windows keeps a "reminder" up until it's dealt with, if it has a button. This one's is Windows' own, in its words.)
+    let xml = format!(r#"<toast scenario="reminder"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual><actions><action activationType="system" arguments="dismiss" content=""/></actions><audio silent="true"/></toast>"#, safe(title), safe(text));
+    let make = || -> windows::core::Result<ToastNotification> {
+        let d = XmlDocument::new()?;
+        d.LoadXml(&HSTRING::from(&xml))?;
+        ToastNotification::CreateToastNotification(&d)
+    };
+    let show = || -> windows::core::Result<()> {
+        let n = make()?;
+        if std::env::var_os("YIELD_OFFSCREEN").is_some() {
+            crate::store::log(&format!("(a test) would notify: {xml}"));
+            return Ok(());
+        }
+        // Who it's from: a program without an installer has to say so itself.
+        let icon = crate::store::LOCAL.join("yield.png");
+        let _ = std::fs::write(&icon, include_bytes!("../assets/yield.png"));
+        unsafe {
+            use windows::Win32::System::Registry::*;
+            for (name, value) in [(w!("DisplayName"), HSTRING::from("Yield")), (w!("IconUri"), HSTRING::from(icon.as_os_str()))] {
+                let _ = RegSetKeyValueW(HKEY_CURRENT_USER, w!("Software\\Classes\\AppUserModelId\\YesD3v.Yield"), name, REG_SZ.0, Some(value.as_ptr() as _), (value.len() as u32 + 1) * 2);
+            }
+        }
+        n.Activated(&TypedEventHandler::new(|_, _| {
+            app::post(|app| app.actions.push(WindowAction::Show));
+            Ok(())
+        }))?;
+        n.Failed(&TypedEventHandler::new(move |_, e: windows::core::Ref<ToastFailedEventArgs>| {
+            crate::store::log(&format!("notification: {:?}", e.ok().and_then(|e| e.ErrorCode())));
+            app::post(move |app| app.balloon = Some((title.into(), text.into())));
+            Ok(())
+        }))?;
+        ToastNotificationManager::CreateToastNotifierWithId(windows::core::h!("YesD3v.Yield"))?.Show(&n)?;
+        TOLD.with(|t| *t.borrow_mut() = Some(n)); // (its click comes back here for as long as it's kept)
+        Ok(())
+    };
+    if let Err(e) = show() {
+        crate::store::log(&format!("notification: {e}"));
+        say(hwnd, title, text);
+    }
+}
+
+/// Yield is closed: what it said about still running isn't so any more.
+fn take_back() {
+    if let Some(n) = TOLD.with(|t| t.borrow_mut().take()) {
+        let _ = windows::UI::Notifications::ToastNotificationManager::CreateToastNotifierWithId(windows::core::h!("YesD3v.Yield")).and_then(|m| m.Hide(&n));
+    }
 }
 
 /// A note from the tray icon.
@@ -914,6 +987,173 @@ extern "system" fn on_mini(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     done.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
 }
 
+// ---------------------------------------------------------------- the tray icon's menu
+
+impl TrayWindow {
+    fn open(app: &App, g: &Gfx) -> Option<TrayWindow> {
+        unsafe {
+            let me = GetModuleHandleW(None).ok()?;
+            let test = std::env::var_os("YIELD_OFFSCREEN").is_some();
+            let mut at = POINT::default();
+            let _ = GetCursorPos(&mut at);
+            let screen = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(screen, &mut info);
+            let (mut dx, mut dy) = (96, 96);
+            let _ = windows::Win32::UI::HiDpi::GetDpiForMonitor(screen, windows::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            let k = if test { GetDpiForSystem() } else { dx }.max(96) as f32 / 96.0;
+            let (w, h, gap) = ((tray::WIDTH * k).round() as i32, (tray::height(app) * k).round() as i32, (12.0 * k) as i32);
+            // Over the pointer, next to the taskbar wherever that is.
+            let a = info.rcWork;
+            let x = (at.x - w / 2).min(a.right - w - gap).max(a.left + gap);
+            let y = if at.y - h - gap >= a.top { at.y - h - gap } else { at.y + gap };
+            let y = y.min(a.bottom - h - gap).max(a.top + gap);
+            let (x, y) = if test { (-30000, -28000) } else { (x, y) };
+            // (The window is larger than the menu: its shadow is in there too.)
+            let m = (tray::MARGIN * k).round() as i32;
+            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP, w!("YieldTray"), w!("Yield"), WS_POPUP, x - m, y - m, w + 2 * m, h + 2 * m, None, None, Some(me.into()), None).ok()?;
+            let round = DWMWCP_DONOTROUND; // (it has its own corners)
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
+            let _ = ShowWindow(hwnd, if test { SW_SHOWNOACTIVATE } else { SW_SHOW });
+            if !test {
+                let _ = SetForegroundWindow(hwnd);
+            }
+            SetTimer(Some(hwnd), TICK, 100, None);
+            Some(TrayWindow { hwnd, ui: Ui::new(g.twin()), surface: None, state: Tray::default(), dirty: true, solid: if test { 1.0 } else { 0.0 }, since: Instant::now() })
+        }
+    }
+}
+
+/// Draws the menu while it's open, and takes it away when it's done. True if another frame is wanted.
+fn frame_tray() -> bool {
+    let mut gone = None;
+    let more = WINDOW.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else { return false };
+        let Some(win) = s.as_mut() else { return false };
+        let Window { app, tray: Some(m), .. } = win else { return false };
+        // It comes in and goes softly.
+        let want = if m.state.done { 0.0 } else { 1.0 };
+        if m.solid != want {
+            let by = m.ui.dt.clamp(0.004, 0.05) / if m.state.done { 0.11 } else { 0.15 };
+            m.solid = if m.solid < want { (m.solid + by).min(want) } else { (m.solid - by).max(want) };
+            m.dirty = true;
+        }
+        if m.state.done && m.solid <= 0.0 {
+            gone = win.tray.take().map(|m| m.hwnd);
+            return false;
+        }
+        if !std::mem::take(&mut m.dirty) {
+            return false;
+        }
+        let mut r = RECT::default();
+        let _ = unsafe { GetClientRect(m.hwnd, &mut r) };
+        let (w, h) = ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32);
+        let scale = w as f32 / (tray::WIDTH + 2.0 * tray::MARGIN);
+        if m.surface.is_none() {
+            m.surface = m.ui.g.clear_surface(m.hwnd, w, h).ok();
+        }
+        let Some(surface) = m.surface.as_mut() else { return false };
+        let ok = m.ui.g.begin(surface, w, h, scale).is_ok();
+        m.ui.g.clear(gfx::Color::default());
+        m.ui.g.push_move(gfx::moved(tray::MARGIN, tray::MARGIN));
+        m.ui.begin(tray::WIDTH, h as f32 / scale - 2.0 * tray::MARGIN);
+        tray::draw(app, &mut m.ui, &mut m.state, m.solid);
+        m.ui.end();
+        m.ui.g.pop_move();
+        if !m.ui.g.end(surface) || !ok {
+            gone = win.tray.take().map(|m| m.hwnd);
+            return false;
+        }
+        if m.ui.mouse.0 >= 0.0 {
+            unsafe { SetCursor(LoadCursorW(None, if m.ui.cursor == Cursor::Hand { IDC_HAND } else { IDC_ARROW }).ok()) };
+        }
+        m.dirty |= m.ui.busy || m.state.done;
+        let more = m.dirty;
+        // What was picked in it, or a new song, is for the whole program.
+        if !app.actions.is_empty() {
+            act(win, main_window());
+        }
+        more
+    });
+    if let Some(h) = gone {
+        let _ = unsafe { DestroyWindow(h) };
+        WINDOW.with(|s| {
+            if let Ok(mut s) = s.try_borrow_mut() {
+                if let Some(w) = s.as_mut().filter(|w| w.hidden && w.mini.is_none()) {
+                    rest(w); // its pictures aren't needed any more
+                }
+            }
+        });
+        return true;
+    }
+    more
+}
+
+extern "system" fn on_tray(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let with = |f: &mut dyn FnMut(&mut TrayWindow)| {
+        WINDOW.with(|s| {
+            if let Ok(mut s) = s.try_borrow_mut() {
+                if let Some(m) = s.as_mut().and_then(|w| w.tray.as_mut()).filter(|m| m.hwnd == hwnd) {
+                    f(m);
+                    m.dirty = true;
+                }
+            }
+        });
+        Some(LRESULT(0))
+    };
+    let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
+    let at = (((lp.0 & 0xFFFF) as i16) as f32 / scale - tray::MARGIN, (((lp.0 >> 16) & 0xFFFF) as i16) as f32 / scale - tray::MARGIN);
+    let test = std::env::var_os("YIELD_OFFSCREEN").is_some();
+    let done = match msg {
+        // Anything else that's clicked closes it.
+        WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE && !test => with(&mut |m| m.state.done = true),
+        WM_MOUSEMOVE => {
+            if !test {
+                let mut e = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let _ = unsafe { TrackMouseEvent(&mut e) };
+            }
+            with(&mut |m| m.ui.mouse_move(at.0, at.1))
+        }
+        WM_MOUSELEAVE => with(&mut |m| if !m.ui.is_down { m.ui.mouse_move(-1.0, -1.0) }),
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            unsafe { SetCapture(hwnd) };
+            with(&mut |m| {
+                // (Next to the menu, where only its shadow is, is outside of it.)
+                m.state.done |= at.0 < 0.0 || at.1 < 0.0 || at.0 > m.ui.w || at.1 > m.ui.h;
+                m.ui.mouse_move(at.0, at.1);
+                m.ui.mouse_down(false);
+            })
+        }
+        WM_LBUTTONUP => {
+            let r = with(&mut |m| {
+                m.ui.mouse_move(at.0, at.1);
+                m.ui.mouse_up();
+            });
+            unsafe { let _ = ReleaseCapture(); }
+            r
+        }
+        WM_KEYDOWN => with(&mut |m| match key_of(wp.0 as u16) {
+            Some(Key::Escape) => m.state.done = true,
+            Some(key) => m.ui.keys.push(Press { key, ctrl: false, alt: false, shift: false }),
+            None => {}
+        }),
+        WM_TIMER => with(&mut |m| {
+            // (If Windows didn't tell that another window is in front now.)
+            if !test && m.since.elapsed() > Duration::from_millis(400) && unsafe { GetForegroundWindow() } != hwnd {
+                m.state.done = true;
+            }
+        }),
+        WM_PAINT => {
+            unsafe { let _ = ValidateRect(Some(hwnd), None); }
+            with(&mut |_| {})
+        }
+        WM_ERASEBKGND => Some(LRESULT(1)),
+        WM_CLOSE => with(&mut |m| m.state.done = true),
+        _ => None,
+    };
+    done.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
+}
+
 /// Windows' own menu at the pointer. Returns the number picked, 0 for none.
 fn pop_up(hwnd: HWND, items: &[(usize, &str)]) -> u32 {
     unsafe {
@@ -1128,9 +1368,38 @@ fn media_controls(hwnd: HWND) -> Option<SystemMediaTransportControls> {
             app::post(move |app| app.seek(to));
             Ok(())
         }))?;
+        c.ShuffleEnabledChangeRequested(&TypedEventHandler::new(|_, e: windows::core::Ref<ShuffleEnabledChangeRequestedEventArgs>| {
+            let on = e.ok()?.RequestedShuffleEnabled()?;
+            app::post(move |app| app.set_shuffle(on));
+            Ok(())
+        }))?;
+        c.AutoRepeatModeChangeRequested(&TypedEventHandler::new(|_, e: windows::core::Ref<AutoRepeatModeChangeRequestedEventArgs>| {
+            let to = match e.ok()?.RequestedAutoRepeatMode()? {
+                RepeatMode::Track => Repeat::One,
+                RepeatMode::List => Repeat::All,
+                _ => Repeat::Off,
+            };
+            app::post(move |app| {
+                while app.repeat != to {
+                    app.cycle_repeat();
+                }
+            });
+            Ok(())
+        }))?;
         Ok(c)
     };
     make().inspect_err(|e| crate::store::log(&format!("media controls: {e}"))).ok()
+}
+
+/// A picture as something Windows can read.
+fn in_memory(bytes: &[u8]) -> windows::core::Result<RandomAccessStreamReference> {
+    let stream = InMemoryRandomAccessStream::new()?;
+    let w = DataWriter::CreateDataWriter(&stream)?;
+    w.WriteBytes(bytes)?;
+    w.StoreAsync()?.join()?;
+    w.DetachStream()?;
+    stream.Seek(0)?;
+    RandomAccessStreamReference::CreateFromStream(&stream)
 }
 
 fn show_media(win: &mut Window, hwnd: HWND, song: bool) {
@@ -1149,12 +1418,29 @@ fn show_media(win: &mut Window, hwnd: HWND, song: bool) {
             m.SetTitle(&HSTRING::from(&s.title))?;
             m.SetArtist(&HSTRING::from(&s.artist))?;
             m.SetAlbumTitle(&HSTRING::from(&s.album))?;
-            if let Some(url) = links::cover(&s).filter(|u| u.starts_with("http")) {
-                let uri = windows::Foundation::Uri::CreateUri(&HSTRING::from(url))?;
-                d.SetThumbnail(&windows::Storage::Streams::RandomAccessStreamReference::CreateFromUri(&uri)?)?;
+            let cover = links::cover(&s);
+            match cover.as_ref().filter(|u| u.starts_with("http")) {
+                Some(url) => d.SetThumbnail(&RandomAccessStreamReference::CreateFromUri(&windows::Foundation::Uri::CreateUri(&HSTRING::from(url))?)?)?,
+                // (Or the last song's would stay.)
+                None => d.SetThumbnail(None)?,
             }
             d.Update()?;
+            if let Some(file) = cover.filter(|u| !u.starts_with("http")) {
+                // The cover inside a music file: read on the side, and shown if it's still that song by then.
+                let key = s.key();
+                app::spawn(move || images::bytes(&file).filter(|b| !b.is_empty()).and_then(|b| in_memory(&b).ok()), move |app, picture| {
+                    if let Some(p) = picture.filter(|_| app.current.as_ref().is_some_and(|c| c.key() == key)) {
+                        let _ = d.SetThumbnail(&p).and_then(|_| d.Update());
+                    }
+                });
+            }
         }
+        c.SetShuffleEnabled(win.app.shuffle)?;
+        c.SetAutoRepeatMode(match win.app.repeat {
+            Repeat::Off => RepeatMode::None,
+            Repeat::All => RepeatMode::List,
+            Repeat::One => RepeatMode::Track,
+        })?;
         let span = |s: f64| windows::Foundation::TimeSpan { duration: (s * 1e7) as i64 };
         let line = windows::Media::SystemMediaTransportControlsTimelineProperties::new()?;
         line.SetStartTime(span(0.0))?;
@@ -1288,10 +1574,6 @@ fn rest(win: &mut Window) {
         win.ui.g = g;
     }
     crate::memory::give_back(!win.app.playing());
-}
-
-fn tray_menu(hwnd: HWND, win: &mut Window) -> u32 {
-    pop_up(hwnd, &[(1, t("Open Yesify")), (2, if win.app.playing() { t("Pause") } else { t("Play") }), (3, t("Next")), (4, t("Previous")), (0, ""), (5, t("Quit"))])
 }
 
 extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1535,8 +1817,8 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 return zero;
             }
             w.hidden = true;
-            if !std::mem::replace(&mut w.app.set.tray_hint_shown, true) {
-                say(hwnd, t("Yesify is still playing"), t("Click the tray icon to open it again. Right-click it to exit."));
+            if !std::mem::replace(&mut w.app.set.told_running, true) {
+                tell_running(hwnd);
                 w.app.save_settings();
             }
             unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
@@ -1552,13 +1834,8 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 })
             } else if what == WM_RBUTTONUP {
                 with(&mut |w| {
-                    match tray_menu(hwnd, w) {
-                        1 => show(hwnd, w),
-                        2 => w.app.toggle_play(),
-                        3 => w.app.skip(true),
-                        4 => w.app.previous(),
-                        5 => unsafe { let _ = PostMessageW(Some(hwnd), WM_DESTROY, WPARAM(0), LPARAM(0)); },
-                        _ => {}
+                    if w.tray.is_none() {
+                        w.tray = TrayWindow::open(&w.app, &w.ui.g);
                     }
                     zero
                 })
@@ -1585,6 +1862,7 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 w.app.shut_down();
                 zero
             });
+            take_back();
             unsafe { PostQuitMessage(0) };
             zero
         }

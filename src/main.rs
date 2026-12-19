@@ -40,6 +40,7 @@ mod skeleton;
 mod sound;
 mod store;
 mod taste;
+mod tray;
 mod ui;
 mod update;
 mod win;

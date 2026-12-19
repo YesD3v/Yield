@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -162,6 +163,8 @@ pub struct Surface {
     chain: IDXGISwapChain1,
     target: Option<ID2D1Bitmap1>,
     size: (u32, u32),
+    /// For a window that can be seen through: what puts it on the screen.
+    clear: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
 }
 
 pub struct Gfx {
@@ -294,7 +297,34 @@ impl Gfx {
             };
             let chain = dxgi.CreateSwapChainForHwnd(&self.device, hwnd, &desc, None, None)?;
             let _ = dxgi.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
-            Ok(Surface { chain, target: None, size: (w, h) })
+            Ok(Surface { chain, target: None, size: (w, h), clear: None })
+        }
+    }
+
+    /// For a window with a shape of its own: what isn't drawn on can be seen through, and so can soft edges.
+    pub fn clear_surface(&self, hwnd: HWND, w: u32, h: u32) -> Result<Surface> {
+        unsafe {
+            let dxgi: IDXGIFactory2 = self.device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: w.max(1),
+                Height: h.max(1),
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                ..Default::default()
+            };
+            let chain = dxgi.CreateSwapChainForComposition(&self.device, &desc, None)?;
+            let d: IDCompositionDevice = DCompositionCreateDevice(&self.device.cast::<IDXGIDevice>()?)?;
+            let target = d.CreateTargetForHwnd(hwnd, true)?;
+            let v = d.CreateVisual()?;
+            v.SetContent(&chain)?;
+            target.SetRoot(&v)?;
+            d.Commit()?;
+            Ok(Surface { chain, target: None, size: (w, h), clear: Some((d, target, v)) })
         }
     }
 
@@ -319,7 +349,7 @@ impl Gfx {
             }
             if s.target.is_none() {
                 let buffer: IDXGISurface = s.chain.GetBuffer(0)?;
-                s.target = Some(self.ctx.CreateBitmapFromDxgiSurface(&buffer, Some(&self.props(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_ALPHA_MODE_IGNORE)))?);
+                s.target = Some(self.ctx.CreateBitmapFromDxgiSurface(&buffer, Some(&self.props(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, if s.clear.is_some() { D2D1_ALPHA_MODE_PREMULTIPLIED } else { D2D1_ALPHA_MODE_IGNORE })))?);
             }
             self.start(s.target.clone().unwrap());
             Ok(())
