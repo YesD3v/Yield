@@ -1,0 +1,277 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Where the big things are: downloads, your own files and the song cache. Usually with the rest of Yield's data;
+//! Settings, Storage can move them to another folder or drive.
+//!
+//! A move copies everything first, while Yield goes on playing. Only once it's all there is the new place written
+//! down, and Yield starts again: then, before anything is loaded, the saved lists are pointed at the new folder and the
+//! old copies go. So whatever happens on the way, the songs are in one place or the other.
+
+use crate::lang::{t, tf};
+use crate::store::{self, DATA, LOCAL};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
+
+const FOLDERS: [&str; 3] = ["Offline", "Music", "cache"];
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+struct Place {
+    /// The folder they were moved to; None for the usual places.
+    dir: Option<String>,
+    /// Where they were before a move that still has to be finished.
+    from: Option<Vec<String>>,
+}
+
+static NOW: LazyLock<Place> = LazyLock::new(|| store::load("place.json"));
+pub static OFFLINE: LazyLock<PathBuf> = LazyLock::new(|| place(NOW.dir.as_deref(), 0));
+pub static MUSIC: LazyLock<PathBuf> = LazyLock::new(|| place(NOW.dir.as_deref(), 1));
+/// (Songs go on without their cache: with the drive unplugged, it's kept in its usual place.)
+pub static CACHE: LazyLock<PathBuf> = LazyLock::new(|| place(NOW.dir.as_deref().filter(|d| Path::new(d).is_dir()), 2));
+
+fn place(dir: Option<&str>, which: usize) -> PathBuf {
+    match dir {
+        Some(d) => Path::new(d).join(FOLDERS[which]),
+        None => (if which == 2 { &*LOCAL } else { &*DATA }).join(FOLDERS[which]),
+    }
+}
+
+pub fn moved_to() -> Option<&'static str> {
+    NOW.dir.as_deref()
+}
+
+fn files(dir: &Path, out: &mut Vec<(PathBuf, u64)>) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(m) = e.metadata() else { continue };
+        if m.is_dir() { files(&e.path(), out) } else { out.push((e.path(), m.len())) }
+    }
+}
+
+pub fn size(dir: &Path) -> u64 {
+    let mut all = vec![];
+    files(dir, &mut all);
+    all.iter().map(|f| f.1).sum()
+}
+
+fn partial(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e == "part" || e == "tmp")
+}
+
+/// Why a folder can't be used.
+pub fn problem(dir: &Path) -> Option<String> {
+    for here in [&*OFFLINE, &*MUSIC, &*CACHE, &*DATA, &*LOCAL] {
+        let low = |p: &Path| PathBuf::from(p.to_string_lossy().replace('/', "\\").to_lowercase());
+        if low(dir).starts_with(low(here)) {
+            return Some(t("That's inside Yesify's own folder").into());
+        }
+    }
+    let test = dir.join(".yield");
+    if fs::create_dir_all(dir).and_then(|_| fs::write(&test, "")).is_err() {
+        return Some(t("Windows doesn't allow Yesify to write there").into());
+    }
+    let _ = fs::remove_file(test);
+    let need = size(&OFFLINE) + size(&MUSIC) + size(&CACHE);
+    let mut free = 0;
+    let ok = unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&windows::core::HSTRING::from(dir), Some(&mut free), None, None) };
+    (ok.is_ok() && free < need + (200 << 20)).then(|| tf("There isn't enough room: it needs {0} GB", &[&format!("{:.1}", need as f64 / (1u64 << 30) as f64)]))
+}
+
+/// Copies everything to its new place (None: the usual ones). Yield has to start again afterwards.
+pub fn copy(dir: Option<&Path>, stop: &std::sync::atomic::AtomicBool, progress: impl Fn(u64, u64)) -> Result<(), String> {
+    let from = [&*OFFLINE, &*MUSIC, &*CACHE];
+    let dir = dir.map(|d| d.to_string_lossy().into_owned());
+    let to: Vec<PathBuf> = (0..3).map(|i| place(dir.as_deref(), i)).collect();
+    let mut all = vec![];
+    for i in 0..3 {
+        let mut found = vec![];
+        files(from[i], &mut found);
+        all.extend(found.into_iter().filter(|f| !partial(&f.0)).map(|(p, n)| (to[i].join(p.strip_prefix(from[i]).unwrap_or(&p)), p, n)));
+    }
+    let total = all.iter().map(|f| f.2).sum();
+    let mut done = 0;
+    let mut made = vec![];
+    let mut go = || -> std::io::Result<()> {
+        to.iter().try_for_each(fs::create_dir_all)?;
+        for (target, file, n) in &all {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(std::io::Error::other("called off"));
+            }
+            if fs::metadata(target).map_or(true, |m| m.len() != *n) {
+                fs::create_dir_all(target.parent().unwrap())?;
+                made.push(target.clone());
+                if fs::copy(file, target)? != *n {
+                    return Err(std::io::Error::other(format!("{} didn't copy whole", file.display())));
+                }
+            }
+            done += n;
+            progress(done, total);
+        }
+        Ok(())
+    };
+    if let Err(e) = go() {
+        made.iter().for_each(|f| { let _ = fs::remove_file(f); });
+        return Err(e.to_string());
+    }
+    store::save("place.json", &Place { dir, from: Some(from.iter().map(|p| p.to_string_lossy().into_owned()).collect()) });
+    Ok(())
+}
+
+/// As a path is written inside a JSON file.
+fn json(path: &str) -> String {
+    let s = serde_json::to_string(&format!("{}\\", path.trim_end_matches('\\'))).unwrap_or_default();
+    s[1..s.len() - 1].to_string()
+}
+
+/// The text with one folder's name in place of the other's, whatever its capitals; keys ("file:…") stay small.
+fn point(text: &str, from: &str, to: &str) -> String {
+    let (low, from) = (text.to_lowercase(), json(from).to_lowercase());
+    if low.len() != text.len() || from.len() < 4 {
+        return text.replace(&from, &json(to));
+    }
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    while let Some(i) = low[at..].find(&from) {
+        out.push_str(&text[at..at + i]);
+        let key = out.ends_with("file:");
+        out.push_str(&if key { json(to).to_lowercase() } else { json(to) });
+        at += i + from.len();
+    }
+    out + &text[at..]
+}
+
+/// At the next start, before anything is loaded: the lists that name your own files are pointed at the new folder, and
+/// the old copies are deleted.
+pub fn finish() {
+    let Some(from) = NOW.from.clone().filter(|f| f.len() == 3) else { return };
+    let to = [&*OFFLINE, &*MUSIC, &*CACHE];
+    for f in fs::read_dir(&*DATA).into_iter().flatten().flatten().map(|e| e.path()) {
+        if f.extension().is_none_or(|e| e != "json") || f.ends_with("place.json") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&f) else { continue };
+        let now = (0..3).fold(text.clone(), |s, i| point(&s, &from[i], &to[i].to_string_lossy()));
+        if now != text {
+            let tmp = f.with_extension("tmp");
+            if fs::write(&tmp, now).and_then(|_| fs::rename(&tmp, &f)).is_err() {
+                return; // tried again at the next start
+            }
+        }
+    }
+    store::save("place.json", &Place { dir: NOW.dir.clone(), from: None });
+    store::log(&format!("storage: moved to {}", NOW.dir.as_deref().unwrap_or("the usual place")));
+    for i in 0..3 {
+        let old = PathBuf::from(&from[i]);
+        if old == *to[i] {
+            continue;
+        }
+        let mut all = vec![];
+        files(&old, &mut all);
+        for (f, n) in all {
+            // Only what's safely in the new place (and leftovers of downloads).
+            let copy = to[i].join(f.strip_prefix(&old).unwrap_or(&f));
+            if partial(&f) || fs::metadata(copy).is_ok_and(|m| m.len() == n) {
+                let _ = fs::remove_file(f);
+            }
+        }
+        prune(&old);
+    }
+}
+
+/// Deletes folders with nothing in them.
+fn prune(dir: &Path) {
+    for d in fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
+        prune(&d.path());
+    }
+    let _ = fs::remove_dir(dir); // (fails, and rightly so, with something in it)
+}
+
+// ---------------------------------------------------------------- the song cache
+
+/// Songs streamed lately, kept on disk up to a size, so they start at once the next time. 0 keeps none.
+static LIMIT: AtomicU64 = AtomicU64::new(0);
+static PLAYS: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(|| Mutex::new(store::load("song-cache.json")));
+
+pub fn set_limit(mb: i64) {
+    let bytes = mb.max(0) as u64 * (1 << 20);
+    if LIMIT.swap(bytes, Ordering::Relaxed) != bytes {
+        std::thread::spawn(|| trim(None));
+    }
+}
+
+/// Whether a song's file is kept, without counting it as played.
+pub fn has(video: &str) -> bool {
+    ["m4a", "webm"].iter().any(|e| CACHE.join(format!("{video}.{e}")).is_file())
+}
+
+/// The song's file, if it's kept.
+pub fn cached(video: &str) -> Option<String> {
+    ["m4a", "webm"].iter().map(|e| CACHE.join(format!("{video}.{e}"))).find(|p| p.is_file()).map(|p| {
+        *PLAYS.lock().unwrap().entry(video.into()).or_default() += 1;
+        if let Ok(f) = fs::File::options().append(true).open(&p) {
+            let _ = f.set_modified(SystemTime::now());
+        }
+        p.to_string_lossy().into_owned()
+    })
+}
+
+/// Whether a song of this size is kept at all.
+pub fn wants(bytes: u64) -> bool {
+    LIMIT.load(Ordering::Relaxed) >= bytes
+}
+
+pub fn keep(video: &str, extension: &str, bytes: &[u8]) {
+    let (tmp, to) = (CACHE.join(format!("{video}.part")), CACHE.join(format!("{video}.{extension}")));
+    if fs::create_dir_all(&*CACHE).and_then(|_| fs::write(&tmp, bytes)).and_then(|_| fs::rename(&tmp, &to)).is_ok() {
+        *PLAYS.lock().unwrap().entry(video.into()).or_default() += 1;
+        trim(Some(video));
+    }
+}
+
+/// The ones played least go first, and of those the ones not heard for the longest.
+fn trim(except: Option<&str>) {
+    let limit = LIMIT.load(Ordering::Relaxed);
+    let mut all = vec![];
+    files(&CACHE, &mut all);
+    let mut total: u64 = all.iter().map(|f| f.1).sum();
+    let mut plays = PLAYS.lock().unwrap();
+    let name = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    all.sort_by_key(|(p, _)| (plays.get(&name(p)).copied().unwrap_or(0), fs::metadata(p).and_then(|m| m.modified()).ok()));
+    for (p, n) in all {
+        if total <= limit {
+            break;
+        }
+        // (One that's playing can't be deleted: it goes the next time.)
+        if Some(name(&p).as_str()) != except && fs::remove_file(&p).is_ok() {
+            total -= n;
+        }
+    }
+    if plays.len() > 2000 {
+        plays.retain(|_, n| *n > 1);
+    }
+    store::save("song-cache.json", &*plays);
+}
+
+pub fn clear_cache() {
+    let mut all = vec![];
+    files(&CACHE, &mut all);
+    all.iter().for_each(|f| { let _ = fs::remove_file(&f.0); });
+    PLAYS.lock().unwrap().clear();
+    store::save("song-cache.json", &HashMap::<String, u32>::new());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_are_pointed_at_the_new_folder() {
+        let text = r#"{"LocalPath":"C:\\Users\\Me\\Yield\\Music\\a.mp3","k":"file:c:\\users\\me\\yield\\music\\a.mp3","x":"C:\\Other\\b.mp3"}"#;
+        let now = point(text, "C:\\Users\\Me\\Yield\\Music", "D:\\Songs\\Music");
+        assert_eq!(now, r#"{"LocalPath":"D:\\Songs\\Music\\a.mp3","k":"file:d:\\songs\\music\\a.mp3","x":"C:\\Other\\b.mp3"}"#);
+    }
+}

@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Covers: fetched and made smaller on worker threads, kept on disk, and only as many on the graphics card as fit a
+//! budget (the ones that weren't shown for the longest go first).
+
+use crate::app::post;
+use crate::gfx::{self, Gfx, Image, Pixels};
+use crate::look::{self, Mood};
+use crate::{covers, net, store};
+use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+
+const BUDGET: usize = 28 << 20;
+
+enum Job {
+    Cover(String, u32),
+    Mood(String),
+}
+
+static JOBS: LazyLock<Arc<(Mutex<VecDeque<Job>>, Condvar)>> = LazyLock::new(|| {
+    let q: Arc<(Mutex<VecDeque<Job>>, Condvar)> = Arc::default();
+    for _ in 0..5 {
+        let q = q.clone();
+        let _ = std::thread::Builder::new().name("covers".into()).spawn(move || loop {
+            let mut jobs = q.0.lock().unwrap();
+            // The newest first: it's what's on screen now.
+            let job = loop {
+                match jobs.pop_back() {
+                    Some(j) => break j,
+                    None => jobs = q.1.wait(jobs).unwrap(),
+                }
+            };
+            drop(jobs);
+            work(job);
+        });
+    }
+    q
+});
+
+fn work(job: Job) {
+    match job {
+        Job::Cover(url, size) => {
+            let made = make(&url, size);
+            post(move |app| app.images.arrived(url, size, made));
+        }
+        Job::Mood(url) => {
+            let mood = bytes(&url).and_then(|b| gfx::decode(&b, 64)).map(look::mood);
+            post(move |app| app.mood_arrived(url, mood));
+        }
+    }
+}
+
+/// Covers Yield draws itself have addresses of their own: "dots:210|https://…" (a mix: a picture as dots in that hue;
+/// -1 is grey), "genre:Chill", and "list:id" or "chart:id" for YouTube's own playlists.
+fn make(url: &str, size: u32) -> Option<Pixels> {
+    if let Some((hue, from)) = url.strip_prefix("dots:").and_then(|r| r.split_once('|')) {
+        let picture = bytes(from).and_then(|b| covers::Picture::from(&b));
+        return Some(covers::mix(picture.as_ref(), hue.parse().unwrap_or(-1.0), size));
+    }
+    if let Some(name) = url.strip_prefix("genre:") {
+        let mut p = name.splitn(3, '|');
+        let (style, hue, name) = (p.next()?, p.next()?, p.next()?);
+        return covers::genre(name, size * 8 / 5, style.starts_with('1'), style.ends_with('1'), hue.parse().ok());
+    }
+    if let Some((id, _)) = url.strip_prefix("list:").and_then(|r| r.split_once('|')) {
+        return Some(covers::list(id, false, size));
+    }
+    if let Some((id, _)) = url.strip_prefix("chart:").and_then(|r| r.split_once('|')) {
+        return Some(covers::list(id, true, size));
+    }
+    gfx::decode(&bytes(url)?, size)
+}
+
+/// One of those, whose colors don't say anything about the music.
+pub fn is_drawn(url: &str) -> bool {
+    ["dots:", "genre:", "list:", "chart:"].iter().any(|p| url.starts_with(p))
+}
+
+fn place(url: &str) -> PathBuf {
+    let mut h = DefaultHasher::new();
+    url.hash(&mut h);
+    store::LOCAL.join("covers").join(format!("{:016x}", h.finish()))
+}
+
+pub fn bytes(url: &str) -> Option<Vec<u8>> {
+    if !url.starts_with("http") {
+        return std::fs::read(url).ok().map(|b| crate::local::picture(url, b));
+    }
+    let file = place(url);
+    if let Ok(b) = std::fs::read(&file) {
+        return Some(b);
+    }
+    let b = net::get_bytes(url, &[]).ok().filter(|b| b.len() > 100)?;
+    let _ = std::fs::create_dir_all(store::LOCAL.join("covers"));
+    let _ = std::fs::write(&file, &b);
+    Some(b)
+}
+
+struct Entry {
+    image: Option<Image>,
+    waiting: Option<Pixels>,
+    used: u64,
+    since: f64,
+    asked: bool,
+}
+
+#[derive(Default)]
+pub struct Images {
+    all: HashMap<(String, u32), Entry>,
+    frame: u64,
+    pub bytes: usize,
+    pub pending: usize,
+}
+
+impl Images {
+    /// The picture at this address, about `size` points big, and how far it has faded in. None while it's coming.
+    pub fn get(&mut self, g: &Gfx, url: &str, size: f32, now: f64) -> Option<(Image, f32)> {
+        // A few sizes only, so one picture isn't kept five times.
+        let want = (size * g.scale) as u32;
+        let size = [64, 112, 224, 360, 600, 1200, 2600].into_iter().find(|s| *s >= want * 9 / 10).unwrap_or(2600);
+        let frame = self.frame;
+        let e = self.all.entry((url.to_string(), size)).or_insert(Entry { image: None, waiting: None, used: frame, since: 0.0, asked: false });
+        e.used = frame;
+        if !e.asked {
+            e.asked = true;
+            self.pending += 1;
+            JOBS.0.lock().unwrap().push_back(Job::Cover(url.into(), size));
+            JOBS.1.notify_one();
+        }
+        if let Some(p) = e.waiting.take() {
+            e.image = g.upload(&p);
+            e.since = now;
+            self.bytes += p.data.len();
+        }
+        let shown = ((now - e.since) / 0.22).clamp(0.0, 1.0) as f32;
+        e.image.clone().map(|i| (i, shown))
+    }
+
+    fn arrived(&mut self, url: String, size: u32, p: Option<Pixels>) {
+        self.pending = self.pending.saturating_sub(1);
+        if let Some(e) = self.all.get_mut(&(url, size)) {
+            e.waiting = p;
+        }
+    }
+
+    /// Once a frame: lets go of what wasn't seen for a while, when there's too much.
+    pub fn tidy(&mut self) {
+        self.frame += 1;
+        if self.bytes < BUDGET || self.frame % 16 != 0 {
+            return;
+        }
+        let mut old: Vec<_> = self.all.iter().filter(|(_, e)| e.image.is_some() && e.used + 30 < self.frame).map(|(k, e)| (e.used, k.clone())).collect();
+        old.sort();
+        for (_, k) in old {
+            if self.bytes < BUDGET * 3 / 4 {
+                break;
+            }
+            if let Some(i) = self.all.remove(&k).and_then(|e| e.image) {
+                self.bytes = self.bytes.saturating_sub((i.w * i.h * 4.0) as usize);
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.all.clear();
+        self.bytes = 0;
+    }
+}
+
+pub fn ask_mood(url: &str) {
+    JOBS.0.lock().unwrap().push_back(Job::Mood(url.into()));
+    JOBS.1.notify_one();
+}
+
+pub type MoodOf = Option<Mood>;

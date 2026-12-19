@@ -1,0 +1,186 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+#![windows_subsystem = "windows"]
+
+mod app;
+mod audio;
+mod covers;
+mod decode;
+mod discord;
+mod downloads;
+mod dsp;
+mod explore;
+mod gfx;
+mod home;
+mod icons;
+mod images;
+mod keys;
+mod lang;
+mod links;
+mod local;
+mod look;
+mod lyric_view;
+mod lyrics;
+mod marks;
+mod memory;
+mod mini;
+mod model;
+mod net;
+mod offline;
+mod opus;
+mod overlays;
+mod place;
+mod releases;
+mod screens;
+mod settings;
+mod store;
+mod taste;
+mod ui;
+mod update;
+mod win;
+mod yt;
+mod ytm;
+
+/// YIELD_QUALITY=high or saver, for the probes.
+fn quality() {
+    match std::env::var("YIELD_QUALITY").as_deref() {
+        Ok("high") => yt::YT.set_quality(yt::Quality::High),
+        Ok("saver") => yt::YT.set_quality(yt::Quality::Saver),
+        _ => {}
+    }
+}
+
+/// `Yield.exe --probe "some song"`: finds, streams, decodes and seeks, without a sound or a window.
+fn probe(query: &str) {
+    use std::time::Instant;
+    quality();
+    let t0 = Instant::now();
+    let songs = ytm::search_songs(query).expect("search");
+    let song = songs.first().expect("a song").clone();
+    println!("search {:?}: {} songs; first: {} - {} ({}) {}", t0.elapsed(), songs.len(), song.artist, song.title, song.album, song.duration_text());
+    let t1 = Instant::now();
+    let source = yt::YT.audio(&song).expect("audio");
+    println!("playable after {:?}", t1.elapsed());
+    let t2 = Instant::now();
+    let mut d = decode::Decoder::open(&source, Default::default()).expect("open");
+    println!("opened in {:?}: {} Hz, {:.2} s", t2.elapsed(), d.rate, d.seconds);
+    let mut buf = vec![0f32; d.rate as usize * 2];
+    let mut whole: Vec<f32> = Vec::new();
+    let t3 = Instant::now();
+    loop {
+        let n = d.read(&mut buf).expect("decode");
+        whole.extend_from_slice(&buf[..n]);
+        if n < buf.len() {
+            break;
+        }
+    }
+    let peak = whole.iter().fold(0f32, |m, s| m.max(s.abs()));
+    println!("decoded {:.2} s in {:?}, peak {peak:.2}", whole.len() as f64 / 2.0 / d.rate as f64, t3.elapsed());
+    // The same song from the cache or a download has to know its length too.
+    if let yt::Source::Memory(b) = &source {
+        let file = store::LOCAL.join(format!("probe.{}", b.extension));
+        let _ = std::fs::create_dir_all(&*store::LOCAL);
+        std::fs::write(&file, b.wait().expect("all of it")).expect("a file");
+        let f = decode::Decoder::open(&yt::Source::File(file.to_string_lossy().into()), Default::default()).expect("open the file");
+        println!("as a .{} file: {:.2} s {}", b.extension, f.seconds, if (f.seconds - d.seconds).abs() < 0.5 { "(the same: good)" } else { "WRONG LENGTH" });
+    }
+    // A seek has to land on the very samples a straight decode has there.
+    for to in [100.0, 30.5, 61.234, 5.0] {
+        let t = Instant::now();
+        d.seek(to).expect("seek");
+        let took = t.elapsed();
+        let n = d.read(&mut buf[..8192]).expect("read");
+        let want = (to * d.rate as f64).round() as i64 * 2;
+        let off = |shift: i64| -> f64 {
+            (2048..n).map(|i| (buf[i] - whole.get((want + i as i64 + shift * 2) as usize).copied().unwrap_or(0.0)).abs() as f64).sum::<f64>()
+        };
+        let best = (-3000..=3000).min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap();
+        println!("seek to {to}: {took:?}, off by {best} samples (difference {:.5})", off(best) / n as f64);
+    }
+}
+
+/// `Yield.exe --probe-play "some song"`: plays it for real, at volume 0, and checks the clock.
+fn probe_play(query: &str) {
+    use std::time::{Duration, Instant};
+    quality();
+    let song = ytm::search_songs(query).expect("search")[0].clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let player = audio::Player::new(move |e| { let _ = tx.send(e); });
+    player.set_volume(0.0);
+    let source = yt::YT.audio(&song).expect("audio");
+    let number = player.stop();
+    let seconds = player.play(number, &source, 0.0, None, false).expect("play");
+    let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+    wait(1000);
+    let check = |what: &str, speed: f64| {
+        let (a, t) = (player.position(), Instant::now());
+        let (mut last, mut back, mut jump) = (a, 0f64, 0f64);
+        while t.elapsed() < Duration::from_secs(2) {
+            wait(8);
+            let p = player.position();
+            back = back.max(last - p);
+            jump = jump.max(p - last);
+            last = p;
+        }
+        println!("{what}: at {a:.2}, ran {:.3}x real time (wanted {speed}); steps back {:.1} ms, biggest step {:.1} ms", (last - a) / t.elapsed().as_secs_f64(), back * 1000.0, jump * 1000.0);
+    };
+    check("playing", 1.0);
+    player.set_playing(false);
+    wait(300);
+    let p = player.position();
+    wait(500);
+    println!("paused: moved {:.4} s", player.position() - p);
+    player.set_playing(true);
+    wait(400);
+    check("resumed", 1.0);
+    player.seek(100.0);
+    println!("seek: says {:.2}", player.position());
+    wait(400);
+    check("after the seek", 1.0);
+    player.set_fx(dsp::Fx { speed: 1.5, ..Default::default() });
+    wait(600);
+    check("at 1.5x", 1.5);
+    println!("heard something: {:?}", player.heard().map(|h| h.0.iter().fold(0f32, |m, s| m.max(s.abs()))));
+    player.set_fx(Default::default());
+    player.seek(seconds - 1.5);
+    let t = Instant::now();
+    println!("end: {:?} after {:?}", rx.recv_timeout(Duration::from_secs(6)), t.elapsed());
+    println!("outputs: {}", audio::outputs().len());
+}
+
+fn main() {
+    place::finish();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Started by an update, by the copy that's still saving and quitting.
+    if args.first().is_some_and(|a| a == "--updated") {
+        if let Some(n) = args.get(1) {
+            update::wait_for(n);
+        }
+        args.drain(..2.min(args.len()));
+    } else if args.first().is_none_or(|a| a == "--tray") && !win::is_running() {
+        // An update that's ready but didn't go in when Yield last closed goes in now.
+        match update::put_in() {
+            Ok(Some(exe)) => return update::start(&exe, &args.iter().map(String::as_str).collect::<Vec<_>>()),
+            Ok(None) => {}
+            Err(e) => store::log(&format!("update: couldn't put it in: {e}")),
+        }
+    }
+    let song = || args.get(1).map_or("daft punk one more time", |s| s);
+    match args.first().map(String::as_str) {
+        Some("--probe") => probe(song()),
+        Some("--probe-play") => probe_play(song()),
+        // --shot picture.png 1440x900 1 home library ...: a screen as a picture, without a window.
+        Some("--shot") => {
+            let (w, h) = args.get(2).and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1440, 900));
+            let scale = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+            win::shot(&args[1], w, h, scale, &args[4.min(args.len())..]);
+        }
+        Some("--shot-mini") => {
+            let (w, h) = args.get(2).and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((320, 320));
+            win::shot_mini(&args[1], w, h, &args[3.min(args.len())..]);
+        }
+        Some("--tray") => win::run(true),
+        _ => win::run(false),
+    }
+}

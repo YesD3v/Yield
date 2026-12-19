@@ -1,0 +1,1740 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Settings: the pages on the left, and a page's settings in cards.
+
+use crate::app::{App, ColorTheme, EqCurve, Item, Overlay, Settings};
+use crate::gfx::*;
+use crate::icons::{self, Icon};
+use crate::lang::{LANGUAGES, t, tf};
+use crate::look;
+use crate::ui::{Edit, Id, Ui, id};
+use crate::{explore, links, local, lyric_view, offline, store, taste as tastes};
+
+type Page = (&'static str, &'static str, &'static str, &'static Icon, u8);
+
+const PAGES: [Page; 13] = [
+    ("playback", "Playback", "How songs sound and how fast they go.", &icons::PLAY, 0),
+    ("equalizer", "Equalizer", "Shape the sound, or pick a curve that's ready.", &icons::EQUALIZER, 0),
+    ("lyrics", "Lyrics", "How lyrics look, and in which language.", &icons::LYRICS, 0),
+    ("shortcuts", "Shortcuts", "Click the keys to change them. With the globe on, they also work while another app or a game is in front.", &icons::KEYBOARD, 0),
+    ("mini", "Miniplayer", "The small player that floats over your other windows.", &icons::MINI, 0),
+    ("appearance", "Appearance", "Choose the overall appearance of the app.", &icons::PALETTE, 1),
+    ("covers", "Covers", "How your mixes and the genres are drawn.", &icons::PICTURE, 1),
+    ("taste", "Recommendations", "How Yesify picks music for you: Home, Explore, mixes, radio and what plays next.", &icons::SPARK, 2),
+    ("local", "Your files", "Play music you already have on this PC.", &icons::FOLDER, 2),
+    ("import", "Import", "Bring in a playlist, album or song: copy its share link in another app and paste it here.", &icons::LINK, 2),
+    ("discord", "Discord", "Let friends see what you're listening to.", &icons::DISCORD, 2),
+    ("storage", "Storage", "What Yesify keeps on this PC.", &icons::STORAGE, 3),
+    ("about", "About", "Your version, updates, and what Yesify is made of.", &icons::ABOUT, 3),
+];
+const GROUPS: [&str; 4] = ["Player", "Interface", "Music", "Application"];
+
+/// What the search finds: (page, name, other words for it).
+const FINDS: [(&str, &str, &str); 49] = [
+    ("playback", "Speed", "faster slower tempo"),
+    ("playback", "Slowed, nightcore", "reverb style edit sped up"),
+    ("playback", "Pitch", "higher lower semitones key follows speed record"),
+    ("playback", "Reverb", "room hall echo space"),
+    ("playback", "Just for this song", "own speed equalizer remember per song"),
+    ("playback", "Same loudness for every song", "normalize volume level quiet loud lufs replaygain"),
+    ("playback", "Speakers and headphones", "output device play on bluetooth headset"),
+    ("playback", "Pause when headphones are unplugged", "disconnect resume bluetooth"),
+    ("playback", "8D audio", "spatial surround headphones orbit circle"),
+    ("playback", "Music quality", "opus aac data saver bitrate kbps"),
+    ("playback", "What a double-click does", "click play next queue"),
+    ("about", "Updates", "update newer version check automatic download"),
+    ("equalizer", "Equalizer", "eq bass treble bands presets boost"),
+    ("equalizer", "Save a curve", "own preset custom equalizer"),
+    ("lyrics", "Lyrics timing", "sync offset delay early late sooner later nudge"),
+    ("lyrics", "Where lyrics come from", "source netease lrclib youtube music wrong switch"),
+    ("lyrics", "Translate lyrics", "language translation"),
+    ("lyrics", "Side panel lyrics", "text size spacing distance blur sidebar"),
+    ("lyrics", "Cinema lyrics", "text size spacing distance blur"),
+    ("shortcuts", "Keyboard shortcuts", "keys space change hotkey custom"),
+    ("shortcuts", "Shortcuts in games and other apps", "global hotkey system wide everywhere"),
+    ("mini", "Miniplayer", "small floating window on top opacity transparent see-through taskbar snap"),
+    ("mini", "Lyrics in the miniplayer", "line words"),
+    ("mini", "Open when minimized", "automatic"),
+    ("appearance", "Dark or light", "white bright night day mode theme windows"),
+    ("appearance", "Language", "english français español português deutsch italiano translate"),
+    ("appearance", "Look", "halftone liquid glass theme style"),
+    ("appearance", "Color theme", "dynamic album cover accent custom preset background"),
+    ("appearance", "Tint, brightness and motion", "background fps frame rate darker"),
+    ("covers", "Mix covers", "photo full dotted dynamic color background custom own picture name text"),
+    ("covers", "Genre cards", "dotted dynamic color background icons names text explore"),
+    ("taste", "Familiar or new", "algorithm recommendations discover mix known fresh taste"),
+    ("taste", "Hits or deep cuts", "algorithm popular underground"),
+    ("taste", "How far it looks", "algorithm similar artists reach"),
+    ("taste", "Songs in a mix", "length size daily"),
+    ("taste", "Explicit songs", "clean swearing"),
+    ("taste", "Types of music", "genre style hip-hop rock pop more less never"),
+    ("taste", "Not interested", "hidden blocked artist album song reset undo"),
+    ("taste", "New music from artists you follow", "releases album single notification bell alert"),
+    ("taste", "Learns from", "history skips liked playlists data"),
+    ("taste", "Rows on Home", "hide show mixes releases recently played"),
+    ("taste", "Charts", "country explore"),
+    ("taste", "Keep playing", "autoplay queue ends radio"),
+    ("taste", "Shuffle", "random fresh"),
+    ("local", "Your own music", "local files folder mp3 flac add songs"),
+    ("import", "Import a playlist", "spotify apple music youtube soundcloud deezer link"),
+    ("discord", "Discord status", "rich presence rpc buttons album pause name"),
+    ("storage", "Downloaded songs", "offline download saved folder remove mode cache"),
+    ("about", "Stats for nerds", "bitrate codec numbers debug info version license log errors"),
+];
+
+pub fn has(page: &str) -> bool {
+    PAGES.iter().any(|p| p.0 == page)
+}
+
+/// Draws the settings of a page one under the other.
+pub struct Rows {
+    x: f32,
+    y: f32,
+    w: f32,
+    page: &'static str,
+    card: Option<(Id, f32)>,
+    rows: usize,
+    n: usize,
+    off: bool,
+}
+
+const VALUE: f32 = 70.0;
+
+impl Rows {
+    fn key(&self, what: &str) -> Id {
+        id((self.page, self.n, what))
+    }
+
+    fn label(&mut self, ui: &mut Ui, text: &str) -> f32 {
+        self.end(ui);
+        let c = ui.p.subtle;
+        ui.g.text(t(text), rect(self.x + 4.0, self.y + 5.0, self.w, 18.0), &Font::new(13.0, 600), c);
+        self.y += 31.0;
+        self.y - 26.0
+    }
+
+    /// The card the next rows are on. How high it is comes from the last time it was drawn.
+    fn card(&mut self, ui: &mut Ui) {
+        self.end(ui);
+        self.n += 1;
+        let k = self.key("card");
+        let h = ui.sizes.get(&k).copied().unwrap_or(0.0);
+        if h > 0.0 {
+            let (p, r) = (ui.p, rect(self.x, self.y, self.w, h));
+            ui.plate(r, 16.0, p.card);
+        }
+        self.card = Some((k, self.y));
+        self.y += 5.0;
+        self.rows = 0;
+    }
+
+    fn end(&mut self, ui: &mut Ui) {
+        let Some((k, top)) = self.card.take() else { return };
+        self.y += 5.0;
+        let h = self.y - top;
+        if (ui.sizes.insert(k, h).unwrap_or(0.0) - h).abs() > 0.5 {
+            ui.busy = true;
+        }
+        self.y += 15.0;
+    }
+
+    fn line(&mut self, ui: &mut Ui, lead: f32) {
+        let c = ui.p.divider;
+        ui.g.fill(rect(self.x + 1.0 + lead, self.y, self.w - 22.0 - lead, 1.0), 0.0, c);
+        self.y += 1.0;
+    }
+
+    /// One setting. `room` is how wide its control is. Returns where that goes: its right edge, and the row's middle.
+    fn row(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, room: f32) -> (f32, f32) {
+        if self.rows > 0 {
+            self.line(ui, 68.0);
+        }
+        self.rows += 1;
+        let p = ui.p;
+        let o = if self.off { 0.42 } else { 1.0 };
+        let (tx, tw) = (self.x + 69.0, self.w - 90.0 - 24.0 - room);
+        let f = Font { line: 17.0, ..Font::new(12.5, 500) }.wrap(0);
+        let ah = if about.is_empty() { 0.0 } else { 2.0 + ui.g.measure(t(about), &f, tw).1 };
+        let h = (19.0 + ah).max(38.0) + 24.0;
+        let mid = self.y + h / 2.0;
+        let b = rect(self.x + 19.0, mid - 18.0, 36.0, 36.0);
+        ui.g.fill(b, 11.0, p.raised.fade(o));
+        ui.g.icon(icon, b, 14.0, p.accent.fade(o));
+        let top = mid - (19.0 + ah) / 2.0;
+        ui.g.text(t(title), rect(tx, top, tw + room * f32::from(u8::from(room < 60.0)), 20.0), &Font::new(14.0, 700), p.text.fade(o));
+        if !about.is_empty() {
+            ui.g.text(t(about), rect(tx, top + 21.0, tw, ah), &f, p.subtle.fade(o));
+        }
+        self.y += h;
+        (self.x + self.w - 21.0, mid)
+    }
+
+    /// The next row can't be used unless `on`.
+    fn only(&mut self, ui: &mut Ui, on: bool) -> &mut Self {
+        self.off = !on;
+        ui.off = !on;
+        self
+    }
+
+    fn done<T>(&mut self, ui: &mut Ui, v: T) -> T {
+        self.off = false;
+        ui.off = false;
+        v
+    }
+
+    pub fn switch(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, on: &mut bool) -> bool {
+        let (right, mid) = self.row(ui, icon, title, about, 50.0);
+        let k = self.key(title);
+        self.faint(ui, right, mid, 50.0);
+        let hit = ui.toggle(k, right - 40.0, mid - 12.0, *on);
+        self.clear(ui);
+        if hit {
+            *on = !*on;
+        }
+        self.done(ui, hit)
+    }
+
+    fn faint(&self, ui: &mut Ui, right: f32, mid: f32, w: f32) {
+        if self.off {
+            ui.g.push_opacity(rect(right - w - 4.0, mid - 22.0, w + 8.0, 44.0), 0.42);
+        }
+    }
+
+    fn clear(&self, ui: &mut Ui) {
+        if self.off {
+            ui.g.pop_layer();
+        }
+    }
+
+    /// A slider from `from` to `to`, with its value said next to it.
+    #[allow(clippy::too_many_arguments)]
+    fn slide(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, v: &mut f64, (from, to, step): (f64, f64, f64), said: impl Fn(f64) -> String) -> bool {
+        let wide = if self.page == "taste" { (180.0, 104.0) } else { (190.0, VALUE) };
+        let (right, mid) = self.row(ui, icon, title, about, wide.0 + wide.1);
+        self.faint(ui, right, mid, wide.0 + wide.1);
+        let p = ui.p;
+        let k = self.key(title);
+        let (got, _) = ui.slider(k, rect(right - wide.0 - wide.1, mid - 8.0, wide.0, 16.0), ((*v - from) / (to - from)) as f32);
+        let mut changed = false;
+        if let Some(g) = got {
+            let new = (((from + g as f64 * (to - from)) / step).round() * step).clamp(from, to);
+            changed = (new - *v).abs() > step / 4.0;
+            *v = new;
+        }
+        ui.g.text_mid(&said(*v), rect(right - wide.1, mid - 10.0, wide.1, 20.0), &Font::new(13.5, 700).right(), p.text);
+        self.clear(ui);
+        self.done(ui, changed)
+    }
+
+    /// A few choices side by side; what's picked is lit.
+    fn choice(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, at: &mut String, all: &[(&str, &str)]) -> bool {
+        let w = segments_width(ui, all);
+        let (right, mid) = self.row(ui, icon, title, about, w);
+        self.faint(ui, right, mid, w);
+        let k = self.key(title);
+        let hit = segments(ui, k, right - w, mid - 18.0, at, all);
+        self.clear(ui);
+        self.done(ui, hit)
+    }
+
+    /// A button. Returns whether it was pressed.
+    pub fn button(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, (glyph, words): (Option<&Icon>, &str)) -> bool {
+        let w = ui.small_width(t(words), glyph.is_some());
+        let (right, mid) = self.row(ui, icon, title, about, w);
+        self.faint(ui, right, mid, w);
+        let k = self.key(title);
+        let hit = ui.small(k, t(words), glyph, rect(right - w, mid - 18.0, w, 36.0), false, false);
+        self.clear(ui);
+        self.done(ui, hit)
+    }
+
+    /// The same for something that can't be undone: it asks first.
+    fn sure(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, (glyph, words): (Option<&Icon>, &str), sure: &str) -> bool {
+        let w = ui.small_width(t(words), glyph.is_some());
+        let (right, mid) = self.row(ui, icon, title, about, w);
+        self.faint(ui, right, mid, w);
+        let k = self.key(title);
+        let hit = ui.small_sure(k, t(words), t(sure), glyph, rect(right - w, mid - 18.0, w, 36.0), true);
+        self.clear(ui);
+        self.done(ui, hit)
+    }
+
+    /// Opens a list of choices.
+    #[allow(clippy::too_many_arguments)]
+    fn pick(&mut self, app: &mut App, ui: &mut Ui, icon: &Icon, title: &str, about: &str, now: &str, items: impl FnOnce(&mut App) -> Vec<Item>) {
+        let w = (ui.small_width(now, false) + 18.0).min(250.0);
+        let (right, mid) = self.row(ui, icon, title, about, w);
+        self.faint(ui, right, mid, w);
+        let b = rect(right - w, mid - 18.0, w, 36.0);
+        let k = self.key(title);
+        if ui.small(k, now, None, b, false, true) {
+            let items = items(app);
+            app.show_menu((b.x, b.bottom() + 6.0), items);
+        }
+        self.clear(ui);
+        self.done(ui, ());
+    }
+
+    fn words(&mut self, ui: &mut Ui, text: &str, left: f32, top: f32, c: Color) {
+        let f = Font { line: 17.0, ..Font::new(12.5, 500) }.wrap(0);
+        self.y += top;
+        self.y += ui.g.text(text, rect(self.x + left, self.y, self.w - left - 20.0, 400.0), &f, c).1;
+    }
+}
+
+fn segments_width(ui: &mut Ui, all: &[(&str, &str)]) -> f32 {
+    let f = Font::new(13.0, 600);
+    all.iter().map(|c| ui.g.measure(t(c.1), &f, 0.0).0 + 28.0).sum::<f32>() + 6.0
+}
+
+fn segments(ui: &mut Ui, k: Id, x: f32, y: f32, at: &mut String, all: &[(&str, &str)]) -> bool {
+    let p = ui.p;
+    let f = Font::new(13.0, 600);
+    let widths: Vec<f32> = all.iter().map(|c| ui.g.measure(t(c.1), &f, 0.0).0 + 28.0).collect();
+    let b = rect(x, y, widths.iter().sum::<f32>() + 6.0, 36.0);
+    ui.g.fill(b, 12.0, p.raised);
+    let on = all.iter().position(|c| c.0 == *at);
+    if let Some(on) = on {
+        let mark = ui.glide(k ^ 1, widths[..on].iter().sum(), 260.0);
+        let mw = ui.glide(k ^ 2, widths[on], 260.0);
+        ui.g.fill(rect(b.x + 3.0 + mark, b.y + 3.0, mw, 30.0), 9.0, p.accent);
+    }
+    let (mut x, mut hit) = (b.x + 3.0, false);
+    ui.slide(k ^ 8, (b.x, b.y), p.raised, false);
+    for (n, (key, name)) in all.iter().enumerate() {
+        let c = rect(x, b.y + 3.0, widths[n], 30.0);
+        let i = id((k, n));
+        let got = ui.press(i, c);
+        let h = ui.glide(i, if got.hover { 1.0 } else { 0.0 }, 160.0);
+        ui.light(i, c, 9.0, got.hover && Some(n) != on);
+        if got.clicked && Some(n) != on {
+            *at = key.to_string();
+            hit = true;
+        }
+        ui.g.text_mid(t(name), c, &f.center(), if Some(n) == on { p.on_accent } else { p.subtle.mix(p.text, h) });
+        x += widths[n];
+    }
+    ui.slide_end();
+    hit
+}
+
+// ---------------------------------------------------------------- the window
+
+pub fn draw(app: &mut App, ui: &mut Ui) {
+    let r = rect(40.0, 52.0, ui.w - 80.0, ui.h - 92.0);
+    let r = rect(0.0, 0.0, ui.w, ui.h).center(r.w.min(960.0), r.h.min(690.0));
+    crate::overlays::card(ui, r);
+    let p = ui.p;
+    pages(app, ui, rect(r.x + 1.0, r.y + 1.0, 232.0, r.h - 2.0));
+    ui.g.fill(rect(r.x + 233.0, r.y + 1.0, 1.0, r.h - 2.0), 0.0, p.divider);
+    let view = rect(r.x + 234.0, r.y + 1.0, r.w - 235.0, r.h - 2.0);
+    let c = p.subtle;
+    if ui.icon_button_in(id("settings close"), &icons::CLOSE, rect(r.right() - 51.0, r.y + 25.0, 30.0, 30.0), 11.0, "", c, 9.0) {
+        app.overlay = Overlay::None;
+    }
+    let page = PAGES.iter().find(|p| p.0 == app.settings_page).unwrap_or(&PAGES[0]);
+    ui.g.text(t(page.1), rect(view.x + 28.0, view.y + 27.0, 500.0, 32.0), &Font { display: true, ..Font::new(22.0, 800) }, p.text);
+    let about = Font { line: 17.0, ..Font::new(13.0, 500) }.wrap(0);
+    let h = ui.g.text(t(page.2), rect(view.x + 28.0, view.y + 61.0, view.w - 100.0, 60.0), &about, p.subtle).1;
+    let top = view.y + 61.0 + h + 16.0;
+    let view = rect(view.x, top, view.w, view.bottom() - top);
+    ui.clip(view);
+    let sid = Ui::scroll_id(("settings", page.0), false);
+    let tall = ui.sizes.get(&sid).copied();
+    if tall.is_none() {
+        // The first time, once out of sight: that says how high the cards are.
+        ui.clip(rect(view.x, view.y, 0.0, 0.0));
+        let mut rows = rows(page.0, view, 0.0, true);
+        body(app, ui, &mut rows);
+        ui.unclip();
+        ui.sizes.insert(sid, rows.y - view.y + 14.0);
+    }
+    let tall = ui.sizes[&sid];
+    let off = ui.scroll(sid, view, tall);
+    let mut rows = rows(page.0, view, off, tall > view.h);
+    body(app, ui, &mut rows);
+    ui.sizes.insert(sid, rows.y + off - view.y + 14.0);
+    ui.unclip();
+    ui.scrollbar(sid, view);
+}
+
+fn rows(page: &'static str, view: Rect, off: f32, scrolls: bool) -> Rows {
+    Rows { x: view.x + 28.0, y: view.y - off, w: view.w - 48.0 - if scrolls { 10.0 } else { 0.0 }, page, card: None, rows: 0, n: 0, off: false }
+}
+
+fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    match r.page {
+        "equalizer" => equalizer(app, ui, r),
+        "lyrics" => lyrics(app, ui, r),
+        "shortcuts" => shortcuts(app, ui, r),
+        "mini" => mini(app, ui, r),
+        "appearance" => appearance(app, ui, r),
+        "covers" => covers(app, ui, r),
+        "taste" => taste(app, ui, r),
+        "local" => files(app, ui, r),
+        "import" => import(app, ui, r),
+        "discord" => discord(app, ui, r),
+        "storage" => storage(app, ui, r),
+        "about" => about(app, ui, r),
+        _ => playback(app, ui, r),
+    }
+    r.end(ui);
+}
+
+fn pages(app: &mut App, ui: &mut Ui, r: Rect) {
+    let p = ui.p;
+    let x = r.x + 12.0;
+    let mut e = std::mem::take(&mut app.settings_find);
+    ui.input(id("settings find"), rect(x, r.y + 14.0, 208.0, 34.0), &mut e, t("Search settings…"), 13.0, Some(&icons::SEARCH));
+    let words: Vec<String> = e.text.to_lowercase().split_whitespace().map(Into::into).collect();
+    app.settings_find = e;
+    let list = rect(r.x, r.y + 50.0, r.w, r.h - 62.0);
+    ui.clip(list);
+    if !words.is_empty() {
+        let mut y = list.y + 10.0;
+        ui.slide(id("settings found"), (list.x, list.y), p.raised, false);
+        for (n, (page, name, more)) in FINDS.iter().enumerate() {
+            let place = PAGES.iter().find(|p| p.0 == *page).map_or("", |p| p.1);
+            let all = format!("{} {name} {more} {}", t(name), t(place)).to_lowercase();
+            if !words.iter().all(|w| all.contains(w)) {
+                continue;
+            }
+            let b = rect(x, y, 208.0, 48.0);
+            let k = id(("find", n));
+            let got = ui.press(k, b);
+            ui.light(k, b, 9.0, got.hover);
+            ui.g.text(t(name), rect(b.x + 10.0, b.y + 7.0, 190.0, 18.0), &Font::new(13.0, 600), p.text);
+            ui.g.text(t(place), rect(b.x + 10.0, b.y + 25.0, 190.0, 16.0), &Font::new(11.5, 500), p.subtle);
+            if got.clicked {
+                app.settings_page = page.to_string();
+            }
+            y += 48.0;
+        }
+        if y == list.y + 10.0 {
+            ui.g.text(t("No setting like that"), rect(x + 10.0, y + 6.0, 190.0, 20.0), &Font::new(13.0, 500), p.faint);
+        }
+        ui.unclip();
+        return;
+    }
+    let sid = Ui::scroll_id("settings pages", false);
+    let groups = 5.0 * 38.0 + 15.0 * 30.0;
+    let mut y = list.y - ui.scroll(sid, list, groups);
+    let label = |ui: &mut Ui, text: &str, y: f32| {
+        ui.g.text(t(text), rect(x + 10.0, y + 9.0, 190.0, 16.0), &Font::new(11.5, 600), p.faint);
+    };
+    let mut item = |ui: &mut Ui, n: usize, icon: &Icon, name: &str, on: bool, y: f32| {
+        let b = rect(x + 5.0, y, 198.0, 30.0);
+        let k = id(("page", n));
+        let got = ui.press(k, b);
+        let lit = ui.glide(k, if on { 1.0 } else { 0.0 }, 220.0);
+        let h = ui.glide(k ^ 1, if got.hover { 1.0 } else { 0.0 }, 140.0);
+        ui.mark(k, b, 9.0, p.tab, on);
+        ui.light(k, b, 9.0, got.hover && !on);
+        let c = p.subtle.mix(p.text, lit.max(h));
+        ui.g.icon(icon, rect(b.x + 10.0, b.y, 14.0, b.h), 13.0, c);
+        ui.g.text_mid(name, rect(b.x + 34.0, b.y, 160.0, b.h), &Font::new(13.0, 600), c);
+        got.clicked
+    };
+    let top = y;
+    for g in 0..GROUPS.len() {
+        let n = PAGES.iter().filter(|p| p.4 as usize == g).count() as f32;
+        ui.plate(rect(x, y + 28.0, 208.0, n * 30.0 + 10.0), 12.0, p.group);
+        y += 38.0 + n * 30.0;
+    }
+    ui.plate(rect(x, y + 28.0, 208.0, 70.0), 12.0, p.group);
+    y = top;
+    ui.slide(id("settings list"), (x, top), p.raised, false);
+    for (g, name) in GROUPS.iter().enumerate() {
+        label(ui, name, y);
+        y += 28.0;
+        let inside: Vec<(usize, &Page)> = PAGES.iter().enumerate().filter(|p| p.1.4 as usize == g).collect();
+        y += 5.0;
+        for (n, page) in inside {
+            if item(ui, n, page.3, t(page.1), app.settings_page == page.0, y) {
+                app.settings_page = page.0.into();
+            }
+            y += 30.0;
+        }
+        y += 5.0;
+    }
+    label(ui, "Help", y);
+    if item(ui, 90, &icons::DOCS, t("Docs"), false, y + 33.0) {
+        crate::win::open("https://github.com/YesD3v/Yield#readme");
+    }
+    if item(ui, 91, &icons::HELP, t("Support"), false, y + 63.0) {
+        crate::win::open("https://github.com/YesD3v/Yield/issues");
+    }
+    ui.slide_end();
+    ui.unclip();
+}
+
+// ---------------------------------------------------------------- Playback
+
+fn just_this(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    r.card(ui);
+    let about = match &app.current {
+        Some(s) if app.own_sound() => tf("What you change here stays with “{0}”", &[&s.title]),
+        Some(s) => tf("Give “{0}” a speed, pitch, effects and equalizer of its own", &[&s.title]),
+        None => t("Play a song first").into(),
+    };
+    let mut on = app.own_sound();
+    let can = app.current.is_some();
+    if r.only(ui, can).switch(ui, &icons::NOTE, "Just for this song", &about, &mut on) {
+        app.set_own_sound(on);
+    }
+}
+
+fn playback(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    just_this(app, ui, r);
+    let mut s = app.set.clone();
+    let mut sound = false;
+    r.label(ui, "Speed and effects");
+    r.card(ui);
+    let plain = s.semitones == 0.0 && !s.orbit;
+    let mut style = match (s.speed, s.reverb) {
+        (v, 0.0) if plain && v == 1.0 => "normal",
+        (v, 0.0) if plain && s.pitch_follows && v == 0.85 => "slowed",
+        (v, e) if plain && s.pitch_follows && v == 0.85 && e == 35.0 => "slowedreverb",
+        (v, 0.0) if plain && s.pitch_follows && v == 1.25 => "nightcore",
+        _ => "own",
+    }.to_string();
+    if r.choice(ui, &icons::ALBUM, "Style", "The usual edits, in one click", &mut style, &[("normal", "Normal"), ("slowed", "Slowed"), ("slowedreverb", "Slowed + reverb"), ("nightcore", "Nightcore")]) {
+        sound = true;
+        (s.speed, s.pitch_follows, s.reverb, s.semitones, s.orbit) = match style.as_str() {
+            "slowed" => (0.85, true, 0.0, 0.0, false),
+            "slowedreverb" => (0.85, true, 35.0, 0.0, false),
+            "nightcore" => (1.25, true, 0.0, 0.0, false),
+            _ => (1.0, false, 0.0, 0.0, false),
+        };
+    }
+    let detail = if s.pitch_follows { "The pitch goes along with it" } else { "The pitch stays as it is" };
+    sound |= r.slide(ui, &icons::SPEED, "Speed", detail, &mut s.speed, (0.5, 2.0, 0.05), |v| format!("{}×", (v * 100.0).round() / 100.0));
+    sound |= r.switch(ui, &icons::LINK, "Pitch follows the speed", "Like a record: slower is deeper, faster is higher", &mut s.pitch_follows);
+    sound |= r.slide(ui, &icons::SORT, "Pitch", "In semitones. The speed stays as it is", &mut s.semitones, (-12.0, 12.0, 1.0), |v| if v == 0.0 { "0".into() } else { format!("{v:+.0}") });
+    let off = t("Off");
+    sound |= r.slide(ui, &icons::ECHO, "Reverb", "How much of a room is around the music", &mut s.reverb, (0.0, 100.0, 1.0), |v| if v == 0.0 { off.into() } else { format!("{v:.0}%") });
+    let on = s.reverb > 0.0;
+    sound |= r.only(ui, on).choice(ui, &icons::HOME, "Which room", "", &mut s.room, &[("room", "A room"), ("hall", "A hall"), ("space", "Huge")]);
+    sound |= r.switch(ui, &icons::HEADPHONES, "8D audio", "The music circles around your head. Made for headphones", &mut s.orbit);
+    let on = s.orbit;
+    sound |= r.only(ui, on).slide(ui, &icons::AGAIN, "One turn takes", "", &mut s.orbit_seconds, (3.0, 30.0, 1.0), |v| format!("{v:.0} s"));
+    let changed = s.speed != 1.0 || s.pitch_follows || s.semitones != 0.0 || s.reverb != 0.0 || s.orbit;
+    if r.only(ui, changed).button(ui, &icons::UNDO, "Back to normal", "Speed, pitch and effects as they came", (Some(&icons::UNDO), "Reset")) {
+        (s.speed, s.pitch_follows, s.semitones, s.reverb, s.orbit) = (1.0, false, 0.0, 0.0, false);
+        sound = true;
+    }
+    r.label(ui, "Loudness");
+    r.card(ui);
+    sound |= r.switch(ui, &icons::SAME_LEVEL, "Same loudness for every song", "Loud songs are turned down and quiet ones up, so you can leave the volume alone", &mut s.same_loudness);
+    let on = s.same_loudness;
+    sound |= r.only(ui, on).choice(ui, &icons::VOLUME, "How loud", "Quiet keeps the most punch. Loud is closest to how most songs are made", &mut s.loudness_level, &[("quiet", "Quiet"), ("normal", "Normal"), ("loud", "Loud")]);
+    r.label(ui, "Speakers and headphones");
+    r.card(ui);
+    let name = s.output_name.clone().filter(|_| s.output_device.is_some()).unwrap_or_else(|| t("Same as Windows").into());
+    r.pick(app, ui, &icons::SPEAKER, "Play on", "", &name, |_| {
+        let mut all = vec![Item::Do(&icons::SPEAKER, t("Same as Windows").into(), Box::new(|a: &mut App| {
+            (a.set.output_device, a.set.output_name) = (None, None);
+            a.apply_sound();
+        }))];
+        all.extend(crate::audio::outputs().into_iter().map(|(i, n)| {
+            let name = n.clone();
+            Item::Do(&icons::HEADPHONES, n, Box::new(move |a: &mut App| {
+                (a.set.output_device, a.set.output_name) = (Some(i), Some(name));
+                a.apply_sound();
+            }))
+        }));
+        all
+    });
+    sound |= r.switch(ui, &icons::HEADPHONES, "Pause when headphones are unplugged", "Or switched off, instead of going on through the speakers", &mut s.pause_on_unplug);
+    let on = s.pause_on_unplug;
+    sound |= r.only(ui, on).switch(ui, &icons::PLAY, "Go on when they're back", "", &mut s.play_on_replug);
+    r.label(ui, "Songs in a list");
+    r.card(ui);
+    sound |= r.choice(ui, &icons::PLAY, "A double-click", "Play goes on through the list from there", &mut s.double_click, &[("play", "Plays it"), ("only", "Plays only it"), ("next", "Puts it next"), ("queue", "Queues it")]);
+    r.label(ui, "Streaming");
+    r.card(ui);
+    let mut quality = if matches!(s.audio_quality.as_str(), "saver" | "high") { s.audio_quality.clone() } else { "normal".to_string() };
+    let detail = match quality.as_str() {
+        "high" if !*crate::opus::AVAILABLE => "This PC's Windows can't play Opus, so songs play at Normal quality",
+        "high" => "Opus, about 150 kbps: the best YouTube gives. Songs kept on disk stay as they were downloaded.",
+        "saver" => "Opus, about 50 kbps: a third of the data. Songs kept on disk stay as they were downloaded.",
+        _ => "AAC, 128 kbps. Songs kept on disk stay as they were downloaded.",
+    };
+    if r.choice(ui, &icons::VOLUME, "Music quality", detail, &mut quality, &[("high", "High"), ("normal", "Normal"), ("saver", "Data saver")]) {
+        s.audio_quality = quality;
+        sound = true;
+    }
+    if sound {
+        s.volume = app.set.volume;
+        app.set = s;
+        app.apply_sound();
+    }
+}
+
+const PRESETS: [(&str, [f64; 5]); 9] = [
+    ("Flat", [0.0; 5]),
+    ("Bass boost", [6.0, 4.0, 0.0, 0.0, 0.0]),
+    ("Treble boost", [0.0, 0.0, 0.0, 3.0, 6.0]),
+    ("Vocal", [-2.0, 0.0, 4.0, 3.0, 0.0]),
+    ("Rock", [5.0, 2.0, -2.0, 2.0, 5.0]),
+    ("Pop", [-1.0, 2.0, 4.0, 2.0, -1.0]),
+    ("Electronic", [5.0, 3.0, 0.0, 2.0, 4.0]),
+    ("Acoustic", [3.0, 1.0, 1.0, 2.0, 3.0]),
+    ("Late night", [-3.0, 0.0, 2.0, 1.0, -3.0]),
+];
+
+fn equalizer(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    just_this(app, ui, r);
+    let p = ui.p;
+    app.set.eq_gains.resize(5, 0.0);
+    let gains: [f64; 5] = std::array::from_fn(|i| app.set.eq_gains[i]);
+    let same = |c: &[f64]| c.len() == 5 && gains.iter().zip(c).all(|(a, b)| (a - b).abs() < 0.26);
+    let ready = PRESETS.iter().find(|c| same(&c.1)).map(|c| t(c.0).to_string()).or_else(|| app.set.eq_own.iter().find(|c| same(&c.gains)).map(|c| c.name.clone()));
+    r.card(ui);
+    let on = app.set.eq_enabled;
+    let about = if on { tf("{0}: drag a band up or down, double-click it to set it back to 0", &[&ready.clone().unwrap_or_else(|| t("Your own").into())]) } else { t("Off: songs sound as they were made").into() };
+    let reset = if on { ui.small_width(t("Reset"), true) + 10.0 } else { 0.0 };
+    let (right, mid) = r.row(ui, &icons::EQUALIZER, "Equalizer", &about, 40.0 + reset);
+    let mut sound = false;
+    if on && ui.small(id("eq reset"), t("Reset"), Some(&icons::UNDO), rect(right - 40.0 - reset, mid - 18.0, reset - 10.0, 36.0), false, false) {
+        app.set.eq_gains = vec![0.0; 5];
+        sound = true;
+    }
+    if ui.toggle(id("eq on"), right - 40.0, mid - 12.0, on) {
+        app.set.eq_enabled = !on;
+        sound = true;
+    }
+    r.line(ui, 20.0);
+    // The curve, with a handle on every band.
+    let a = rect(r.x + 42.0, r.y + 30.0, r.w - 84.0, 176.0);
+    let x_of = |i: usize| a.x + i as f32 / 4.0 * a.w;
+    let y_of = |db: f64| a.mid().1 - (db / 12.0) as f32 * a.h / 2.0;
+    for y in [a.y, a.bottom()] {
+        ui.g.fill(rect(a.x - 12.0, y, a.w + 24.0, 1.0), 0.0, p.divider);
+    }
+    for i in 0..5 {
+        ui.g.fill(rect(x_of(i), a.y, 1.0, a.h), 0.0, p.divider);
+    }
+    let mut x = a.x - 12.0;
+    while x < a.right() + 12.0 {
+        ui.g.fill(rect(x, a.mid().1, 3.0, 1.0), 0.0, p.divider.fade(1.6));
+        x += 6.0;
+    }
+    // A smooth line through the handles.
+    let knots: [(f32, f32); 5] = std::array::from_fn(|i| (x_of(i), y_of(gains[i])));
+    let mut points = vec![knots[0]];
+    for i in 0..4 {
+        let (p0, p1, p2, p3) = (knots[i.max(1) - 1], knots[i], knots[i + 1], knots[(i + 2).min(4)]);
+        let c1 = (p1.0 + (p2.0 - p0.0) / 6.0, p1.1 + (p2.1 - p0.1) / 6.0);
+        let c2 = (p2.0 - (p3.0 - p1.0) / 6.0, p2.1 - (p3.1 - p1.1) / 6.0);
+        for n in 1..=24 {
+            let t = n as f32 / 24.0;
+            let u = 1.0 - t;
+            let at = |a: f32, b: f32, c: f32, d: f32| u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
+            points.push((at(p1.0, c1.0, c2.0, p2.0), at(p1.1, c1.1, c2.1, p2.1)));
+        }
+    }
+    let c = if on { p.accent } else { p.faint };
+    ui.g.polyline(&points, 2.4, c, Some((y_of(0.0), c.fade(0.3))));
+    for i in 0..5 {
+        let x = x_of(i);
+        let b = rect(x - 24.0, a.y - 12.0, 48.0, a.h + 24.0);
+        let k = id(("band", i));
+        let got = ui.press(k, b);
+        let mut to = None;
+        if got.down {
+            to = Some((((a.mid().1 - ui.mouse.1) / (a.h / 2.0)) as f64 * 12.0).clamp(-12.0, 12.0).round());
+        }
+        if got.double {
+            to = Some(0.0);
+        }
+        if let Some(db) = to.filter(|db| app.set.eq_gains[i] != *db) {
+            app.set.eq_gains[i] = db;
+            app.set.eq_enabled = true;
+            sound = true;
+        }
+        let big = ui.glide(k, if got.hover || got.down { 1.0 } else { 0.0 }, 160.0);
+        let y = points[i * 24].1;
+        ui.g.circle(x, y, 8.5 + 1.5 * big, Color::hex(0xFF141414));
+        ui.g.circle(x, y, 6.0 + 1.5 * big, c);
+        ui.g.text(["60", "230", "910", "3.6k", "14k"][i], rect(x - 30.0, a.bottom() + 8.0, 60.0, 16.0), &Font::new(12.0, 600).center(), p.subtle);
+        if gains[i] != 0.0 {
+            ui.g.text(&format!("{:+.0}", gains[i]), rect(x - 30.0, y - 27.0, 60.0, 16.0), &Font::new(12.0, 600).center(), p.subtle);
+        }
+    }
+    r.y += 238.0;
+    r.line(ui, 20.0);
+    // The curves that are ready, and your own.
+    let (mut x, mut y) = (r.x + 21.0, r.y + 14.0);
+    let curves: Vec<(String, Vec<f64>)> = PRESETS.iter().map(|c| (t(c.0).to_string(), c.1.to_vec())).chain(app.set.eq_own.iter().map(|c| (c.name.clone(), c.gains.clone()))).collect();
+    ui.slide(id("presets"), (x, y), p.raised, false);
+    for (n, (name, curve)) in curves.iter().enumerate() {
+        let w = ui.g.measure(name, &Font::new(12.5, 600), 0.0).0 + 26.0;
+        if x + w > r.x + r.w - 14.0 {
+            x = r.x + 21.0;
+            y += 36.0;
+        }
+        let b = rect(x, y, w, 30.0);
+        let k = id(("preset", n));
+        let got = ui.press(k, b);
+        let lit = ui.glide(k, if same(curve) { 1.0 } else { 0.0 }, 220.0);
+        ui.g.fill(b, 12.0, p.raised.fade(1.0 - lit));
+        ui.mark(k, b, 12.0, p.accent_hover, same(curve));
+        ui.light(k, b, 12.0, got.hover && !same(curve));
+        ui.g.text_mid(name, b, &Font::new(12.5, 600).center(), p.text.mix(p.on_accent, lit));
+        if got.clicked {
+            app.set.eq_gains = curve.clone();
+            app.set.eq_enabled = true;
+            sound = true;
+        }
+        x += w + 6.0;
+    }
+    r.y = y + 38.0;
+    let own = app.set.eq_own.iter().position(|c| same(&c.gains));
+    if app.eq_name.is_none() && (ready.is_none() || own.is_some()) {
+        r.line(ui, 20.0);
+        let words = t(if own.is_some() { "Delete this curve" } else { "Save this curve…" });
+        let w = ui.small_width(words, true);
+        let b = rect(r.x + 21.0, r.y + 10.0, w, 36.0);
+        if if own.is_some() { ui.small_sure(id("delete curve"), words, t("Delete it?"), Some(&icons::REMOVE), b, false) } else { ui.small(id("save curve"), words, Some(&icons::ADD), b, false, false) } {
+            match own {
+                Some(i) => {
+                    app.set.eq_own.remove(i);
+                    app.save_settings();
+                }
+                None => app.eq_name = Some(Edit::default()),
+            }
+        }
+        r.y += 54.0;
+    } else if let Some(mut e) = app.eq_name.take() {
+        r.line(ui, 20.0);
+        let (a, b) = (ui.small_width(t("Save"), true), ui.small_width(t("Cancel"), false));
+        let y = r.y + 10.0;
+        let (_, enter) = ui.input(id("curve name"), rect(r.x + 21.0, y, r.w - 60.0 - a - b, 36.0), &mut e, t("Name"), 13.0, None);
+        let save = ui.small(id("curve save"), t("Save"), Some(&icons::CHECK), rect(r.x + r.w - 29.0 - a - b, y, a, 36.0), true, false);
+        let cancel = ui.small(id("curve cancel"), t("Cancel"), None, rect(r.x + r.w - 21.0 - b, y, b, 36.0), false, false);
+        if (save || enter) && !e.text.trim().is_empty() {
+            app.set.eq_own.push(EqCurve { name: e.text.trim().into(), gains: app.set.eq_gains.clone() });
+            app.save_settings();
+        } else if !cancel {
+            app.eq_name = Some(e);
+        }
+        r.y += 54.0;
+    }
+    if sound {
+        app.apply_sound();
+    }
+}
+
+// ---------------------------------------------------------------- Lyrics
+
+fn lyrics(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let mut s = app.set.clone();
+    r.card(ui);
+    let first = r.choice(ui, &icons::SEARCH, "Look first at", "Best takes whichever is timed best. Each song can have its own, under its lyrics", &mut s.lyrics_first, &[("auto", "Best"), ("netease", "NetEase"), ("lrclib", "LRCLIB"), ("youtube", "YouTube")]);
+    let again = r.switch(ui, &icons::TRANSLATE, "Translate lyrics", "Shown under each line. The words are sent to Google Translate, nothing else", &mut s.translate_lyrics);
+    let now = LANGUAGES.iter().find(|l| l.0 == s.translate_to).map_or("English", |l| l.1);
+    r.pick(app, ui, &icons::GLOBE, "Translate to", "", now, |_| LANGUAGES.iter().map(|(code, name, _)| Item::Do(&icons::GLOBE, name.to_string(), Box::new(move |a: &mut App| {
+        a.set.translate_to = code.to_string();
+        a.save_settings();
+        a.translate();
+    }))).collect());
+    r.label(ui, "The song that's playing");
+    r.card(ui);
+    let some = app.current.is_some() && !app.lyrics.is_empty();
+    r.only(ui, some);
+    let (right, mid) = r.row(ui, &icons::CLOCK, "Timing", "Nudge the lyrics when they run ahead or behind. It's remembered", 136.0);
+    r.faint(ui, right, mid, 136.0);
+    lyric_view::shift_buttons(app, ui, right - 130.0, mid - 14.0, "set");
+    r.clear(ui);
+    r.done(ui, ());
+    let from = app.lyrics.get(app.lyrics_pick).map_or(t("None").to_string(), |l| l.from.clone());
+    r.only(ui, some).pick(app, ui, &icons::GLOBE, "Where they come from", "Wrong or badly timed? Try another place's", &from, |a| lyric_view::sources(a));
+    let mut look = false;
+    for (title, l) in [("In the side panel", &mut s.side_lyrics), ("In cinema", &mut s.cinema_lyrics)] {
+        let y = r.label(ui, title);
+        let w = ui.small_width(t("Reset"), true);
+        if ui.icon_words(id((title, "reset")), &icons::UNDO, t("Reset"), rect(r.x + r.w - w + 4.0, y - 4.0, w, 28.0)) {
+            *l = Default::default();
+            look = true;
+        }
+        r.card(ui);
+        let said = |v: f64| format!("{v:.0}%");
+        look |= r.slide(ui, &icons::TEXT_SIZE, "Text size", "", &mut l.size, (60.0, 160.0, 5.0), said);
+        look |= r.slide(ui, &icons::QUEUE, "Distance between lines", "", &mut l.gap, (20.0, 300.0, 5.0), said);
+        look |= r.slide(ui, &icons::SHOW, "Blur", "On the lines not being sung", &mut l.blur, (0.0, 200.0, 5.0), said);
+    }
+    if look || again || first {
+        (app.set.side_lyrics, app.set.cinema_lyrics, app.set.translate_lyrics, app.set.lyrics_first) = (s.side_lyrics, s.cinema_lyrics, s.translate_lyrics, s.lyrics_first);
+        app.save_settings();
+        if first {
+            app.order_lyrics();
+        }
+        if again || first {
+            app.translate();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Shortcuts
+
+fn shortcuts(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let p = ui.p;
+    for (playing, title) in [(true, "Playing"), (false, "Getting around")] {
+        // (The first label sits closer to the words above.)
+        if playing {
+            r.y -= 5.0;
+        }
+        r.label(ui, title);
+        r.card(ui);
+        for (n, k) in crate::keys::ALL.iter().enumerate().filter(|k| k.1.playing == playing) {
+            let (keys, everywhere, changed) = crate::keys::of(&app.set, k.id);
+            let waiting = app.recording == Some(n);
+            let words = if waiting { t("Press the keys…").to_string() } else { keys.clone().unwrap_or_else(|| t("None").into()) };
+            let f = Font::new(12.5, 600);
+            let w = (ui.g.measure(&words, &f, 0.0).0 + 26.0).max(104.0);
+            let problem = app.key_problem.as_ref().filter(|q| q.0 == n).map(|q| q.1.clone()).unwrap_or_default();
+            let (right, mid) = r.row(ui, k.icon, k.name, &problem, w + 42.0 + if changed { 34.0 } else { 0.0 });
+            let g = rect(right - 28.0, mid - 16.0, 32.0, 32.0);
+            if ui.icon_button(id(("everywhere", n)), &icons::GLOBE, g, 15.0, t("Also while another app or a game is in front"), everywhere) {
+                app.set.shortcuts.entry(k.id.into()).or_insert_with(|| crate::app::Shortcut { keys: keys.clone(), everywhere: false }).everywhere = !everywhere;
+                app.keys_changed();
+            }
+            let b = rect(right - 38.0 - w, mid - 16.0, w, 32.0);
+            let i = id(("keys", n));
+            let got = ui.press(i, b);
+            let h = ui.glide(i, if got.hover { 1.0 } else { 0.0 }, 160.0);
+            ui.g.fill(b, 10.0, p.raised);
+            ui.g.fill(b, 10.0, p.hover.fade(h));
+            if waiting {
+                ui.g.edge(b, 10.0, 1.0, p.accent);
+            }
+            ui.g.text_mid(&words, b, &f.center(), if waiting { p.accent } else { p.text });
+            if got.clicked {
+                app.recording = if waiting { None } else { Some(n) };
+                app.key_problem = None;
+            }
+            if changed && ui.icon_button(id(("keys back", n)), &icons::UNDO, rect(b.x - 34.0, mid - 14.0, 28.0, 28.0), 12.0, t("Back to how it came"), false) {
+                app.set.shortcuts.remove(k.id);
+                app.keys_changed();
+            }
+        }
+        if !playing {
+            let (right, mid) = r.row(ui, &icons::CLOSE, "Close what's open", "", 60.0);
+            let b = rect(right - 50.0, mid - 15.0, 50.0, 30.0);
+            ui.g.fill(b, 9.0, p.raised);
+            ui.g.text_mid("Esc", b, &Font::new(12.5, 600).center(), p.subtle);
+        }
+    }
+    r.end(ui);
+    let words = t("Back to how they came");
+    let w = ui.small_width(words, true);
+    if ui.small_sure(id("keys reset"), words, t("Reset them all?"), Some(&icons::UNDO), rect(r.x, r.y, w, 36.0), false) {
+        app.set.shortcuts.clear();
+        app.keys_changed();
+    }
+    r.y += 50.0;
+}
+
+// ---------------------------------------------------------------- Miniplayer
+
+fn mini(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let mut s = app.set.clone();
+    r.card(ui);
+    let mut hit = r.choice(ui, &icons::PICTURE, "Background", "", &mut s.mini_back, &[("colors", "Cover's colors"), ("cover", "Blurred cover"), ("plain", "Plain")]);
+    hit |= r.switch(ui, &icons::LYRICS, "Lyrics", "The line being sung, under the song, when there's room for it", &mut s.mini_lyrics);
+    hit |= r.slide(ui, &icons::SHOW, "Opacity", "While the pointer is somewhere else", &mut s.mini_opacity, (20.0, 100.0, 5.0), |v| format!("{v:.0}%"));
+    hit |= r.switch(ui, &icons::MORE, "Buttons only under the pointer", "Just the cover and the song the rest of the time", &mut s.mini_quiet);
+    r.label(ui, "Window");
+    r.card(ui);
+    hit |= r.switch(ui, &icons::PIN, "Stay on top", "Of every other window", &mut s.mini_on_top);
+    hit |= r.choice(ui, &icons::MOUSE, "Let clicks pass through", "To the game or app under it, so it never takes you out of a game. Hold Ctrl over it to use it", &mut s.mini_clicks, &[("never", "Never"), ("games", "In full screen"), ("always", "Always")]);
+    hit |= r.switch(ui, &icons::FULL_SCREEN, "Snap to the screen's edges", "When you let go of it near one", &mut s.mini_snap);
+    hit |= r.switch(ui, &icons::MINIMIZE, "Open when Yesify is minimized", "And close again when it's back", &mut s.mini_auto);
+    hit |= r.switch(ui, &icons::TASKBAR, "Show in the taskbar", "", &mut s.mini_taskbar);
+    r.end(ui);
+    let c = ui.p.subtle;
+    r.words(ui, t("The mouse wheel over it changes the volume, and a double-click on the cover plays or pauses."), 4.0, -2.0, c);
+    let words = t("Open the miniplayer");
+    let w = ui.small_width(words, true);
+    if ui.small(id("open mini"), words, Some(&icons::MINI), rect(r.x, r.y + 14.0, w, 36.0), false, false) {
+        app.mini = true;
+    }
+    r.y += 66.0;
+    if hit {
+        app.set = s;
+        app.save_settings();
+        app.mini_changed = true;
+    }
+}
+
+// ---------------------------------------------------------------- Appearance
+
+pub const THEMES: [(&str, &str, &str, &str); 9] = [
+    ("mint", "Mint", "#DFF5CB", "#0A2410"),
+    ("lemon", "Lemon", "#FFDE59", "#2B1C05"),
+    ("peach", "Peach", "#FFB27A", "#2B1207"),
+    ("coral", "Coral", "#FF7A6B", "#260A12"),
+    ("rose", "Rose", "#FFA3C4", "#240A1E"),
+    ("lavender", "Lavender", "#CDB8FF", "#0E0B22"),
+    ("sky", "Sky", "#9CCBFF", "#07142B"),
+    ("aqua", "Aqua", "#8FEBDD", "#04201B"),
+    ("snow", "Snow", "#F2F2F0", "#141418"),
+];
+
+/// The top color of Liquid glass's background for a theme.
+fn glass_top(main: Color) -> Color {
+    let (h, s, l) = look::to_hsl(main);
+    look::from_hsl(h, if s < 0.2 { s * 0.5 } else { s.clamp(0.35, 0.72) }, l.min(0.42))
+}
+
+pub fn use_theme(set: &mut Settings, theme: Option<&ColorTheme>) {
+    match theme {
+        Some(th) => {
+            set.theme_id = Some(th.id.clone());
+            (set.look_color_mode, set.look_color) = ("theme".into(), th.main.clone());
+            set.backdrop_mode = "color".into();
+            set.backdrop_color1 = look::hex_of(glass_top(look::parse_color(&th.main).unwrap_or_default()));
+            set.backdrop_color2 = th.second.clone();
+        }
+        None => (set.theme_id, set.look_color_mode, set.backdrop_mode) = (Some("dynamic".into()), "cover".into(), "album".into()),
+    }
+}
+
+/// A small window in the colors of a look and a theme.
+fn preview(ui: &mut Ui, all: Rect, halftone: bool, light: bool, (main, second): (Color, Color), pick: f32) {
+    let white = |a: f32| Color::rgb(1.0, 1.0, 1.0).alpha(a);
+    let black = |a: f32| Color::rgb(0.0, 0.0, 0.0).alpha(a);
+    let dark_ink = Color::hex(0xFF141418);
+    let ink = |a: f32| if light { dark_ink.alpha(a) } else { white(a) };
+    let on_light = ui.p.light;
+    let round_ink = |a: f32| if on_light { dark_ink.alpha(a) } else { white(a) };
+    let b = all.inset(4.0);
+    let u = b.h / 100.0;
+    let side_w = b.w * 0.25;
+    let side_x = b.x + 7.0 * u;
+    let page = rect(b.x + side_w + 4.0 * u, b.y + 6.0 * u, b.w - side_w - 9.0 * u, b.h - 29.0 * u);
+    let player = rect(b.x + 5.0 * u, b.bottom() - 19.0 * u, b.w - 10.0 * u, 14.0 * u);
+    let accent = look::accent_from_choice(main, light);
+    let lit = if halftone { accent } else { ink(0.95) };
+    ui.g.push_round(b, 11.0, 1.0);
+    if halftone {
+        ui.g.fill(b, 0.0, Color::hex(if light { 0xFFEAEBE7 } else { 0xFF070807 }));
+        let (from, to) = if light { (accent.mix(white(1.0), 0.68), Color::hex(0xFFFBFBF9)) } else { (accent.mix(black(1.0), 0.66), Color::hex(0xFF0E0F0E)) };
+        ui.g.fill_fade(page, 6.0 * u, (page.x, page.y), (page.x + page.w * 0.17, page.bottom()), &[(0.0, from), (1.0, to)]);
+    } else {
+        let (mut from, mut to) = (glass_top(main), second);
+        if light {
+            (from, to) = (from.mix(white(1.0), 0.58), to.mix(white(1.0), 0.74));
+        }
+        ui.g.fill_fade(b, 0.0, (b.x, b.y), (b.right(), b.bottom()), &[(0.0, from), (1.0, to)]);
+        ui.g.fill(page, 6.0 * u, if light { white(0.5) } else { black(0.2) });
+        ui.g.edge(page, 6.0 * u, 0.8, white(if light { 0.8 } else { 0.2 }));
+    }
+    for (i, c) in [0xFFFF5F57, 0xFFFEBC2E, 0xFF28C840].into_iter().enumerate() {
+        ui.g.circle(b.x + (9.0 + 7.0 * i as f32) * u, b.y + 10.0 * u, 2.2 * u, Color::hex(c));
+    }
+    for (i, w) in [0.62, 0.5, 0.7, 0.44].into_iter().enumerate() {
+        let y = b.y + (24.0 + i as f32 * 12.0) * u;
+        ui.g.circle(side_x + 4.0 * u, y + 2.2 * u, 2.4 * u, if i == 0 { lit } else { ink(0.4) });
+        ui.g.fill(rect(side_x + 10.0 * u, y, (side_w - 18.0 * u) * w / 0.7, 4.4 * u), 2.2 * u, if i == 0 { lit } else { ink(0.3) });
+    }
+    ui.g.fill(rect(page.x + 7.0 * u, page.y + 8.0 * u, page.w * if halftone { 0.36 } else { 0.4 }, 8.0 * u), 2.4 * u, lit);
+    if halftone {
+        // The visualizer's cloud of dots.
+        let (mx, my) = (page.right() - 29.0 * u, page.y + 13.0 * u);
+        for (x, y) in (-4..=4).flat_map(|y| (-4..=4).map(move |x| (x as f32, y as f32))) {
+            let away = (x * x + y * y).sqrt();
+            if away <= 4.2 {
+                ui.g.circle(mx + x * 3.1 * u, my + y * 3.1 * u, 1.35 * u * (1.1 - away / 5.0), accent);
+            }
+        }
+    }
+    let gap = 5.0 * u;
+    let size = (page.w - 14.0 * u - 2.0 * gap) / 3.0;
+    let top = page.y + 25.0 * u;
+    let high = size.min(page.bottom() - top - 5.0 * u).max(4.0);
+    for i in 0..3 {
+        let c = rect(page.x + 7.0 * u + i as f32 * (size + gap), top, size, high);
+        let tone = if halftone { accent.mix(Color::hex(if light { 0xFFF0F1EE } else { 0xFF161716 }), 0.35 + 0.2 * i as f32) } else { ink(0.34 - 0.07 * i as f32) };
+        ui.g.fill(c, 3.5 * u, tone);
+    }
+    let back = match (halftone, light) {
+        (true, false) => Color::hex(0xFF181918),
+        (true, true) => white(1.0),
+        (false, true) => white(0.6),
+        _ => black(0.3),
+    };
+    ui.g.fill(player, 5.0 * u, back);
+    ui.g.fill(rect(player.x + 4.0 * u, player.y + 3.5 * u, 7.0 * u, 7.0 * u), 1.6 * u, ink(0.45));
+    ui.g.circle(player.mid().0, player.mid().1, 3.4 * u, lit);
+    ui.g.fill(rect(player.right() - 22.0 * u, player.y + 6.0 * u, 17.0 * u, 2.4 * u), 1.2 * u, ink(0.3));
+    ui.g.pop_layer();
+    ui.g.edge(b, 11.0, 1.0, round_ink(0.13));
+    if pick > 0.01 {
+        ui.g.edge(b.inset(-3.3), 14.0, 2.2, round_ink(0.95 * pick));
+        let (x, y) = (b.right() - 14.0, b.y + 14.0);
+        ui.g.push_move(scaled(pick, x, y));
+        ui.g.circle(x, y, 8.5, round_ink(1.0));
+        let c = if on_light { white(1.0) } else { Color::hex(0xFF101014) };
+        ui.g.line((x - 3.6, y + 0.2), (x - 1.0, y + 2.8), 2.0, c);
+        ui.g.line((x - 1.0, y + 2.8), (x + 3.8, y - 2.6), 2.0, c);
+        ui.g.pop_move();
+    }
+}
+
+/// A wheel (hue around, stronger toward the rim) and a bar beside it for how bright.
+fn wheel(ui: &mut Ui, k: Id, at: (f32, f32), c: &mut [f32; 3]) {
+    const D: f32 = 168.0;
+    const RING: f32 = 8.0;
+    let (x, y) = at;
+    let reach = D / 2.0 - 1.0 - RING;
+    let (mx, my) = (x + D / 2.0, y + D / 2.0);
+    ui.g.color_wheel(rect(x, y, D, D));
+    if c[2] < 1.0 {
+        ui.g.circle(mx, my, D / 2.0 - 1.0, Color::rgb(0.0, 0.0, 0.0).alpha(1.0 - c[2]));
+    }
+    let bar = rect(x + D + 20.0, y, 16.0, D);
+    ui.g.fill_fade(bar, 8.0, (0.0, bar.y), (0.0, bar.bottom()), &[(0.0, look::from_hsv([c[0], c[1], 1.0])), (1.0, Color::hex(0xFF000000))]);
+    let got = ui.press(k, rect(x, y, D + 10.0, D));
+    if got.down {
+        let (dx, dy) = (ui.mouse.0 - mx, ui.mouse.1 - my);
+        let far = dx.hypot(dy);
+        if far > 0.5 {
+            c[0] = (dy.atan2(dx).to_degrees() + 360.0) % 360.0;
+        }
+        c[1] = (far / reach).clamp(0.0, 1.0);
+    }
+    if ui.press(k ^ 1, rect(bar.x - 8.0, y, 32.0, D)).down {
+        c[2] = 1.0 - ((ui.mouse.1 - y - RING) / (D - 2.0 * RING)).clamp(0.0, 1.0);
+    }
+    let color = look::from_hsv(*c);
+    let knob = |ui: &mut Ui, kx: f32, ky: f32, r: f32| {
+        ui.g.circle(kx, ky, r + 2.0, Color::rgb(0.0, 0.0, 0.0).alpha(0.5));
+        ui.g.circle(kx, ky, r + 1.1, Color::rgb(1.0, 1.0, 1.0));
+        ui.g.circle(kx, ky, r - 1.1, color);
+    };
+    let a = c[0].to_radians();
+    knob(ui, mx + a.cos() * c[1] * reach, my + a.sin() * c[1] * reach, RING);
+    knob(ui, bar.x + 8.0, y + RING + (1.0 - c[2]) * (D - 2.0 * RING), RING - 1.0);
+}
+
+/// Making or changing a theme. None while that goes on; then whether the settings changed.
+fn theme_editor(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings, e: &mut crate::app::ThemeEdit, light: bool) -> Option<bool> {
+    let p = ui.p;
+    r.y += 8.0;
+    r.line(ui, 16.0);
+    let (x, y) = (r.x + 17.0, r.y + 14.0);
+    let colors = (look::from_hsv(e.main), look::from_hsv(e.second));
+    preview(ui, rect(x - 4.0, y, 194.0, 118.0), s.halftone(), light, colors, 0.0);
+    let (_, enter) = ui.input(id("theme name"), rect(x, y + 128.0, 190.0, 36.0), &mut e.name, t("Name"), 14.0, None);
+    let (a, b) = (ui.small_width(t("Save"), true), ui.small_width(t("Cancel"), false));
+    let save = ui.small(id("theme save"), t("Save"), Some(&icons::CHECK), rect(x, y + 176.0, a, 36.0), true, false);
+    let cancel = ui.small(id("theme cancel"), t("Cancel"), None, rect(x + a + 6.0, y + 176.0, b, 36.0), false, false);
+    let delete = e.id.is_some() && ui.icon_button(id("theme delete"), &icons::REMOVE, rect(x + a + b + 8.0, y + 177.0, 34.0, 34.0), 14.0, t("Delete this theme"), false);
+    ui.g.text(t("Main color"), rect(x + 216.0, y, 200.0, 18.0), &Font::new(12.5, 500), p.subtle);
+    wheel(ui, id("wheel main"), (x + 216.0, y + 27.0), &mut e.main);
+    let mut high = 214.0;
+    if !s.halftone() {
+        // Beside it, where there's room; else under it.
+        let wide = r.w > 670.0;
+        let (wx, wy) = if wide { (x + 444.0, y) } else { (x + 216.0, y + 214.0) };
+        ui.g.text(t("Fades into"), rect(wx, wy, 200.0, 18.0), &Font::new(12.5, 500), p.subtle);
+        wheel(ui, id("wheel second"), (wx, wy + 27.0), &mut e.second);
+        if !wide {
+            high += 200.0;
+        }
+    }
+    r.y = y + high;
+    if save || enter {
+        let name = e.name.text.trim().chars().take(24).collect::<String>();
+        let name = if name.is_empty() { tf("Theme {0}", &[&(s.own_themes.len() + 1)]) } else { name };
+        let theme = ColorTheme { id: e.id.clone().unwrap_or_else(|| format!("{:016x}{:016x}", crate::app::dice(), crate::app::dice())), name, main: look::hex_of(colors.0), second: look::hex_of(colors.1), is_own: true };
+        match s.own_themes.iter_mut().find(|o| o.id == theme.id) {
+            Some(o) => *o = theme.clone(),
+            None => s.own_themes.push(theme.clone()),
+        }
+        use_theme(s, Some(&theme));
+        return Some(true);
+    }
+    if delete {
+        s.own_themes.retain(|o| Some(&o.id) != e.id.as_ref());
+        if s.theme_id == e.id {
+            use_theme(s, None);
+        }
+        return Some(true);
+    }
+    let _ = app;
+    cancel.then_some(false)
+}
+
+fn appearance(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let p = ui.p;
+    let mut s = app.set.clone();
+    let mut hit = false;
+    r.card(ui);
+    hit |= r.choice(ui, &icons::TUNE, "Visualizer on Home", "Moves with what plays, in your color", &mut s.home_visual, &[("circle", "Circle"), ("bars", "Bars"), ("wave", "Waveform")]);
+    r.card(ui);
+    hit |= r.choice(ui, &icons::SUN, "Dark or light", "Cinema and the miniplayer stay dark", &mut s.light_mode, &[("dark", "Dark"), ("light", "Light"), ("windows", "Same as Windows")]);
+    r.card(ui);
+    let now = LANGUAGES.iter().find(|l| l.0 == s.language).map_or(t("Same as Windows"), |l| l.1);
+    r.pick(app, ui, &icons::GLOBE, "Language", "", now, |_| {
+        std::iter::once(("windows", t("Same as Windows"))).chain(LANGUAGES.iter().map(|l| (l.0, l.1))).map(|(code, name)| Item::Do(&icons::GLOBE, name.to_string(), Box::new(move |a: &mut App| {
+            a.set.language = code.to_string();
+            crate::lang::set(code);
+            a.save_settings();
+        }))).collect()
+    });
+    r.end(ui);
+    // The one big choice.
+    let light = app.is_light();
+    let accent = app.accent(false);
+    let mood = app.mood().map(|m| (m.main.map_or(accent, |c| accent.mix(c.0, c.1)), m.b));
+    let dynamic = mood.unwrap_or((Color::hex(0xFFB9A8FF), Color::hex(0xFF16122A)));
+    let color = |c: &str| look::parse_color(c).unwrap_or_default();
+    let themes: Vec<(Option<ColorTheme>, (Color, Color))> = std::iter::once((None, dynamic))
+        .chain(THEMES.iter().map(|c| (Some(ColorTheme { id: c.0.into(), name: t(c.1).into(), main: c.2.into(), second: c.3.into(), is_own: false }), (color(c.2), color(c.3)))))
+        .chain(s.own_themes.iter().map(|c| (Some(c.clone()), (color(&c.main), color(&c.second)))))
+        .collect();
+    let picked = if s.look_color_mode != "theme" && s.backdrop_mode != "color" { 0 } else { themes.iter().position(|c| c.0.as_ref().is_some_and(|c| Some(&c.id) == s.theme_id.as_ref())).unwrap_or(0) };
+    let box_ = rect(r.x, r.y, r.w, 206.0);
+    ui.plate(box_, 18.0, p.card);
+    let w = (r.w - 10.0) / 2.0;
+    let at = ui.glide(id("look at"), if s.halftone() { 0.0 } else { w }, 260.0);
+    ui.g.fill(rect(r.x + 5.0 + at, r.y + 5.0, w, 196.0), 14.0, p.selected);
+    ui.slide(id("looks"), (r.x, r.y), p.raised, false);
+    for (n, (key, name)) in [("halftone", "Halftone"), ("glass", "Liquid glass")].into_iter().enumerate() {
+        let b = rect(r.x + 5.0 + n as f32 * w, r.y + 5.0, w, 196.0);
+        let k = id(("look", n));
+        let got = ui.press(k, b);
+        ui.light(k, b, 14.0, got.hover);
+        let pick = ui.glide(k ^ 1, if s.look == key { 1.0 } else { 0.0 }, 240.0);
+        preview(ui, rect(b.x + 5.0, b.y + 5.0, w - 10.0, 156.0), n == 0, light, themes[picked].1, pick);
+        ui.g.text(t(name), rect(b.x, b.y + 168.0, w, 22.0), &Font::new(14.0, 700).center(), p.text);
+        if got.clicked && s.look != key {
+            s.look = key.into();
+            hit = true;
+        }
+    }
+    ui.slide_end();
+    r.y += 221.0;
+    r.label(ui, "Color theme");
+    r.card(ui);
+    let cell = (r.w - 18.0) / 4.0;
+    let place = |n: usize, y: f32| rect(r.x + 9.0 + (n % 4) as f32 * cell, y + 4.0 + (n / 4) as f32 * 126.0, cell, 126.0);
+    ui.slide(id("themes"), (r.x, r.y), p.raised, false);
+    for (n, (theme, colors)) in themes.iter().enumerate() {
+        let b = place(n, r.y);
+        let k = id(("theme", n));
+        let got = ui.press(k, b);
+        ui.light(k, b, 14.0, got.hover);
+        let pick = ui.glide(k ^ 1, if n == picked { 1.0 } else { 0.0 }, 240.0);
+        preview(ui, rect(b.x + 5.0, b.y + 5.0, cell - 10.0, 88.0), s.halftone(), light, *colors, pick);
+        ui.g.text(theme.as_ref().map_or(t("Dynamic"), |c| &c.name), rect(b.x + 10.0, b.y + 97.0, cell - 40.0, 18.0), &Font::new(12.5, 600), p.text);
+        let own = theme.as_ref().filter(|t| t.is_own);
+        if let Some(o) = own.filter(|_| ui.icon_button(k ^ 3, &icons::EDIT, rect(b.right() - 30.0, b.y + 95.0, 22.0, 22.0), 10.0, t("Edit this theme"), false)) {
+            let mut e = crate::app::ThemeEdit { id: Some(o.id.clone()), main: look::to_hsv(colors.0), second: look::to_hsv(colors.1), ..Default::default() };
+            e.name.set(&o.name);
+            app.theme_edit = Some(e);
+        } else if got.clicked {
+            use_theme(&mut s, theme.as_ref());
+            hit = true;
+        }
+    }
+    // The last one makes a new theme, starting from the one in use.
+    let b = place(themes.len(), r.y);
+    let k = id("theme new");
+    let got = ui.press(k, b);
+    ui.light(k, b, 14.0, got.hover);
+    ui.slide_end();
+    let c = rect(b.x + 9.0, b.y + 9.0, cell - 18.0, 80.0);
+    ui.g.fill(c, 11.0, p.text.alpha(0.05));
+    ui.g.edge(c, 11.0, 1.2, p.text.alpha(0.2));
+    let (mx, my) = c.mid();
+    ui.g.line((mx - 8.0, my), (mx + 8.0, my), 2.4, p.text.alpha(0.85));
+    ui.g.line((mx, my - 8.0), (mx, my + 8.0), 2.4, p.text.alpha(0.85));
+    ui.g.text(t("New theme"), rect(b.x + 10.0, b.y + 97.0, cell - 20.0, 18.0), &Font::new(12.5, 600), p.text);
+    if got.clicked {
+        app.theme_edit = Some(crate::app::ThemeEdit { main: look::to_hsv(themes[picked].1.0), second: look::to_hsv(themes[picked].1.1), ..Default::default() });
+    }
+    r.y += (themes.len() + 1).div_ceil(4) as f32 * 126.0 + 4.0;
+    if let Some(mut e) = app.theme_edit.take() {
+        hit |= theme_editor(app, ui, r, &mut s, &mut e, light).map_or_else(|| { app.theme_edit = Some(e); false }, |changed| changed);
+    }
+    if !s.halftone() {
+        r.label(ui, "Background");
+        r.card(ui);
+        let pc = |v: f64| format!("{v:.0}%");
+        if s.backdrop_mode != "color" {
+            hit |= r.slide(ui, &icons::PALETTE, "Tint", "How strongly the cover's own colors tint it", &mut s.backdrop_tint, (0.0, 100.0, 1.0), pc);
+        }
+        hit |= r.slide(ui, &icons::SUN, "Brightness", "Darker is easier to read; brighter shows more of the cover", &mut s.backdrop_brightness, (0.0, 100.0, 1.0), pc);
+        hit |= r.switch(ui, &icons::LAYERS, "Motion", "The background drifts slowly, like it's alive", &mut s.backdrop_motion);
+        let on = s.backdrop_motion;
+        hit |= r.only(ui, on).slide(ui, &icons::SPEED, "Motion frame rate", "Lower saves power; higher is smoother", &mut s.backdrop_motion_fps, (5.0, 120.0, 5.0), |v| format!("{v:.0} FPS"));
+        if r.button(ui, &icons::UNDO, "Start over", "Put these back how they came", (Some(&icons::UNDO), "Reset")) {
+            (s.backdrop_tint, s.backdrop_brightness, s.backdrop_motion, s.backdrop_motion_fps) = (50.0, 50.0, false, 30.0);
+            hit = true;
+        }
+    }
+    r.label(ui, "Library");
+    r.card(ui);
+    hit |= r.choice(ui, &icons::SORT, "Order", "Drag playlists and albums in your Library to put them in your own order", &mut s.library_order, &[("own", "Your order"), ("az", "A to Z"), ("added", "Newest first")]);
+    let mut as_ = if s.library_list { "list" } else { "grid" }.to_string();
+    if r.choice(ui, &icons::GRID, "Show it as", "", &mut as_, &[("grid", "Grid"), ("list", "List")]) {
+        s.library_list = as_ == "list";
+        hit = true;
+    }
+    let some = !s.library_custom.is_empty();
+    if r.only(ui, some).sure(ui, &icons::UNDO, "Forget your order", "Everything goes back to where the Library puts it by itself", (Some(&icons::UNDO), "Reset"), "Sure?") {
+        s.library_custom.clear();
+        hit = true;
+    }
+    if hit {
+        s.language = app.set.language.clone();
+        app.set = s;
+        app.reload_look();
+    }
+}
+
+// ---------------------------------------------------------------- Covers
+
+fn covers(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let mut s = app.set.clone();
+    r.card(ui);
+    let mut hit = r.switch(ui, &icons::DOTS, "Dotted", "The picture as dots in one color. Off shows it in full", &mut s.mix_dots);
+    hit |= r.switch(ui, &icons::PALETTE, "Dynamic Color", "In the background's color, changing along with it", &mut s.mix_dynamic);
+    hit |= r.switch(ui, &icons::LETTERS, "Name on the cover", "The mix's name in big letters", &mut s.mix_names);
+    let mut own = s.mix_own;
+    if r.switch(ui, &icons::PICTURE, "Your own picture", "One picture of yours on every mix", &mut own) {
+        if own {
+            app.actions.push(crate::app::WindowAction::PickMix);
+        } else {
+            s.mix_own = false;
+            hit = true;
+        }
+    }
+    r.label(ui, "Genre cards, in Explore");
+    r.card(ui);
+    hit |= r.switch(ui, &icons::DOTS, "Dotted", "Drawn in dots. Off is a plain color", &mut s.genre_dots);
+    hit |= r.switch(ui, &icons::PALETTE, "Dynamic Color", "In the background's color instead of each genre's own", &mut s.genre_dynamic);
+    hit |= r.switch(ui, &icons::GLOBE, "Icons", "A picture of the genre, like a guitar for Blues", &mut s.genre_icons);
+    hit |= r.switch(ui, &icons::LETTERS, "Names", "The genre's name in big letters", &mut s.genre_names);
+    if hit {
+        app.set = s;
+        app.save_settings();
+    }
+}
+
+// ---------------------------------------------------------------- Recommendations
+
+fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let mut s = app.set.taste.clone();
+    let p = ui.p;
+    r.card(ui);
+    let fresh = |v: f64| t(if v == 0.0 { "Only known" } else if v < 35.0 { "Familiar" } else if v <= 65.0 { "Balanced" } else if v < 100.0 { "Mostly new" } else { "Only new" }).to_string();
+    let depth = |v: f64| t(if v < 20.0 { "Hits only" } else if v < 45.0 { "Hits" } else if v <= 55.0 { "Balanced" } else if v <= 80.0 { "Deeper" } else { "Deep cuts" }).to_string();
+    let mut hit = r.slide(ui, &icons::SPARK, "Familiar or new", "How much of your mixes you haven't heard yet", &mut s.fresh, (0.0, 100.0, 5.0), fresh);
+    hit |= r.slide(ui, &icons::SORT, "Hits or deep cuts", "What everybody plays, or songs and artists fewer people know", &mut s.depth, (0.0, 100.0, 5.0), depth);
+    hit |= r.choice(ui, &icons::GLOBE, "How far it looks", "Close stays with artists much like yours. Far goes on to the ones like those", &mut s.reach, &[("close", "Close"), ("normal", "Normal"), ("far", "Far")]);
+    hit |= r.choice(ui, &icons::ARTIST, "Same artist in a mix", "How often one may come back", &mut s.repeats, &[("little", "Rarely"), ("normal", "Normal"), ("lots", "Often")]);
+    hit |= r.choice(ui, &icons::CLOCK, "Follows your taste", "Quickly: this week counts most. Slowly: the last few months do", &mut s.pace, &[("slow", "Slowly"), ("normal", "Normal"), ("quick", "Quickly")]);
+    let mut n = s.mix_length as f64;
+    hit |= r.slide(ui, &icons::PLAYLIST, "Songs in a mix", "", &mut n, (15.0, 100.0, 5.0), |v| tf("{0} songs", &[&(v as usize)]));
+    s.mix_length = n as usize;
+    hit |= r.switch(ui, &icons::NOTE, "Explicit songs", "Off keeps them out of mixes, radio and Explore", &mut s.explicit);
+    if hit {
+        app.set.taste = s.clone();
+        app.taste_changed = Some(std::time::Instant::now());
+        app.save_settings();
+        hit = false;
+    }
+    styles(app, ui, r);
+    turned_down(app, ui, r);
+    new_music(app, ui, r);
+    s = app.set.taste.clone();
+    r.label(ui, "Learns from");
+    r.card(ui);
+    hit |= r.switch(ui, &icons::PLAY, "Songs you play", "A whole song counts more than half of one", &mut s.use_plays);
+    hit |= r.switch(ui, &icons::NEXT, "Songs you skip", "Skipping one early counts against its artist", &mut s.use_skips);
+    hit |= r.switch(ui, &icons::HEART, "Liked Songs", "", &mut s.use_liked);
+    hit |= r.switch(ui, &icons::PLAYLIST, "Your playlists", "", &mut s.use_playlists);
+    if r.sure(ui, &icons::HISTORY, "Listening history", "Kept on this PC only. It also keeps shuffle fresh", (Some(&icons::REMOVE), "Clear"), "Forget it all?") {
+        let old = std::mem::take(&mut app.listening);
+        store::save("listening.json", &app.listening);
+        app.offer(t("Listening history cleared. Click to undo"), move |a| {
+            a.listening = old;
+            store::save("listening.json", &a.listening);
+        });
+    }
+    r.label(ui, "On Home");
+    r.card(ui);
+    hit |= r.choice(ui, &icons::AGAIN, "New picks", "The round arrow on Home gets new ones any time", &mut s.new_picks, &[("daily", "Every day"), ("start", "Every start"), ("asked", "When I ask")]);
+    for (n, (key, name, about)) in crate::home::ROWS.iter().enumerate() {
+        r.line(ui, 20.0);
+        let on = !s.hidden_rows.iter().any(|h| h == key);
+        ui.g.text(t(name), rect(r.x + 21.0, r.y + 11.0, r.w - 120.0, 20.0), &Font::new(14.0, 700), p.text);
+        ui.g.text(t(about), rect(r.x + 21.0, r.y + 32.0, r.w - 120.0, 18.0), &Font::new(12.5, 500), p.subtle);
+        if ui.toggle(id(("row", n)), r.x + r.w - 61.0, r.y + 19.0, on) {
+            if on { s.hidden_rows.push(key.to_string()) } else { s.hidden_rows.retain(|h| h != key) }
+            hit = true;
+        }
+        r.y += 62.0;
+    }
+    r.label(ui, "Explore, and what plays next");
+    r.card(ui);
+    let now = if s.charts.len() == 2 { t(explore::country_name(&s.charts)).to_string() } else { t("Same as Windows").into() };
+    r.pick(app, ui, &icons::GLOBE, "Charts", "Whose top albums and artists Explore shows", &now, |_| {
+        std::iter::once(("", "Same as Windows")).chain(explore::COUNTRIES).map(|(code, name)| Item::Do(&icons::GLOBE, t(name).into(), Box::new(move |a: &mut App| {
+            a.set.taste.charts = code.into();
+            a.save_settings();
+            a.load_explore();
+        }))).collect()
+    });
+    let mut plain = r.switch(ui, &icons::NEXT, "Keep playing", "When the queue runs out, songs picked for you go on", &mut s.keep_playing);
+    plain |= r.switch(ui, &icons::SHUFFLE, "Fresh shuffle", "Songs you haven't heard lately come first. Off is pure chance", &mut s.fresh_shuffle);
+    plain |= r.switch(ui, &icons::BOLT, "Smart shuffle", "Click shuffle twice, and songs like the ones in the list are mixed in", &mut s.smart_shuffle);
+    let mut every = s.smart_every.to_string();
+    let on = s.smart_shuffle;
+    if r.only(ui, on).choice(ui, &icons::SORT, "How many it mixes in", "One in every few songs comes from outside the list", &mut every, &[("2", "1 in 3"), ("3", "1 in 4"), ("4", "1 in 5")]) {
+        s.smart_every = every.parse().unwrap_or(2);
+        plain = true;
+    }
+    r.end(ui);
+    let words = t("Back to how it came");
+    let w = ui.small_width(words, true);
+    if ui.small_sure(id("taste reset"), words, t("Reset it all?"), Some(&icons::UNDO), rect(r.x, r.y, w, 36.0), false) {
+        s = Default::default();
+        hit = true;
+    }
+    r.y += 50.0;
+    if hit || plain {
+        s.charts = app.set.taste.charts.clone();
+        app.set.taste = s;
+        app.save_settings();
+        if hit {
+            app.taste_changed = Some(std::time::Instant::now());
+        }
+    }
+}
+
+/// A small chip that can be clicked away. Returns whether it was, and where the next one goes.
+fn chip_row(ui: &mut Ui, r: &mut Rows, chips: &[(String, String, bool)], key: &str, close: bool) -> Option<usize> {
+    let p = ui.p;
+    let f = Font::new(12.5, 600);
+    let (mut x, mut hit) = (r.x + 21.0, None);
+    for (n, (name, detail, off)) in chips.iter().enumerate() {
+        let nw = ui.g.measure(name, &f, 0.0).0.min(300.0);
+        let dw = if detail.is_empty() { 0.0 } else { ui.g.measure(detail, &f, 0.0).0.min(200.0) + 6.0 };
+        let w = nw + dw + 26.0 + if close { 17.0 } else { 0.0 };
+        if x + w > r.x + r.w - 14.0 && x > r.x + 21.0 {
+            x = r.x + 21.0;
+            r.y += 37.0;
+        }
+        let b = rect(x, r.y, w, 31.0);
+        let k = id((key, n));
+        let got = ui.press(k, b);
+        let h = ui.glide(k, if got.hover { 1.0 } else { 0.0 }, 160.0);
+        let o = if *off { 0.45 } else { 1.0 };
+        ui.g.fill(b.inset(1.0), 9.0, p.chip.fade(o));
+        ui.g.fill(b.inset(1.0), 9.0, p.hover.fade(h));
+        ui.pane_edge(b, 10.0);
+        ui.g.text_mid(name, rect(x + 13.0, b.y, nw + 1.0, b.h), &f, p.text.fade(o));
+        if *off {
+            ui.g.fill(rect(x + 12.0, b.mid().1, nw + 2.0, 1.2), 0.6, p.text.fade(0.6));
+        }
+        if dw > 0.0 {
+            ui.g.text_mid(detail, rect(x + 19.0 + nw, b.y, dw - 5.0, b.h), &f, p.subtle);
+        }
+        if close {
+            ui.g.icon(&icons::CLOSE, rect(b.right() - 24.0, b.y, 12.0, b.h), 7.5, p.subtle);
+        }
+        if got.clicked {
+            hit = Some(n);
+        }
+        x += w + 6.0;
+    }
+    r.y += 37.0;
+    hit
+}
+
+fn styles(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    app.learn_styles();
+    let p = ui.p;
+    r.label(ui, "Types of music");
+    r.card(ui);
+    let share = |app: &App, s: &str| app.style_shares.get(s).copied().unwrap_or(0.0);
+    // Yours first; anything you've asked for more or less of stays with them.
+    let mut mine: Vec<&str> = tastes::STYLES.into_iter().filter(|s| share(app, s) >= 0.02 || matches!(app.style_state(s).as_str(), "more" | "less")).collect();
+    mine.sort_by(|a, b| share(app, b).total_cmp(&share(app, a)));
+    mine.truncate(8);
+    const STATES: [(&str, &str); 4] = [("never", "Never"), ("less", "Less"), ("normal", "Normal"), ("more", "More")];
+    let w = segments_width(ui, &STATES);
+    for s in &mine {
+        let part = share(app, s);
+        let about = if part >= 0.005 { tf("{0}% of what you play", &[&((part * 100.0).round().max(1.0) as i32)]) } else { t("Not in what you play").into() };
+        ui.g.text(t(s), rect(r.x + 21.0, r.y + 11.0, 250.0, 20.0), &Font::new(14.0, 700), p.text);
+        ui.g.text(&about, rect(r.x + 21.0, r.y + 32.0, 250.0, 18.0), &Font::new(12.5, 500), p.subtle);
+        let mut at = app.style_state(s);
+        if segments(ui, id(("style", *s)), r.x + r.w - 21.0 - w, r.y + 13.0, &mut at, &STATES) {
+            app.set_style(s, &at);
+        }
+        r.y += 61.0;
+        r.line(ui, 20.0);
+    }
+    if app.styles_busy && mine.is_empty() {
+        r.words(ui, t("Finding out what your artists make…"), 21.0, 12.0, p.subtle);
+        r.y += 4.0;
+    }
+    r.words(ui, t("Click any of these to leave it out of everything picked for you"), 21.0, 13.0, p.subtle);
+    r.y += 10.0;
+    let others: Vec<&str> = tastes::STYLES.into_iter().filter(|s| !mine.contains(s)).collect();
+    let chips: Vec<(String, String, bool)> = others.iter().map(|s| (t(s).to_string(), String::new(), app.style_state(s) == "never")).collect();
+    if let Some(n) = chip_row(ui, r, &chips, "other style", false) {
+        app.set_style(others[n], if chips[n].2 { "normal" } else { "never" });
+    }
+    r.y += 2.0;
+}
+
+fn turned_down(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let p = ui.p;
+    let y = r.label(ui, "Not interested");
+    let all: Vec<tastes::Entry> = tastes::entries();
+    if !all.is_empty() {
+        let words = t("Allow all again");
+        let w = ui.small_width(words, true);
+        if ui.small_sure(id("allow all"), words, t("Allow it all?"), Some(&icons::UNDO), rect(r.x + r.w - w, y - 8.0, w, 32.0), true) {
+            app.allow_all();
+        }
+    }
+    r.card(ui);
+    let said = if all.is_empty() { t("Nothing yet. Right-click a song, album, artist or mix and open Not Interested").to_string() } else { tf("{0} kept out of everything Yesify picks. Click one to allow it again", &[&all.len()]) };
+    r.words(ui, &said, 21.0, 12.0, p.subtle);
+    r.y += 11.0;
+    // (Types of music have their own place above.)
+    let shown: Vec<tastes::Entry> = all.into_iter().filter(|e| e.kind != tastes::Not::Style).collect();
+    if !shown.is_empty() {
+        let chips: Vec<(String, String, bool)> = shown.iter().map(|e| (e.shown().to_string(), e.detail.clone(), false)).collect();
+        if let Some(n) = chip_row(ui, r, &chips, "not", true) {
+            app.allow_again(&shown[n]);
+        }
+        r.y += 2.0;
+    }
+}
+
+fn new_music(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let p = ui.p;
+    r.label(ui, "New music");
+    r.card(ui);
+    let (mut on, mut from) = (app.set.new_music, app.set.new_music_from.clone());
+    let mut hit = r.switch(ui, &icons::BELL, "Say when there's new music", "An album, EP or single by an artist you follow. Yesify looks every few hours", &mut on);
+    hit |= r.only(ui, on).choice(ui, &icons::ARTIST, "From", "", &mut from, &[("followed", "Artists I follow"), ("played", "Also who I play a lot")]);
+    if hit {
+        (app.set.new_music, app.set.new_music_from) = (on, from);
+        app.save_settings();
+        if on {
+            app.check_releases(false);
+        }
+    }
+    let (a, b) = (ui.small_width(t("Look now"), true), ui.small_width(t("Show"), false));
+    let (right, mid) = r.row(ui, &icons::ALBUM, "What came out", "Everything found so far, on one page", a + b + 8.0);
+    let busy = app.releases.busy;
+    let ab = rect(right - a - b - 8.0, mid - 18.0, a, 36.0);
+    if ui.small(id("look now"), t("Look now"), Some(&icons::AGAIN), ab, false, false) && !busy {
+        app.check_releases(true);
+    }
+    if ui.small(id("show releases"), t("Show"), None, rect(right - b, mid - 18.0, b, 36.0), false, false) {
+        app.go(crate::app::View::Releases);
+    }
+    r.line(ui, 20.0);
+    let who: Vec<(String, String)> = app.releases.artists.iter().filter(|a| a.is_chosen).map(|a| (a.id.clone(), a.name.clone())).collect();
+    if who.is_empty() {
+        r.words(ui, t("You don't follow anyone yet. The bell on an artist's page does it"), 21.0, 12.0, p.subtle);
+        r.y += 11.0;
+    } else {
+        r.y += 12.0;
+        let chips: Vec<(String, String, bool)> = who.iter().map(|w| (w.1.clone(), String::new(), false)).collect();
+        if let Some(n) = chip_row(ui, r, &chips, "followed", true) {
+            app.unfollow(&who[n].0);
+        }
+        r.y += 2.0;
+    }
+}
+
+// ---------------------------------------------------------------- Your files, Import, Discord
+
+fn files(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    r.card(ui);
+    let n = app.locals.len();
+    if n == 0 {
+        r.row(ui, &icons::NOTE, "Your music", "No songs yet. Add some, or drop them in the folder: MP3, M4A, AAC, FLAC, OGG or WAV.", 0.0);
+    } else {
+        let about = if n == 1 { t("1 song").into() } else { tf("{0} songs", &[&n]) };
+        if r.button(ui, &icons::NOTE, "Your music", &about, (Some(&icons::NOTE), "Show songs")) {
+            app.go(crate::app::View::Local);
+        }
+    }
+    let (a, b) = (ui.small_width(t("A folder…"), true), ui.small_width(t("Choose files…"), true));
+    let (right, mid) = r.row(ui, &icons::ADD, "Add songs", "They're copied into the folder. You can also drop files or folders anywhere on Yesify", a + b + 8.0);
+    if ui.small(id("add folder"), t("A folder…"), Some(&icons::FOLDER), rect(right - b - 8.0 - a, mid - 18.0, a, 36.0), false, false) {
+        app.actions.push(crate::app::WindowAction::PickMusic(true));
+    }
+    if ui.small(id("add files"), t("Choose files…"), Some(&icons::ADD), rect(right - b, mid - 18.0, b, 36.0), true, false) {
+        app.actions.push(crate::app::WindowAction::PickMusic(false));
+    }
+    if r.button(ui, &icons::FOLDER, "Music folder", &local::folder().to_string_lossy(), (Some(&icons::OPEN), "Open")) {
+        let _ = std::fs::create_dir_all(local::folder());
+        crate::win::open(&local::folder().to_string_lossy());
+    }
+}
+
+fn import(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let p = ui.p;
+    r.card(ui);
+    let mut e = std::mem::take(&mut app.import);
+    let link = links::parse(&e.text);
+    let bw = ui.small_width(t("Import"), true);
+    let y = r.y + 13.0;
+    let (_, enter) = ui.input(id("import"), rect(r.x + 21.0, y + 1.0, r.w - 53.0 - bw, 38.0), &mut e, t("Paste a link"), 14.0, Some(&icons::LINK));
+    let words = e.text.trim().to_string();
+    app.import = e;
+    let b = rect(r.x + r.w - 21.0 - bw, y, bw, 40.0);
+    if link.is_none() {
+        ui.off = true;
+        ui.g.push_opacity(b.inset(-2.0), 0.45);
+    }
+    let go = ui.small(id("import go"), t("Import"), Some(&icons::DOWNLOAD), b, true, false);
+    if link.is_none() {
+        ui.g.pop_layer();
+        ui.off = false;
+    }
+    r.y += 64.0;
+    let hint = match &link {
+        Some(l) => t(l.describe()).to_string(),
+        None if words.is_empty() => t("Playlists and albums are added to your library. Songs play right away.").into(),
+        None => t("That isn't a link Yesify can open. Copy the share link of a playlist, album or song.").into(),
+    };
+    r.words(ui, &hint, 22.0, 0.0, if link.is_some() { p.accent } else { p.subtle });
+    r.y += 12.0;
+    r.line(ui, 20.0);
+    let mut x = r.x + 21.0;
+    let found = link.as_ref().map(|l| l.service());
+    for (n, name) in ["Spotify", "Apple Music", "YouTube Music", "YouTube", "SoundCloud", "Deezer"].into_iter().enumerate() {
+        let w = ui.g.measure(name, &Font::new(12.5, 600), 0.0).0 + 26.0;
+        let b = rect(x, r.y + 15.0, w, 28.0);
+        let lit = ui.glide(id(("service", n)), if found == Some(name) { 1.0 } else { 0.0 }, 220.0);
+        ui.g.fill(b, 11.0, p.raised.mix(p.accent_hover, lit));
+        ui.g.text_mid(name, b, &Font::new(12.5, 600).center(), p.text.mix(p.on_accent, lit));
+        x += w + 8.0;
+    }
+    r.y += 57.0;
+    if (go || enter) && link.is_some() {
+        app.import();
+    }
+    r.label(ui, "Songs it couldn't find");
+    r.card(ui);
+    let mut on = app.set.import_check;
+    if r.switch(ui, &icons::CHECKS, "Check the songs after an import", "Each one is looked up on YouTube, and the ones that aren't there are listed here", &mut on) {
+        app.set.import_check = on;
+        app.save_settings();
+    }
+    r.line(ui, 68.0);
+    let n = app.missing.len();
+    let note = match n {
+        0 => t("None so far. Songs an import can't find show up here, so you can look for them yourself.").to_string(),
+        1 => t("1 song couldn't be found").into(),
+        _ => tf("{0} songs couldn't be found", &[&n]),
+    };
+    r.words(ui, &note, 15.0, 12.0, p.subtle);
+    r.y += 12.0;
+    for (i, m) in app.missing.clone().iter().enumerate() {
+        let b = rect(r.x + 15.0, r.y, r.w - 30.0, 52.0);
+        r.y += 52.0;
+        if !ui.sees(&b) {
+            continue;
+        }
+        crate::screens::song_cover(app, ui, &m.track, rect(b.x, b.y + 6.0, 40.0, 40.0), 8.0);
+        ui.g.text(&m.track.title, rect(b.x + 52.0, b.y + 8.0, b.w - 170.0, 20.0), &Font::new(14.0, 700), p.text);
+        let line = if m.from.is_empty() { m.track.artist.clone() } else { format!("{} · {}", m.track.artist, tf("from “{0}”", &[&m.from])) };
+        ui.g.text(&line, rect(b.x + 52.0, b.y + 28.0, b.w - 170.0, 18.0), &Font::new(12.0, 500), p.subtle);
+        let at = |n: usize| rect(b.right() - 102.0 + 34.0 * n as f32, b.y + 10.0, 32.0, 32.0);
+        if ui.icon_button(id(("missing search", i)), &icons::SEARCH, at(0), 13.0, t("Search for it yourself"), false) {
+            app.open_search();
+            app.search.edit.set(format!("{} {}", m.track.title, m.track.primary_artist()).trim());
+            app.search_changed();
+        }
+        if ui.icon_button(id(("missing again", i)), &icons::AGAIN, at(1), 13.0, t("Look again"), false) {
+            app.find_others(&m.track);
+        }
+        if ui.icon_button(id(("missing forget", i)), &icons::CLOSE, at(2), 10.0, t("Take it off the list"), false) {
+            app.missing.remove(i);
+            store::save("missing-songs.json", &app.missing);
+            break;
+        }
+    }
+    if n > 0 {
+        let words = t("Clear the list");
+        let w = ui.small_width(words, true);
+        if ui.small_sure(id("missing clear"), words, t("Clear it?"), Some(&icons::REMOVE), rect(r.x + 15.0, r.y + 6.0, w, 36.0), false) {
+            app.missing.clear();
+            store::save("missing-songs.json", &app.missing);
+        }
+        r.y += 50.0;
+    }
+}
+
+fn discord(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let mut s = app.set.clone();
+    r.card(ui);
+    let mut hit = r.switch(ui, &icons::DISCORD, "Discord status", "Shows what you’re listening to on your Discord profile", &mut s.discord_rpc);
+    let on = s.discord_rpc;
+    for (icon, title, about, v) in [
+        (&icons::NOTE, "Show the song", "The title and artist", &mut s.discord_show_song),
+        (&icons::PICTURE, "Show the album cover", "Off (or with the song hidden), just Yesify’s icon", &mut s.discord_show_cover),
+        (&icons::CLOCK, "Show the progress", "How far into the song you are, as a bar with the time", &mut s.discord_show_progress),
+        (&icons::ALBUM, "Show the album", "Its name, under the artist", &mut s.discord_show_album),
+        (&icons::LINK, "Buttons", "Links to the song and to Yesify. Discord shows them to others, not to you", &mut s.discord_buttons),
+        (&icons::PAUSE, "Stay while paused", "Off, it goes away until the music plays again", &mut s.discord_while_paused),
+    ] {
+        hit |= r.only(ui, on).switch(ui, icon, title, about, v);
+    }
+    hit |= r.only(ui, on).choice(ui, &icons::ARTIST, "Next to your name", "In the lists of friends and members: listening to…", &mut s.discord_status, &[("app", "Yield"), ("song", "The song"), ("artist", "The artist")]);
+    if hit {
+        app.set = s;
+        app.save_settings();
+        app.show_discord();
+    }
+}
+
+// ---------------------------------------------------------------- Storage and About
+
+fn size(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_048_576.0;
+    if mb >= 1000.0 { format!("{:.1} GB", mb / 1024.0) } else { format!("{mb:.0} MB") }
+}
+
+fn storage(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let p = ui.p;
+    r.card(ui);
+    let mut on = app.set.offline_mode;
+    if r.switch(ui, &icons::OFFLINE, "Offline mode", "Only what's on this PC plays: downloads, your files and cached songs. Nothing is asked of the internet", &mut on) {
+        app.set_offline(on);
+    }
+    app.measure_storage();
+    let parts = [("Downloads", app.storage[0], 1.0), ("Your files", app.storage[1], 0.75), ("Song cache", app.storage[2], 0.55), ("Covers", app.storage[3], 0.38)];
+    let total: u64 = parts.iter().map(|p| p.1).sum();
+    r.card(ui);
+    ui.g.text(t("On this PC"), rect(r.x + 21.0, r.y + 12.0, 300.0, 20.0), &Font::new(14.0, 700), p.text);
+    ui.g.text(&size(total), rect(r.x + r.w - 221.0, r.y + 12.0, 200.0, 20.0), &Font::new(13.5, 700).right(), p.text);
+    let bar = rect(r.x + 21.0, r.y + 43.0, r.w - 42.0, 12.0);
+    ui.g.fill(bar, 6.0, p.raised);
+    ui.g.push_round(bar, 6.0, 1.0);
+    let (mut x, mut lx) = (bar.x, bar.x);
+    for (name, bytes, tone) in parts.into_iter().filter(|p| p.1 > 0) {
+        let w = bar.w * (bytes as f64 / total.max(1) as f64) as f32;
+        ui.g.fill(rect(x, bar.y, w, bar.h), 0.0, p.accent.alpha(tone));
+        x += w;
+    }
+    ui.g.pop_layer();
+    for (name, bytes, tone) in parts.into_iter().filter(|p| p.1 > 0) {
+        ui.g.circle(lx + 4.5, r.y + 75.0, 4.5, p.accent.alpha(tone));
+        let n = ui.g.text(t(name), rect(lx + 17.0, r.y + 66.0, 160.0, 18.0), &Font::new(13.0, 500), p.subtle).0;
+        let v = ui.g.text(&size(bytes), rect(lx + 23.0 + n, r.y + 66.0, 90.0, 18.0), &Font::new(13.0, 600), p.text).0;
+        lx += n + v + 45.0;
+    }
+    r.y += 95.0;
+    r.card(ui);
+    let kept = offline::songs().len();
+    if kept == 0 {
+        r.row(ui, &icons::DOWNLOAD, "Downloaded songs", "None yet. Download a song from its menu, or a whole playlist with the arrow at the top of its page.", 0.0);
+    } else if r.button(ui, &icons::DOWNLOAD, "Downloaded songs", &tf("{0} songs", &[&kept]), (Some(&icons::NOTE), "Show songs")) {
+        app.go(crate::app::View::Downloads);
+    }
+    if kept > 0 && r.sure(ui, &icons::REMOVE, "Remove every download", "The songs stay in your playlists, and play from the internet again", (Some(&icons::REMOVE), "Remove all"), "Remove them all?") {
+        app.remove_downloads(&offline::songs());
+    }
+    let folder = offline::dir().to_string_lossy().replace('/', "\\");
+    if r.button(ui, &icons::FOLDER, "Downloads folder", &folder, (Some(&icons::OPEN), "Open")) {
+        let _ = std::fs::create_dir_all(&folder);
+        crate::win::open(&folder);
+    }
+    let moved = crate::place::moved_to();
+    let (a, b) = (if moved.is_some() { ui.small_width(t("Move back"), false) + 8.0 } else { 0.0 }, ui.small_width(t("Choose a folder…"), true));
+    let (right, mid) = r.row(ui, &icons::STORAGE, "Keep it all somewhere else", "Downloads, your files and the song cache move to a folder or drive of your choice, and Yesify starts again", a + b);
+    if moved.is_some() && ui.small(id("move back"), t("Move back"), None, rect(right - b - a, mid - 18.0, a - 8.0, 36.0), false, false) {
+        app.move_storage(None);
+    }
+    if ui.small(id("move storage"), t("Choose a folder…"), Some(&icons::FOLDER), rect(right - b, mid - 18.0, b, 36.0), false, false) {
+        app.actions.push(crate::app::WindowAction::PickStorage);
+    }
+    r.label(ui, "Song cache (comes and goes by itself, downloads don't count)");
+    r.card(ui);
+    const STEPS: [i64; 10] = [0, 100, 250, 500, 1024, 2048, 5120, 10240, 20480, 51200];
+    let limit = app.set.cache_limit_mb;
+    let about = if limit <= 0 { t("Off: songs play from memory and nothing is written to disk").to_string() } else { tf("{0} of {1} · keeps the songs you play most and the next one up", &[&size(app.storage[2]), &size(limit as u64 * (1 << 20))]) };
+    if r.button(ui, &icons::HISTORY, "Songs played lately", &about, (Some(&icons::REMOVE), "Clear")) {
+        crate::place::clear_cache();
+        app.storage_at = None;
+        app.done(t("Song cache cleared"));
+    }
+    let mut at = STEPS.iter().position(|s| *s >= limit).unwrap_or(9) as f64;
+    if r.slide(ui, &icons::STORAGE, "Keep up to", "More lets the songs you replay start instantly", &mut at, (0.0, 9.0, 1.0), |v| if v == 0.0 { t("Off").into() } else { size(STEPS[v as usize] as u64 * (1 << 20)) }) {
+        app.set.cache_limit_mb = STEPS[at as usize];
+        crate::place::set_limit(app.set.cache_limit_mb);
+        app.save_settings();
+    }
+    if r.button(ui, &icons::PICTURE, "Covers", "Kept on disk so pages open faster", (Some(&icons::REMOVE), "Clear")) {
+        let _ = std::fs::remove_dir_all(store::LOCAL.join("covers"));
+        app.images.clear();
+        app.storage_at = None;
+        app.done(t("Covers cleared"));
+    }
+}
+
+/// The license and the notices are carried inside the program, and opened as text files.
+fn legal(name: &str, text: &str) {
+    let file = store::LOCAL.join("legal").join(name);
+    let _ = std::fs::create_dir_all(store::LOCAL.join("legal"));
+    if std::fs::write(&file, text.replace("\r\n", "\n").replace('\n', "\r\n")).is_ok() {
+        crate::win::open(&file.to_string_lossy());
+    }
+}
+
+fn about(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let p = ui.p;
+    r.card(ui);
+    crate::update::settings(app, ui, r);
+    let mut on = app.set.show_stats;
+    if r.switch(ui, &icons::NUMBERS, "Stats for nerds", "What the playing song is made of and what's done to it, in a corner of the window", &mut on) {
+        app.set.show_stats = on;
+        app.save_settings();
+    }
+    r.card(ui);
+    ui.g.mark(rect(r.x + 21.0, r.y + 18.0, 44.0, 40.0), p.accent);
+    ui.g.text("Yield", rect(r.x + 81.0, r.y + 12.0, 300.0, 30.0), &Font { display: true, ..Font::new(20.0, 800) }, p.text);
+    ui.g.text(&format!("{} {}", t("Version"), crate::update::VERSION), rect(r.x + 81.0, r.y + 41.0, 300.0, 18.0), &Font::new(12.5, 500), p.subtle);
+    r.y += 72.0;
+    for w in [
+        t("A native music player for Windows. No account, no ads, unlimited skips, and nothing you play leaves this PC."),
+        "Music: YouTube Music and YouTube. Imports read Spotify's and Deezer's public pages. Charts: Apple Music.",
+        "Lyrics: NetEase Cloud Music (word by word), LRCLIB and YouTube Music.",
+        "Copyright © 2026 YesD3v. Free software under the GNU General Public License, version 3, with absolutely no warranty.",
+    ] {
+        r.words(ui, w, 21.0, 0.0, p.subtle);
+        r.y += 9.0;
+    }
+    let mut x = r.x + 21.0;
+    for (n, (icon, words)) in [(&icons::DOCS, "License"), (&icons::DOCS, "Third-party notices"), (&icons::OPEN, "Open the log")].into_iter().enumerate() {
+        let w = ui.small_width(t(words), true);
+        if ui.small(id(("about", n)), t(words), Some(icon), rect(x, r.y + 6.0, w, 36.0), false, false) {
+            match n {
+                0 => legal("Yield license.txt", concat!(include_str!("../NOTICE.md"), "\n\n\n", include_str!("../LICENSE"))),
+                1 => legal("Yield third-party notices.txt", include_str!("../THIRD-PARTY-NOTICES.txt")),
+                _ => crate::win::open(&store::LOCAL.join("logs").join("yield.log").to_string_lossy()),
+            }
+        }
+        x += w + 8.0;
+    }
+    r.y += 54.0;
+}
