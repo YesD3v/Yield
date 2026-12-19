@@ -962,4 +962,17 @@ mod tests {
     fn checksums_are_right() {
         assert_eq!(checksum(b"abc").as_deref(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
     }
+
+    /// Asks the real GitHub: cargo test the_real_releases -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn the_real_releases() {
+        let v = net::get_json(&super::FROM.0, &[("User-Agent", "Yield-Updater"), ("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")]);
+        println!("{} -> {}", super::FROM.0, v.as_ref().map_or_else(|e| format!("error {e}"), |v| v.to_string().chars().take(200).collect()));
+        let found = pick(&v.unwrap(), "2026.1.1", &super::FROM.1).expect("a release");
+        println!("{} {} bytes {}", found.title, found.size, found.url);
+        // Its file answers, and goes on from the middle.
+        let part = net::AGENT.get(&found.url).header("User-Agent", "Yield-Updater").header("Range", format!("bytes={}-", found.size - 10)).call().unwrap();
+        assert_eq!(part.status().as_u16(), 206);
+    }
 }
