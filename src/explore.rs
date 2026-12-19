@@ -60,6 +60,8 @@ pub struct Explore {
     pub hot_busy: bool,
     /// The lists, the types of music you play most first.
     pub options: Vec<&'static Hot>,
+    /// The rows whose rest was asked for already.
+    pub asked: std::collections::HashSet<String>,
     had: HashMap<String, (Instant, Vec<Song>)>,
 }
 
@@ -275,6 +277,7 @@ impl App {
         row("Top artists", tf("Most played in {0} right now", &[&t(place)]), data.artists.clone(), false);
         row("Moods & genres", String::new(), data.moods.clone(), true);
         self.explore.rows = rows;
+        self.explore.asked.clear();
         let mut options: Vec<&Hot> = LISTS.iter().collect();
         let share = |h: &Hot| shares.get(h.style).copied().unwrap_or(0.0);
         options.sort_by(|a, b| {

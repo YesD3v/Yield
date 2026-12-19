@@ -35,6 +35,7 @@ mod place;
 mod releases;
 mod screens;
 mod settings;
+mod skeleton;
 mod sound;
 mod store;
 mod taste;

@@ -11,13 +11,13 @@ use crate::look::{self, palette};
 use crate::lyric_view::LyricView;
 use crate::model::*;
 use crate::ui::{Cursor, Got, Ui, id};
-use crate::{links, offline, overlays};
+use crate::{links, offline, overlays, skeleton};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 pub const TITLE: f32 = 46.0;
 const BAR: f32 = 96.0;
-const ROW: f32 = 52.0;
+const ROW: f32 = skeleton::ROW;
 const TILE: f32 = 184.0;
 const TILE_H: f32 = 231.0;
 
@@ -643,6 +643,15 @@ pub fn heading(ui: &mut Ui, text: &str, x: f32, y: f32, w: f32, size: f32) -> f3
     if tail == 0 { used } else { used + ui.g.text(&b.join(" "), rect(x + used, y, (w - used).max(1.0), size * 1.4), &f, p.accent).0 }
 }
 
+/// Makes a heading (`used` wide) open what it's about: an arrow slides out of it under the pointer.
+fn heading_link(ui: &mut Ui, i: u64, used: f32, x: f32, y: f32) -> bool {
+    let got = ui.press(i, rect(x, y, used + 30.0, 32.0));
+    let h = ui.glide(i, if got.hover { 1.0 } else { 0.0 }, 200.0);
+    let c = ui.p.subtle;
+    ui.g.icon_bold(&icons::RIGHT, rect(x + used + 2.0 - 9.0 * (1.0 - h), y + 3.0, 22.0, 30.0), 15.0, c.fade(h), 0.7);
+    got.clicked
+}
+
 fn section_height(s: &Section, w: f32) -> f32 {
     let head = if s.title.is_empty() { 0.0 } else { 34.0 } + if s.subtitle.is_empty() { 0.0 } else { 18.0 } + 10.0;
     let each = (((w + 12.0) / (TILE + 4.0)) as usize).max(1);
@@ -650,18 +659,14 @@ fn section_height(s: &Section, w: f32) -> f32 {
     26.0 + head + rows as f32 * (tile_height(s) + 4.0)
 }
 
-/// A heading and its tiles. `x` and `w` are where words start and how wide the page is.
-fn section(app: &mut App, ui: &mut Ui, s: &Section, key: u64, x: f32, y: f32, w: f32, edge: Rect) {
+/// A heading and its tiles. `x` and `w` are where words start and how wide the page is. Returns whether the rest of them is
+/// wanted (see `side_row`).
+fn section(app: &mut App, ui: &mut Ui, s: &Section, key: u64, x: f32, y: f32, w: f32, edge: Rect) -> bool {
     let mut y = y + 26.0;
     if !s.title.is_empty() {
         let used = heading(ui, t(&s.title), x, y, w, 24.0);
         if let Some(more) = &s.more_id {
-            let r = rect(x, y, used + 30.0, 32.0);
-            let got = ui.press(id((key, "more")), r);
-            let h = ui.glide(id((key, "more")), if got.hover { 1.0 } else { 0.0 }, 200.0);
-            let c = ui.p.subtle;
-            ui.g.icon_bold(&icons::RIGHT, rect(x + used + 2.0 - 9.0 * (1.0 - h), y + 3.0, 22.0, 30.0), 15.0, c.fade(h), 0.7);
-            if got.clicked {
+            if heading_link(ui, id((key, "more")), used, x, y) {
                 app.go(if more.starts_with("VL") || more.starts_with("PL") { View::Playlist(more.clone()) } else { View::Browse(more.clone(), s.more_params.clone(), s.title.clone()) });
             }
         }
@@ -682,25 +687,30 @@ fn section(app: &mut App, ui: &mut Ui, s: &Section, key: u64, x: f32, y: f32, w:
                 tile(app, ui, tl, id((key, i)), r);
             }
         }
-        return;
+        return false;
     }
     let lines = if s.double { 2 } else { 1 };
     let band = rect(edge.x, y, edge.w, h * lines as f32 + 4.0 * (lines - 1) as f32);
-    side_row(ui, key, band, x - 8.0 - edge.x, s.items.len().div_ceil(lines) as f32 * (TILE + 4.0), |ui, off| {
+    side_row(ui, key, band, x - 8.0 - edge.x, s.items.len().div_ceil(lines) as f32 * (TILE + 4.0), TILE + 4.0, |ui, off| {
         for (i, tl) in s.items.iter().enumerate() {
             let r = rect(x - 8.0 + (i / lines) as f32 * (TILE + 4.0) - off, y + (i % lines) as f32 * (h + 4.0), TILE, h);
             if ui.sees(&r) {
                 tile(app, ui, tl, id((key, i)), r);
             }
         }
-    });
+    })
 }
 
-/// A row that goes on sideways: it fades out at the edges, and arrows move it on.
-fn side_row(ui: &mut Ui, key: u64, band: Rect, lead: f32, content: f32, draw: impl FnOnce(&mut Ui, f32)) {
+/// A row that goes on sideways: dragged (a flick carries on and lands on a whole tile), with the wheel, or with the arrows
+/// that come up under the pointer. It fades out where there's more. `step` is how wide a tile is. Returns whether the end of
+/// what's there is near, so the rest can be fetched.
+fn side_row(ui: &mut Ui, key: u64, band: Rect, lead: f32, content: f32, step: f32, draw: impl FnOnce(&mut Ui, f32)) -> bool {
     let sid = Ui::scroll_id((key, "row"), true);
-    let off = ui.scroll(sid, band, content + lead * 2.0);
-    let max = ui.scrolls[&sid].max;
+    ui.scroll(sid, band, content + lead * 2.0);
+    let arrows = [id((key, "arrow", 0usize)), id((key, "arrow", 1usize))];
+    let held = ui.drag(sid, band, step, &arrows);
+    let now = ui.scrolls[&sid];
+    let (off, max) = ((now.at * ui.g.scale).round() / ui.g.scale, now.max);
     let (left, right) = ((off / 40.0).min(1.0), ((max - off) / 40.0).min(1.0));
     ui.clip(band);
     let fades = left > 0.0 || right > 0.0;
@@ -712,9 +722,9 @@ fn side_row(ui: &mut Ui, key: u64, band: Rect, lead: f32, content: f32, draw: im
         ui.g.pop_layer();
     }
     ui.unclip();
-    let over = ui.inside(&band);
+    let over = ui.inside(&band) && !held;
     for (n, (room, icon, x)) in [(left, &icons::LEFT, band.x + 10.0), (right, &icons::RIGHT, band.right() - 46.0)].into_iter().enumerate() {
-        let i = id((key, "arrow", n));
+        let i = arrows[n];
         let v = ui.glide(i ^ 8, if over && room > 0.0 { 1.0 } else { 0.0 }, 180.0);
         if v <= 0.01 {
             continue;
@@ -725,11 +735,18 @@ fn side_row(ui: &mut Ui, key: u64, band: Rect, lead: f32, content: f32, draw: im
         ui.g.circle(r.mid().0, r.mid().1, 18.0, p.floor.alpha(if got.hover { 1.0 } else { 0.86 }).fade(v));
         ui.g.icon(icon, r, 14.0, p.text.fade(v));
         if got.clicked {
-            let by = (band.w * 0.8).max(200.0);
-            let to = ui.scrolls[&sid].to + if n == 0 { -by } else { by };
-            ui.scroll_to(sid, to.clamp(0.0, max), false);
+            // One view on or back, starting with a whole tile.
+            let (from, room) = (now.to, band.w - lead);
+            let to = if step > 0.0 {
+                let fit = (room / step).floor().max(1.0);
+                step * if n == 0 { ((from - 1.0) / step).ceil() - fit } else { ((from + 1.0) / step).floor() + fit }
+            } else {
+                from + room * 0.85 * if n == 0 { -1.0 } else { 1.0 }
+            };
+            ui.glide_to(sid, to, 9.5);
         }
     }
+    (off > 1.0 || over) && max - off < band.w * 1.4
 }
 
 // ---------------------------------------------------------------- Home
@@ -830,7 +847,7 @@ fn home(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
         sections.insert(sections.len().min(1), r);
     }
     let ghosts = sections.is_empty() && app.home_busy;
-    let tall: f32 = 288.0 - 10.0 + sections.iter().map(|s| section_height(s, w)).sum::<f32>() + if ghosts { 600.0 } else { 0.0 } + 24.0;
+    let tall: f32 = 288.0 - 10.0 + sections.iter().map(|s| section_height(s, w)).sum::<f32>() + if ghosts { 654.0 } else { 0.0 } + 24.0;
     let sid = Ui::scroll_id("home", false);
     let off = ui.scroll(sid, r, tall);
     let top = r.y - off;
@@ -870,15 +887,9 @@ fn home(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
     }
     let mut y = top + 278.0;
     if ghosts {
-        for row in 0..2 {
-            let y = y + row as f32 * 300.0;
-            ui.ghost(rect(x, y + 28.0, 220.0, 22.0), 6.0);
-            for i in 0..((w / 188.0) as usize + 1) {
-                let tx = x + i as f32 * 188.0;
-                ui.ghost(rect(tx, y + 70.0, 168.0, 168.0), 12.0);
-                ui.ghost(rect(tx + 2.0, y + 251.0, 128.0, 12.0), 6.0);
-                ui.ghost(rect(tx + 2.0, y + 271.0, 84.0, 10.0), 5.0);
-            }
+        let mut y = y;
+        for _ in 0..2 {
+            y += skeleton::section(ui, x, y, w, true, r);
         }
     } else if sections.is_empty() {
         let c = ui.p.subtle;
@@ -912,11 +923,7 @@ fn explore(app: &mut App, ui: &mut Ui, r: Rect) {
     let off = ui.scroll(sid, r, tall);
     let top = r.y - off;
     if waiting && off < 336.0 {
-        ui.ghost(rect(x, top + 66.0, 190.0, 26.0), 9.0);
-        ui.ghost(rect(x, top + 108.0, 420.0, 56.0), 12.0);
-        ui.ghost(rect(x, top + 178.0, 160.0, 16.0), 7.0);
-        ui.ghost(rect(x, top + 216.0, 136.0, 38.0), 12.0);
-        ui.ghost(rect(x + w - 330.0, top + 40.0, 236.0, 236.0), 17.0);
+        skeleton::spotlight(ui, x, top, w);
     } else if !spots.is_empty() && off < 336.0 {
         spotlight(app, ui, &spots, x, top, w);
     }
@@ -933,10 +940,18 @@ fn explore(app: &mut App, ui: &mut Ui, r: Rect) {
         whats_hot(app, ui, x, y, w, r);
     }
     y += hot_h;
+    if waiting {
+        let mut y = y;
+        while y < r.bottom() {
+            y += skeleton::section(ui, x, y, w, true, r);
+        }
+    }
     for (i, s) in rows.iter().enumerate() {
         let h = section_height(s, w);
         if ui.sees(&rect(r.x, y, r.w, h)) {
-            section(app, ui, s, id(("explore", i)), x, y, w, r);
+            if section(app, ui, s, id(("explore", i)), x, y, w, r) {
+                app.more_tiles(true, i);
+            }
         }
         y += h;
     }
@@ -1074,7 +1089,7 @@ fn whats_hot(app: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, edge: Rect) {
     let f = Font::new(12.5, 600);
     let widths: Vec<f32> = options.iter().map(|o| ui.g.measure(t(o.name), &f, 0.0).0 + 28.0).collect();
     let all: f32 = widths.iter().map(|w| w + 8.0).sum();
-    side_row(ui, id("hot chips"), rect(edge.x, y, edge.w, 32.0), x - edge.x, all, |ui, off| {
+    side_row(ui, id("hot chips"), rect(edge.x, y, edge.w, 32.0), x - edge.x, all, 0.0, |ui, off| {
         let mut cx = x - off;
         let fill = ui.p.hover;
         ui.slide(id("hot chip"), (cx, y), fill, true);
@@ -1089,55 +1104,86 @@ fn whats_hot(app: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, edge: Rect) {
     });
     let y = y + 44.0;
     if app.explore.hot_busy {
-        for c in 0..((w / 330.0) as usize + 1) {
-            for n in 0..4 {
-                let (gx, gy) = (x + c as f32 * 330.0 + 30.0, y + n as f32 * 58.0);
-                ui.ghost(rect(gx, gy + 6.0, 46.0, 46.0), 9.0);
-                ui.ghost(rect(gx + 58.0, gy + 15.0, 120.0 + (n * 37 % 50) as f32, 11.0), 5.0);
-                ui.ghost(rect(gx + 58.0, gy + 34.0, 80.0 + (n * 23 % 30) as f32, 9.0), 4.0);
-            }
-        }
+        skeleton::shelf(ui, x, y, edge);
     } else if songs.is_empty() {
         ui.g.text(t("This list couldn't be loaded right now."), rect(x, y + 8.0, w, 22.0), &Font::new(14.0, 500), p.subtle);
     }
-    let band = rect(edge.x, y, edge.w, 232.0);
-    side_row(ui, id("hot songs"), band, x - 8.0 - edge.x, songs.len().div_ceil(4) as f32 * 330.0, |ui, off| {
-        for (n, s) in songs.iter().enumerate() {
-            let b = rect(x - 8.0 + (n / 4) as f32 * 330.0 - off, y + (n % 4) as f32 * 58.0, 320.0, 58.0);
-            if ui.sees(&b) {
-                shelf_row(app, ui, s, n, b, &songs);
-            }
-        }
-    });
+    if !app.explore.hot_busy {
+        song_shelf(app, ui, id("hot songs"), &songs, None, x, y, edge);
+    }
 }
 
-fn shelf_row(app: &mut App, ui: &mut Ui, s: &Song, n: usize, b: Rect, all: &[Song]) {
+/// How wide a column of songs is: as many as fit share the width, with the start of the next one showing.
+pub fn column(x: f32, edge: Rect) -> f32 {
+    let room = edge.w - (x - edge.x) - 52.0;
+    (room / ((room / 320.0).floor().clamp(1.0, 4.0))).floor()
+}
+
+/// Songs in columns of four that go on sideways. On an artist's page (`own`) their name says nothing: there it's who else is
+/// on the song, or its album, and how often it was played.
+#[allow(clippy::too_many_arguments)]
+fn song_shelf(app: &mut App, ui: &mut Ui, key: u64, songs: &[Song], own: Option<&str>, x: f32, y: f32, edge: Rect) -> bool {
+    let wide = column(x, edge);
+    let band = rect(edge.x, y, edge.w, 4.0 * 58.0);
+    side_row(ui, key, band, x - 8.0 - edge.x, songs.len().div_ceil(4) as f32 * wide, wide, |ui, off| {
+        for (n, s) in songs.iter().enumerate() {
+            let b = rect(x - 8.0 + (n / 4) as f32 * wide - off, y + (n % 4) as f32 * 58.0, wide - 8.0, 56.0);
+            if !ui.sees(&b) {
+                continue;
+            }
+            let note = match own {
+                None => s.artist.clone(),
+                Some(own) => {
+                    let others: Vec<&str> = s.artist.split([',', '&']).map(str::trim).filter(|a| !a.is_empty() && a.to_lowercase() != own.to_lowercase()).take(3).collect();
+                    let first = if others.is_empty() { s.album.clone() } else { tf("With {0}", &[&others.join(", ")]) };
+                    [first, s.plays.clone()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ")
+                }
+            };
+            shelf_row(app, ui, s, &note, (key, n), b, songs);
+        }
+    })
+}
+
+/// A song in a shelf: a click plays it, and on through the others.
+fn shelf_row(app: &mut App, ui: &mut Ui, s: &Song, note: &str, (shelf, n): (u64, usize), b: Rect, all: &[Song]) {
     let p = ui.p;
-    let k = id(("shelf", n));
+    let k = id((shelf, n));
     let got = ui.press(k, b);
-    let h = ui.glide(k, if got.hover { 1.0 } else { 0.0 }, 160.0);
-    ui.light(k, b, 10.0, got.hover);
+    let over = ui.inside(&b);
+    ui.light(k, b, 12.0, over);
     let now = app.current.as_ref().is_some_and(|c| c.key() == s.key());
-    ui.g.text_mid(&(n + 1).to_string(), rect(b.x + 4.0, b.y, 28.0, b.h), &Font::new(13.0, 700).center(), if n < 3 { p.accent } else { p.subtle });
-    let c = rect(b.x + 38.0, b.y + 6.0, 46.0, 46.0);
-    song_cover(app, ui, s, c, 9.0);
-    if h > 0.01 {
-        ui.g.fill(c, 9.0, Color::rgb(0.0, 0.0, 0.0).alpha(0.45 * h));
-        ui.g.icon(&icons::PLAY, c, 15.0, Color::rgb(1.0, 1.0, 1.0).alpha(h));
+    let num = rect(b.x + 6.0, b.y, 22.0, b.h);
+    if over {
+        ui.g.icon(&icons::PLAY, num, 12.0, p.text);
+    } else if now {
+        ui.g.icon(&icons::VOLUME, num, 13.0, p.accent);
+    } else {
+        ui.g.text_mid(&(n + 1).to_string(), num, &Font::new(13.0, 500).center(), p.subtle);
     }
+    song_cover(app, ui, s, rect(b.x + 38.0, b.y + 5.0, 46.0, 46.0), 9.0);
+    let liked = app.is_liked(s);
+    let tools = if over { 62.0 } else if liked { 34.0 } else { 0.0 };
+    let room = b.w - 96.0 - 16.0 - tools;
     let mark = if s.is_explicit == Some(true) { 19.0 } else { 0.0 };
-    let used = ui.g.text(&s.title, rect(b.x + 96.0, b.y + 10.0, b.w - 108.0 - mark, 20.0), &Font::new(14.0, 700), if now { p.accent } else { p.text }).0;
+    let used = ui.g.text(&s.title, rect(b.x + 96.0, b.y + 9.0, room - mark, 20.0), &Font::new(14.0, 700), if now { p.accent } else { p.text }).0;
     if mark > 0.0 {
-        ui.explicit_mark(b.x + 102.0 + used, b.y + 13.5);
+        ui.explicit_mark(b.x + 102.0 + used, b.y + 12.5);
     }
-    ui.g.text(&s.artist, rect(b.x + 96.0, b.y + 30.0, b.w - 108.0, 18.0), &Font::new(12.0, 500), p.subtle);
+    ui.g.text(note, rect(b.x + 96.0, b.y + 29.0, room, 18.0), &Font::new(12.0, 500), p.subtle);
+    if tools > 0.0 {
+        let hb = rect(b.right() - 8.0 - if over { 58.0 } else { 30.0 }, b.y + 13.0, 30.0, 30.0);
+        if heart(ui, id((shelf, n, "heart")), hb, liked, 14.0) {
+            app.toggle_like(s);
+        }
+    }
+    let more = over && ui.icon_button(id((shelf, n, "more")), &icons::MORE, rect(b.right() - 36.0, b.y + 14.0, 28.0, 28.0), 13.0, t("More"), false);
     if got.hover {
         crate::yt::YT.warm(s.clone());
     }
     if got.clicked {
         app.play_list(all.to_vec(), Some(n), true);
     }
-    if got.right {
+    if more || got.right {
         let items = app.song_menu(s, None);
         app.show_menu(ui.mouse, items);
     }
@@ -1584,21 +1630,17 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
         }
         return;
     }
-    if page.title.is_empty() && app.open.loading {
-        ui.ghost(rect(r.x + 25.0, r.y + 29.0, 176.0, 176.0), 12.0);
-        ui.ghost(rect(r.x + 224.0, r.y + 40.0, 340.0, 40.0), 10.0);
-        ui.ghost(rect(r.x + 224.0, r.y + 98.0, 220.0, 12.0), 6.0);
-        ui.ghost(rect(r.x + 224.0, r.y + 124.0, (r.w - 260.0).min(440.0), 10.0), 5.0);
-        ui.ghost(rect(r.x + 224.0, r.y + 160.0, 112.0, 40.0), 12.0);
-        let mut y = r.y + 230.0;
-        let mut n = 0;
-        while y < r.bottom() {
-            ui.ghost(rect(r.x + 68.0, y + 6.0, 40.0, 40.0), 8.0);
-            ui.ghost(rect(r.x + 122.0, y + 12.0, 120.0 + (n * 53 % 110) as f32, 11.0), 5.0);
-            ui.ghost(rect(r.x + 122.0, y + 31.0, 60.0 + (n * 37 % 60) as f32, 9.0), 4.0);
-            y += ROW;
-            n += 1;
-        }
+    // Until the page is there its shapes stand in for it, and then they fade into it.
+    let waits = page.title.is_empty() && app.open.loading;
+    let k = id(("skeleton", app.open.number));
+    if waits && ui.is_new(k) {
+        ui.launch(k, 0.3, 1.0, 160.0); // (from faint, so a page that's there at once doesn't flash it)
+    }
+    let stand = ui.glide(k, if waits { 1.0 } else { 0.0 }, if waits { 160.0 } else { 260.0 });
+    if waits {
+        ui.g.push_opacity(r, stand);
+        skeleton::page(app, ui, r);
+        ui.g.pop_layer();
         return;
     }
     let (songs, whole) = (app.open.shown(), app.open.songs());
@@ -1613,12 +1655,14 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
     let head = if big { 382.0 + about_h + 66.0 } else { 29.0 + high + 22.0 + 40.0 + 18.0 };
     let bare = view == View::Releases;
     let only = bare || page.songs.is_empty() && !page.sections.is_empty() && page.image.is_none(); // a page of tiles
-    let head = if bare { 112.0 + about_h } else if only { 84.0 } else { head };
-    // (An artist's page shows a handful of songs, with the rest behind their heading.)
-    let songs_head = if page.is_artist && !songs.is_empty() { 48.0 } else { 0.0 };
+    let head = if bare { 112.0 + about_h } else if only { if page.subtitle.is_empty() { 84.0 } else { 108.0 } } else { head };
+    // (An artist's songs go on sideways; their heading opens them as a list.)
+    let shelf = page.is_artist && !songs.is_empty();
+    let songs_head = if shelf { 48.0 } else { 0.0 };
+    let list_h = if shelf { 232.0 } else { songs.len() as f32 * ROW };
     let story = story_height(app, ui, &page, r.w - 72.0);
     let below: f32 = page.sections.iter().map(|s| section_height(s, w)).sum::<f32>() + story;
-    let tall = head + songs_head + songs.len() as f32 * ROW + below + 30.0;
+    let tall = head + songs_head + list_h + below + 30.0;
     let sid = Ui::scroll_id(("page", app.view_at, &view), false);
     let off = ui.scroll(sid, r, tall);
     let top = r.y - off;
@@ -1627,8 +1671,8 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
     if off < head {
         if only {
             ui.g.text(&page.title, rect(r.x + 32.0, top + 26.0, w, 56.0), &Font::heading(38.0), p.text);
+            ui.g.text(t(&page.subtitle), rect(r.x + 34.0, top + 80.0, w, 24.0), &Font::new(16.0, 500), p.subtle);
             if bare {
-                ui.g.text(&page.subtitle, rect(r.x + 34.0, top + 80.0, w, 24.0), &Font::new(16.0, 500), p.subtle);
                 ui.g.text(&page.description, rect(r.x + 34.0, top + 112.0, w.min(620.0), about_h), &about, p.subtle);
             }
         } else if big {
@@ -1698,19 +1742,21 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
     }
     let mut y = top + head;
     if songs_head > 0.0 {
-        heading(ui, if page.songs_title.is_empty() { t("Songs") } else { t(&page.songs_title) }, r.x + 28.0, y + 6.0, w, 24.0);
+        let title = if page.songs_title.is_empty() { t("Songs") } else { t(&page.songs_title) };
+        let used = heading(ui, title, r.x + 32.0, y + 6.0, w, 24.0);
         if let Some(all) = &page.all_songs_id {
-            let words = t("Show all");
-            let bw = ui.pill_width(words, false);
-            if ui.pill(id("all songs"), words, None, rect(r.right() - 32.0 - bw, y + 6.0, bw, 32.0), false) {
-                app.go(View::Playlist(all.clone()));
+            if heading_link(ui, id("all songs"), used, r.x + 32.0, y + 6.0) {
+                app.go(View::Songs(all.clone(), page.title.clone()));
             }
         }
         y += songs_head;
     }
     ui.slide(id(("page list", &view)), (r.x, top), p.raised, false);
+    if shelf && y < r.bottom() && y + list_h > r.y && song_shelf(app, ui, id(("artist songs", &view)), &songs, Some(&page.title), r.x + 32.0, y, r) {
+        app.more_songs(500);
+    }
     let first = ((r.y - y) / ROW).max(0.0) as usize;
-    let last = (((r.bottom() - y) / ROW).ceil().max(0.0) as usize).min(songs.len());
+    let last = if shelf { 0 } else { (((r.bottom() - y) / ROW).ceil().max(0.0) as usize).min(songs.len()) };
     for n in first..last {
         let b = rect(r.x + 17.0, y + n as f32 * ROW, r.w - 44.0, ROW);
         song_row(app, ui, &songs[n], n, b, "page", album, mine.as_deref(), || whole.clone());
@@ -1720,11 +1766,13 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
         let words = if !app.open.filter.text.is_empty() { none.as_str() } else if mine.is_some() { t("This playlist is empty. Right-click any song to add it.") } else { t("Nothing here yet.") };
         ui.g.text(words, rect(r.x + 32.0, y + 12.0, w, 24.0), &Font::new(14.0, 500), p.subtle);
     }
-    y += songs.len() as f32 * ROW;
+    y += list_h;
     for (i, s) in page.sections.iter().enumerate() {
         let h = section_height(s, w);
         if ui.sees(&rect(r.x, y, r.w, h)) {
-            section(app, ui, s, id(("page", &view, i)), r.x + 32.0, y, w, r);
+            if section(app, ui, s, id(("page", &view, i)), r.x + 32.0, y, w, r) {
+                app.more_tiles(false, i);
+            }
         }
         y += h;
     }
@@ -1734,11 +1782,11 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
     ui.slide_end();
     // Scrolled down: a slim bar keeps the name and the play button at hand.
     let stuck = ui.glide(id("stuck"), if off > head - 60.0 && !songs.is_empty() && !only { 1.0 } else { 0.0 }, 240.0);
+    let back = slim_color(app, ui);
     if stuck > 0.0 {
         let b = rect(r.x, r.y - 12.0 * (1.0 - stuck), r.w, 64.0);
-        let back = if p.glass { if p.light { Color::hex(0xFFF3F3F6) } else { Color::hex(0xFF131318) } } else { p.main };
-        ui.g.fill(b, 0.0, back.alpha(0.94 * stuck));
-        ui.g.fill_fade(rect(b.x, b.bottom(), b.w, 20.0), 0.0, (0.0, b.bottom()), (0.0, b.bottom() + 20.0), &[(0.0, back.alpha(0.94 * stuck)), (1.0, back.alpha(0.0))]);
+        ui.g.fill(b, 0.0, back.alpha(stuck));
+        ui.g.fill_fade(rect(b.x, b.bottom(), b.w, 20.0), 0.0, (0.0, b.bottom()), (0.0, b.bottom() + 20.0), &[(0.0, back.alpha(stuck)), (1.0, back.alpha(0.0))]);
         let face = rect(b.x + 24.0, b.y + 12.0, 40.0, 40.0);
         ui.g.push_opacity(b, stuck);
         if stuck > 0.5 {
@@ -1776,7 +1824,27 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
         }
         ui.g.pop_layer();
     }
-    ui.scrollbar(sid, r);
+    // (It starts under the bar.)
+    ui.scrollbar(sid, rect(r.x, r.y + 64.0 * stuck, r.w, r.h - 64.0 * stuck));
+    if stand > 0.002 {
+        ui.g.push_opacity(r, stand);
+        skeleton::page(app, ui, r);
+        ui.g.pop_layer();
+    }
+}
+
+/// The slim bar's color: the page's, deep (or pale) enough for its words. Solid, so no song shows through it.
+fn slim_color(app: &mut App, ui: &mut Ui) -> Color {
+    let p = ui.p;
+    let to = if app.set.halftone() {
+        if p.light { p.accent.mix(Color::rgb(1.0, 1.0, 1.0), 0.93) } else { p.accent.mix(Color::rgb(0.0, 0.0, 0.0), 0.91) }
+    } else {
+        let from = app.plain_back().map(|c| c.0).or_else(|| app.mood().map(|m| m.a)).unwrap_or(Color::hex(0xFF26262C));
+        let (h, s, l) = look::to_hsl(from);
+        if p.light { look::from_hsl(h, s * 0.6, 0.95) } else { look::from_hsl(h, s * 0.75, (l * 0.6).clamp(0.08, 0.19)) }
+    };
+    let k = id("slim color");
+    Color::rgb(ui.glide(k ^ 1, to.r, 500.0), ui.glide(k ^ 2, to.g, 500.0), ui.glide(k ^ 3, to.b, 500.0))
 }
 
 const BIO: Font = Font { line: 22.0, ..Font::new(14.0, 500) }.wrap(0);
@@ -1851,8 +1919,7 @@ fn artist_head(app: &mut App, ui: &mut Ui, page: &Page, r: Rect, top: f32) {
         ui.busy |= o < 1.0;
     }
     // The name fills the page's width, whatever its length.
-    let size = match page.title.chars().count() { 0..=9 => 88.0, 10..=13 => 74.0, 14..=18 => 60.0, 19..=26 => 46.0, _ => 36.0 };
-    let f = Font { stretch: 1.14, ..Font { display: true, ..Font::new(size, 900) } }.wrap(2);
+    let f = skeleton::artist_font(&page.title);
     let w = r.w - 54.0;
     let h = ui.g.measure(&page.title, &f, w).1;
     let floor = top + 396.0 - 18.0;

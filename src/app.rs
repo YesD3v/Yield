@@ -454,6 +454,8 @@ pub enum View {
     Kept(String),
     Album(String),
     Playlist(String),
+    /// All of an artist's songs: the playlist's id, and the artist.
+    Songs(String, String),
     Artist(String),
     Browse(String, Option<String>, String),
     Mix(String),
@@ -478,7 +480,11 @@ pub struct Open {
     pub progress: Option<(usize, usize)>,
     /// The picture of what was clicked to get here: the background has its colors before the page is there.
     back: Option<String>,
-    number: u64,
+    /// And its name, so what stands in for the page while it loads has its width.
+    pub name: String,
+    pub number: u64,
+    /// The rows whose rest was asked for already.
+    asked: HashSet<String>,
 }
 
 impl Open {
@@ -1363,8 +1369,27 @@ impl App {
             }
             View::Album(id) => self.fetch(move || ytm::album(&id)),
             View::Playlist(id) => self.fetch(move || ytm::playlist(&id, 1000)),
+            View::Songs(id, artist) => {
+                let title = tf("{0}: all songs", &[&artist]);
+                self.fetch(move || ytm::playlist(&id, 1000).map(|p| Page { title, ..p }));
+            }
             View::Artist(id) => self.fetch(move || ytm::artist(&id)),
-            View::Browse(id, params, title) => self.fetch(move || ytm::browse(&id, params.as_deref()).map(|p| if p.title.is_empty() { Page { title, ..p } } else { p })),
+            View::Browse(id, params, title) => self.fetch(move || {
+                let mut p = ytm::browse(&id, params.as_deref())?;
+                if p.title.is_empty() {
+                    p.title = title;
+                } else if title != p.title {
+                    p.subtitle = title; // "Kanye West", "Albums"
+                }
+                // A single row on its own page shows every tile.
+                if let [only] = p.sections.as_mut_slice() {
+                    only.wrap = true;
+                    if only.title == p.title || only.title == p.subtitle {
+                        only.title.clear();
+                    }
+                }
+                Ok(p)
+            }),
             View::Link(url) => {
                 if let Some(l) = links::parse(&url) {
                     self.fetch(move || links::open(&l, &progress(number)));
@@ -1406,8 +1431,12 @@ impl App {
                     if let Some(s) = p.songs.first() {
                         YT.warm(s.clone());
                     }
+                    let songs = p.all_songs_id.is_some() && p.is_artist;
                     app.open.page = p;
                     crate::memory::tidy();
+                    if songs {
+                        app.more_songs(100); // (the page itself comes with five)
+                    }
                 }
                 Err(e) if app.open.page.songs.is_empty() => {
                     store::log(&format!("page: {e}"));
@@ -1415,6 +1444,65 @@ impl App {
                 }
                 Err(e) => store::log(&format!("page: {e}")),
             }
+        });
+    }
+
+    /// More of an artist's songs, added to the ones that are there.
+    pub fn more_songs(&mut self, most: usize) {
+        let Some(id) = self.open.page.all_songs_id.clone() else { return };
+        if !self.open.asked.insert(format!("songs {most}")) {
+            return;
+        }
+        let number = self.open.number;
+        spawn(move || ytm::playlist(&id, most), move |app, found| match found {
+            Ok(p) if app.open.number == number => add_songs(&mut app.open.page.songs, p.songs),
+            Ok(_) => {}
+            Err(e) => store::log(&format!("the artist's songs: {e}")),
+        });
+    }
+
+    /// The end of a row of tiles is near: the rest of it. `explore`: it's there, not on the open page.
+    pub fn more_tiles(&mut self, explore: bool, n: usize) {
+        let rows = if explore { &self.explore.rows } else { &self.open.page.sections };
+        let Some(s) = rows.get(n) else { return };
+        let Some(id) = s.more_id.clone().filter(|_| !s.wrap && !s.items.is_empty()) else { return };
+        let (params, kind, title) = (s.more_params.clone(), s.items[0].kind, s.title.clone());
+        let list = id.starts_with("VL");
+        if kind != TileKind::Track && (list || id.starts_with("MPREb") || params.is_none() && id.starts_with("UC")) {
+            return; // (that's a page of its own, not more of these)
+        }
+        let number = if explore { 0 } else { self.open.number };
+        let asked = if explore { &mut self.explore.asked } else { &mut self.open.asked };
+        if !asked.insert(format!("{id} {params:?} {title}")) {
+            return;
+        }
+        let work = move || if list { ytm::playlist(&id, 100).map(|p| (p.songs, vec![])) } else { ytm::browse(&id, params.as_deref()).map(|p| (vec![], p.sections.into_iter().flat_map(|s| s.items).collect::<Vec<_>>())) };
+        spawn(work, move |app, found| {
+            let (songs, tiles) = match found {
+                Ok(f) => f,
+                Err(e) => return store::log(&format!("the rest of {title}: {e}")),
+            };
+            if !explore && app.open.number != number {
+                return;
+            }
+            let rows = if explore { &mut app.explore.rows } else { &mut app.open.page.sections };
+            let Some(s) = rows.get_mut(n).filter(|s| s.title == title && !s.items.is_empty()) else { return };
+            if kind == TileKind::Track {
+                // They play on through their row, so every one knows all of them.
+                let mut all = s.items[0].tracks.clone();
+                let more = songs.into_iter().chain(tiles.iter().filter(|t| t.kind == kind).filter_map(|t| t.tracks.get(t.index).cloned())).collect();
+                add_songs(&mut all, more);
+                s.items = all.iter().enumerate().map(|(i, t)| ytm::song_tile(t, &all, i)).collect();
+                return;
+            }
+            let by = s.items[0].by.clone();
+            let mut have: HashSet<String> = s.items.iter().map(|i| i.id.clone().unwrap_or(i.title.clone())).collect();
+            s.items.extend(tiles.into_iter().filter(|t| t.kind == kind && have.insert(t.id.clone().unwrap_or(t.title.clone()))).map(|mut t| {
+                if t.by.is_empty() {
+                    t.by = by.clone();
+                }
+                t
+            }));
         });
     }
 
@@ -1467,7 +1555,11 @@ impl App {
     }
 
     pub fn open_tile(&mut self, tile: &Tile) {
+        let (was, number) = (self.view_at, self.open.number);
         self.open_kind(tile);
+        if (was, number) != (self.view_at, self.open.number) {
+            self.open.name = tile.title.clone();
+        }
         if self.open.page.image.is_none() && !matches!(tile.kind, TileKind::Track | TileKind::Category) {
             self.open.back = tile.image.clone();
         }
@@ -1490,7 +1582,10 @@ impl App {
 
     pub fn open_artist(&mut self, s: &Track) {
         match &s.artist_id {
-            Some(id) => self.go(View::Artist(id.clone())),
+            Some(id) => {
+                self.go(View::Artist(id.clone()));
+                self.open.name = s.primary_artist().into();
+            }
             None if !s.primary_artist().is_empty() => self.go(View::NamedArtist(s.primary_artist().into())),
             None => {}
         }
@@ -1502,6 +1597,7 @@ impl App {
             None if !s.album.is_empty() && s.album != "YouTube" => self.go(View::Named(s.album.clone(), s.artist.clone())),
             None => return,
         }
+        self.open.name = s.album.clone();
         self.open.back = links::cover(s);
     }
 
@@ -2888,6 +2984,13 @@ impl App {
 /// How long something is said: at least this many seconds, and long enough to read it.
 fn reading(text: &str, secs: f32) -> f32 {
     (1.0 + text.chars().count() as f32 * 0.045).max(secs)
+}
+
+/// Adds the ones that aren't in it yet.
+fn add_songs(to: &mut Vec<Song>, more: Vec<Song>) {
+    let who = |s: &Song| s.youtube_id.clone().unwrap_or_else(|| s.key());
+    let mut have: HashSet<String> = to.iter().map(who).collect();
+    to.extend(more.into_iter().filter(|s| have.insert(who(s))));
 }
 
 fn progress(number: u64) -> impl Fn(usize, usize) {

@@ -87,6 +87,16 @@ pub struct Scroll {
     pub to: f32,
     pub max: f32,
     pub used: u64,
+    /// How quickly it closes in, when that isn't the usual (16 a second).
+    pub rate: f32,
+}
+
+/// A row that's being dragged sideways: which one, where it was, and where the pointer has been lately.
+struct Drag {
+    row: Id,
+    from: f32,
+    on: bool,
+    trail: Vec<(f64, f32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -176,6 +186,9 @@ pub struct Ui {
     right: Option<Id>,
     pub is_down: bool,
     pub down_at: (f32, f32),
+    drag: Option<Drag>,
+    /// A press that no row has looked at yet.
+    pressed: bool,
     moves: HashMap<Id, (Move, u64)>,
     slides: HashMap<Id, Slide>,
     groups: Vec<Group>,
@@ -229,6 +242,8 @@ impl Ui {
             right: None,
             is_down: false,
             down_at: (0.0, 0.0),
+            drag: None,
+            pressed: false,
             moves: HashMap::new(),
             slides: HashMap::new(),
             groups: vec![],
@@ -288,6 +303,7 @@ impl Ui {
     pub fn mouse_down(&mut self, double: bool) {
         self.is_down = true;
         self.down_at = self.mouse;
+        (self.drag, self.pressed) = (None, true);
         self.active = self.over(&[Hit::Click]);
         self.focus = None;
         if double {
@@ -335,6 +351,9 @@ impl Ui {
         self.soon = None;
         self.cursor = Cursor::Arrow;
         self.hot = if self.active.is_some() { self.active.filter(|a| self.over(&[Hit::Click]) == Some(*a)) } else { self.over(&[Hit::Click]) };
+        if self.drag.as_ref().is_some_and(|d| d.on) {
+            self.hot = None; // what passes by under the pointer isn't pointed at
+        }
         self.hits.clear();
         self.groups.clear();
         self.clips = vec![rect(0.0, 0.0, w, h)];
@@ -353,6 +372,7 @@ impl Ui {
                     let by = if sideways { self.wheel.0 } else { self.wheel.1 };
                     if by != 0.0 && s.max > 0.0 {
                         s.to = (s.to + by).clamp(0.0, s.max);
+                        s.rate = 0.0;
                         break;
                     }
                 }
@@ -370,6 +390,10 @@ impl Ui {
         // What was clicked may have changed something that's already drawn: once more, so it starts to move.
         self.busy |= self.clicked.is_some() || self.double.is_some() || self.right.is_some();
         (self.clicked, self.double, self.right) = (None, None, None);
+        self.pressed = false;
+        if !self.is_down {
+            self.drag = None;
+        }
         self.keys.clear();
         let now = self.frame;
         if now % 128 == 0 {
@@ -500,7 +524,7 @@ impl Ui {
     /// Like `glide`, starting as gently as it ends.
     pub fn drift(&mut self, id: Id, to: f32, ms: f32) -> f32 {
         let key = id ^ 0x3D;
-        let aim = self.scrolls.entry(key).or_insert(Scroll { at: to, to, max: 0.0, used: 0 });
+        let aim = self.scrolls.entry(key).or_insert(Scroll { at: to, to, ..Default::default() });
         if aim.to != to {
             // From where it is now (kept in `at`), timed by a plain glide.
             (aim.at, aim.to) = (aim.at + (aim.to - aim.at) * (aim.max), to);
@@ -642,7 +666,7 @@ impl Ui {
         s.max = (content - long).max(0.0);
         s.to = s.to.clamp(0.0, s.max);
         s.used = frame;
-        s.at += (s.to - s.at) * (1.0 - (-dt * 16.0).exp());
+        s.at += (s.to - s.at) * (1.0 - (-dt * if s.rate > 0.0 { s.rate } else { 16.0 }).exp());
         if (s.to - s.at).abs() < 0.25 {
             s.at = s.to;
         } else {
@@ -651,6 +675,70 @@ impl Ui {
         s.at = s.at.clamp(0.0, s.max);
         let scale = self.g.scale;
         (self.scrolls[&id].at * scale).round() / scale
+    }
+
+    /// Whether nothing was ever moved under this name.
+    pub fn is_new(&self, id: Id) -> bool {
+        !self.moves.contains_key(&id)
+    }
+
+    /// Like `scroll_to`, closing in at its own rate (per second).
+    pub fn glide_to(&mut self, id: Id, to: f32, rate: f32) {
+        let s = self.scrolls.entry(id).or_default();
+        (s.to, s.rate) = (to.clamp(0.0, s.max), rate);
+        self.busy = true;
+    }
+
+    /// Lets a row that goes on sideways be dragged; call it after `scroll`. Let go of while it moves, it carries on at the
+    /// speed it had and comes to rest on a whole tile (`step` wide). `not`: buttons over it. Returns whether it's held.
+    pub fn drag(&mut self, row: Id, view: Rect, step: f32, not: &[Id]) -> bool {
+        let Some(s) = self.scrolls.get(&row).copied() else { return false };
+        let (x, y) = self.down_at;
+        if std::mem::take(&mut self.pressed) {
+            if self.is_down && s.max > 1.0 && self.inside(&view) && view.has(x, y) && self.clips.last().unwrap().has(x, y) && self.active.is_none_or(|a| !not.contains(&a)) {
+                self.drag = Some(Drag { row, from: s.at, on: false, trail: vec![(self.now, x)] });
+                if (s.to - s.at).abs() > 24.0 {
+                    // Caught while it was moving: that stops it, and isn't a click on what was passing by.
+                    self.scrolls.get_mut(&row).unwrap().to = s.at;
+                    self.active = None;
+                }
+            } else {
+                self.pressed = true; // it may be for another one
+            }
+        }
+        let (mouse, now) = (self.mouse, self.now);
+        let Some(d) = self.drag.as_mut().filter(|d| d.row == row) else { return false };
+        if !self.is_down {
+            if d.on {
+                let (a, b) = (d.trail[0], d.trail[d.trail.len() - 1]);
+                let speed = if b.0 - a.0 > 0.012 { (((a.1 - b.1) as f64 / (b.0 - a.0)) as f32).clamp(-5200.0, 5200.0) } else { 0.0 };
+                if speed.abs() >= 90.0 {
+                    let land = s.at + speed / 3.4;
+                    let land = if step > 1.0 { if speed > 0.0 { (land / step).ceil() * step } else { (land / step).floor() * step } } else { land };
+                    self.glide_to(row, land, (speed.abs() / (land - s.at).abs().max(1.0)).clamp(2.2, 9.0));
+                }
+            }
+            self.drag = None;
+            return false;
+        }
+        let across = (mouse.0 - x).abs();
+        if !d.on && across >= 7.0 && across >= (mouse.1 - y).abs() {
+            d.on = true;
+            self.active = None; // letting go won't click what was pressed
+        }
+        if d.on {
+            if d.trail.last().is_none_or(|t| t.1 != mouse.0 || now - t.0 > 0.03) {
+                d.trail.push((now, mouse.0));
+            }
+            d.trail.retain(|t| now - t.0 <= 0.11);
+            let at = (d.from - (mouse.0 - x)).clamp(0.0, s.max);
+            let s = self.scrolls.get_mut(&row).unwrap();
+            self.busy |= s.at != at;
+            (s.at, s.to) = (at, at);
+            self.cursor = Cursor::Hand;
+            self.later(0.03); // (held still, its speed is gone)
+        }
+        self.drag.as_ref().is_some_and(|d| d.on)
     }
 
     pub fn scroll_to(&mut self, id: Id, to: f32, at_once: bool) {
