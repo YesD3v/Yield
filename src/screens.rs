@@ -28,11 +28,24 @@ struct Back {
     since: f64,
 }
 
+/// Halftone's light behind a page. It's see-through, so one laid over another would be too bright until the lower one goes:
+/// the two are mixed into one picture instead, from what was last seen.
+struct Wash {
+    key: u64,
+    from: Vec<u8>,
+    to: Pixels,
+    now: Vec<u8>,
+    image: Image,
+    since: f64,
+    /// It's all the new one.
+    there: bool,
+}
+
 /// What drawing remembers between frames.
 #[derive(Default)]
 pub struct Stage {
     back: Vec<Back>,
-    wash: Vec<(u64, Image, f64)>,
+    wash: Option<Wash>,
     pub side: LyricView,
     pub big: LyricView,
     wave: Wave,
@@ -213,18 +226,28 @@ fn background(app: &mut App, ui: &mut Ui, st: &mut Stage, cinema: f32) {
         ui.g.fill(all, 0.0, p.window);
         // The cover in the accent color, fading down the page.
         let key = id((&url, st.back.last().map(|b| b.url.clone()), look::hex_of(app.accent(ui.p.light)), ui.p.light));
-        if st.wash.last().is_none_or(|w| w.0 != key) {
+        if st.wash.as_ref().is_none_or(|w| w.key != key) {
             let (accent, light) = (app.accent(ui.p.light), ui.p.light);
-            let w = look::wash(app.mood(), accent, light);
-            if let Some(i) = ui.g.upload(&w) {
-                st.wash.push((key, i, if st.wash.is_empty() { now - 10.0 } else { now }));
+            let to = look::wash(app.mood(), accent, light);
+            if let Some(image) = ui.g.upload(&to) {
+                let seen = st.wash.take().map(|w| w.now);
+                let there = seen.is_none();
+                let from = seen.unwrap_or_default();
+                st.wash = Some(Wash { key, now: if there { to.data.clone() } else { from.clone() }, from, to, image, since: now, there });
             }
         }
+        if let Some(w) = st.wash.as_mut().filter(|w| !w.there) {
+            let o = fade(w.since, 0.8);
+            w.there = o >= 1.0;
+            w.now = w.from.iter().zip(&w.to.data).map(|(a, b)| (*a as f32 + (*b as f32 - *a as f32) * o).round() as u8).collect();
+            if let Some(i) = ui.g.upload(&Pixels { data: w.now.clone(), w: w.to.w, h: w.to.h }) {
+                w.image = i;
+            }
+            ui.busy = true;
+        }
         if cinema > 0.0 {
-            let n = st.wash.len();
-            for (i, (_, img, since)) in st.wash.iter().enumerate() {
-                let o = if i + 1 == n { fade(*since, 0.8) } else { 1.0 };
-                ui.g.image_smooth(img, all, o * cinema * 0.7);
+            if let Some(w) = &st.wash {
+                ui.g.image_smooth(&w.image, all, cinema * 0.7);
             }
         }
     } else if st.back.is_empty() {
@@ -265,13 +288,10 @@ fn background(app: &mut App, ui: &mut Ui, st: &mut Stage, cinema: f32) {
         }
     }
     // Once the newest has faded in, the ones under it go.
-    if st.back.len() > 1 || st.wash.len() > 1 {
+    if st.back.len() > 1 {
         ui.busy = true;
         if st.back.last().is_some_and(|b| now - b.since > 0.85) {
             st.back.drain(..st.back.len() - 1);
-        }
-        if st.wash.last().is_some_and(|w| now - w.2 > 0.85) {
-            st.wash.drain(..st.wash.len() - 1);
         }
     }
 }
@@ -333,10 +353,8 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
         }
     }
     if app.set.halftone() {
-        let n = st.wash.len();
-        for (i, (_, img, since)) in st.wash.iter().enumerate() {
-            let o = if i + 1 == n { crate::ui::ease_out(((ui.now - since) / 0.8) as f32) } else { 1.0 };
-            ui.g.image_smooth(img, main, o);
+        if let Some(w) = &st.wash {
+            ui.g.image_smooth(&w.image, main, 1.0);
         }
     } else {
         // A page's color is strongest at its top, and nearly gone behind its songs.
