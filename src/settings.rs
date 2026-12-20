@@ -1716,7 +1716,7 @@ fn about(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         t("A native music player for Windows. No account, no ads, unlimited skips, and nothing you play leaves this PC."),
         "Music: YouTube Music and YouTube. Imports read Spotify's and Deezer's public pages. Charts: Apple Music.",
         "Lyrics: NetEase Cloud Music (word by word), LRCLIB and YouTube Music.",
-        "Copyright © 2026 YesD3v. All rights reserved, except for what the Yield License 2.0 allows: look at the code and change it for yourself, but don't publish, rebrand or sell it. With absolutely no warranty.",
+        "Copyright © 2026 YesD3v. All rights reserved. Under the Yield License 3.0: look at the code and change it for yourself, but don't publish, rebrand or sell it. With absolutely no warranty.",
     ] {
         r.words(ui, w, 21.0, 0.0, p.subtle);
         r.y += 9.0;

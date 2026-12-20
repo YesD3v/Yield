@@ -2,32 +2,30 @@
 
 Copyright (C) 2026 YesD3v
 
-All rights reserved, except for the permissions in the **Yield License, version 2.0**, in [LICENSE](LICENSE). It is a
+All rights reserved. What's allowed is in the **Yield License, version 3.0**, in [LICENSE](LICENSE). It is a
 source-available license, not an Open Source license. Files marked `LicenseRef-Yield-1.0` in this version are under it too
-(section 12.4).
+(section 9.3).
 
 In short, and without replacing the license:
 
-- **Look, learn, fork and edit freely, in private.** Any tools are fine, and you don't have to publish your changes.
-- **Don't publish Yield**, a fork of it, or a rebranded or substantially similar version.
+- **Look, learn, fork and edit freely, in private**, with any tools.
+- **Forks to send improvements** to the official project are welcome.
+- **Don't publish Yield**, a rebranded or changed version, or any of its code in another app.
 - **Don't compete with it.** Yield may not be used to make and release a competing product, even with rewritten code.
-- **Reusing portions of its code in public** is allowed only in an independent application that isn't a music player or
-  other competitor, is free, and has all of its source code public. It must credit "Contains code from Yield by YesD3v,
-  <https://github.com/YesD3v/Yield>" and list exactly what it took, in `YIELD-CODE-REUSE.md`.
-- **No money.** No paid apps, paywalls, subscriptions or ads with Yield's code in them.
+- **No money.** No paid or ad-supported apps, and no other way of earning money with it.
+- **Breaking the rules ends your rights at once**, and all copies must be destroyed.
 - Anything else needs YesD3v's permission in writing.
 
 Yield is distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**.
 
 Earlier versions keep the licenses they came with: version 2026.12.19 is under the GNU General Public License, version 3
-([GPL-3.0.txt](GPL-3.0.txt), kept for that reason), and versions 2026.12.19.2 to 2026.12.19.8 are under the Yield License,
-version 1.0.
+([GPL-3.0.txt](GPL-3.0.txt), kept for that reason), versions 2026.12.19.2 to 2026.12.19.8 are under the Yield License,
+version 1.0, and version 2026.12.19.9 is under version 2.0.
 
 ## Contributions
 
-By sending a contribution (a pull request, a patch), you confirm that you wrote it or have the right to submit it. You
-keep your copyright in it, and permanently allow YesD3v to use, change, publish and license it as part of Yield, under the
-Yield License or other terms.
+Sections 2.2 and 2.3 of the license apply: you confirm that you wrote what you send or have the right to submit it, you keep
+your copyright in it, and you permanently allow YesD3v to use, change and license it as part of Yield, under any terms.
 
 ## Other people's work
 
