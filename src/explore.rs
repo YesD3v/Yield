@@ -304,7 +304,9 @@ impl App {
                 store::log(&format!("explore: {}: {e}", list.name));
                 vec![]
             });
-            app.explore.had.insert(list.id.into(), (Instant::now(), songs.clone()));
+            if !songs.is_empty() {
+                app.explore.had.insert(list.id.into(), (Instant::now(), songs.clone())); // (one that failed is asked for again)
+            }
             if app.explore.hot_id == list.id {
                 (app.explore.hot, app.explore.hot_busy) = (songs, false);
             }

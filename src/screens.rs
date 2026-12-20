@@ -858,6 +858,16 @@ fn visualizer(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
 }
 
 fn home(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
+    if app.cut_off() {
+        let words = t(if app.set.offline_mode { "Offline mode" } else { "No internet" });
+        no_internet(ui, r, words, t("Your mixes come back by themselves once you're connected. What's on this PC is in your Library."));
+        let open = t("Open Library");
+        let w = ui.pill_width(open, true);
+        if ui.pill(id("to library"), open, Some(&icons::LIBRARY), rect(r.mid().0 - w / 2.0, r.mid().1 + 112.0, w, 38.0), true) {
+            app.go(View::Library);
+        }
+        return;
+    }
     let (x, w) = (r.x + 32.0, r.w - 52.0);
     let hidden = &app.set.taste.hidden_rows;
     let mut sections: Vec<Section> = app.home.sections.iter().filter(|s| !hidden.contains(&s.title)).cloned().collect();
@@ -920,7 +930,21 @@ fn home(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
 
 // ---------------------------------------------------------------- Explore
 
+/// The sign for "no internet", with words under it.
+fn no_internet(ui: &mut Ui, r: Rect, words: &str, more: &str) {
+    let p = ui.p;
+    let y = r.mid().1 - 74.0;
+    ui.g.icon(&icons::OFFLINE, rect(r.x, y, r.w, 72.0), 62.0, p.accent);
+    ui.g.text(words, rect(r.x, y + 88.0, r.w, 36.0), &Font { align: 1, stretch: 1.0, ..Font::heading(24.0) }, p.text);
+    let w = (r.w - 60.0).min(460.0);
+    ui.g.text(more, rect(r.mid().0 - w / 2.0, y + 126.0, w, 60.0), &Font::new(14.0, 500).wrap(3).center(), p.subtle);
+}
+
 fn explore(app: &mut App, ui: &mut Ui, r: Rect) {
+    if app.cut_off() {
+        let words = t(if app.set.offline_mode { "Offline mode" } else { "No internet" });
+        return no_internet(ui, r, words, t("Explore comes back by itself once you're connected."));
+    }
     let (x, w) = (r.x + 32.0, r.w - 52.0);
     let p = ui.p;
     let rows = app.explore.rows.clone();
@@ -1202,7 +1226,7 @@ fn shelf_row(app: &mut App, ui: &mut Ui, s: &Song, note: &str, (shelf, n): (u64,
 // ---------------------------------------------------------------- the Library
 
 /// An album's name without its editions: "Graduation (Deluxe Edition)" is "graduation".
-fn album_key(s: &str) -> String {
+pub fn album_key(s: &str) -> String {
     let s = s.to_lowercase();
     let mut out = String::new();
     let mut deep = 0;
@@ -1218,33 +1242,42 @@ fn album_key(s: &str) -> String {
 }
 
 fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
+    app.look_at_cache();
+    let offline_songs = app.offline_songs();
     let sum = |v: &Vec<Song>| v.len();
     let key = id((
         app.liked.len(),
-        (app.locals.len(), offline::count()),
+        (app.locals.len(), offline::count(), offline_songs.len()),
         app.playlists.iter().map(|p| (p.id.clone(), p.name.clone(), p.tracks.len(), p.cover())).collect::<Vec<_>>(),
         app.set.saved_collections.iter().map(|c| (c.id.clone(), app.imported.get(&c.id).map_or(0, sum))).collect::<Vec<_>>(),
         app.set.library_order.clone(),
         app.set.pinned_library.clone(),
         app.set.library_custom.clone(),
+        app.cut_off(),
     )) | 2;
     if st.library.0 == key {
         return st.library.1.clone();
     }
     let songs = |n: usize| if n == 1 { t("1 song").to_string() } else { tf("{0} songs", &[&n]) };
+    // Without the internet: only what plays from its first song to its last.
+    let cut = app.cut_off();
+    let whole = |s: &[Song]| !cut || !s.is_empty() && s.iter().all(|s| s.local_path.is_some() || offline::has(&s.key()));
     let mut out = vec![LibItem { key: "liked".into(), title: t("Liked Songs").into(), subtitle: songs(app.liked.len()), image: None, view: View::Liked, group: 0, liked: true, added: "9".into() }];
-    let kept = offline::songs();
+    if !whole(&app.liked) {
+        out.clear();
+    }
+    let kept = offline_songs;
     if !kept.is_empty() {
         let face = kept.iter().find_map(|s| links::cover(s));
-        out.push(LibItem { key: "downloads".into(), title: t("Downloads").into(), subtitle: format!("{} · {}", songs(kept.len()), t("offline")), image: face, view: View::Downloads, group: 2, liked: false, added: "8".into() });
+        out.push(LibItem { key: "downloads".into(), title: t("Offline songs").into(), subtitle: { let n = offline::count(); if n < kept.len() { format!("{} · {}", songs(kept.len()), tf("{0} from the cache", &[&(kept.len() - n)])) } else { format!("{} · {}", songs(n), t("offline")) } }, image: face, view: View::Downloads, group: 2, liked: false, added: "8".into() });
     }
     if !app.locals.is_empty() {
         out.push(LibItem { key: "local".into(), title: t("Your own music").into(), subtitle: songs(app.locals.len()), image: app.locals.iter().find_map(|s| s.image_url.clone()), view: View::Local, group: 2, liked: false, added: "8".into() });
     }
-    for p in &app.playlists {
+    for p in app.playlists.iter().filter(|p| whole(&p.tracks)) {
         out.push(LibItem { key: format!("user:{}", p.id), title: p.name.clone(), subtitle: format!("{} · {}", if p.author.is_empty() { t("Me") } else { &p.author }, songs(p.tracks.len())), image: p.cover(), view: View::Mine(p.id.clone()), group: 0, liked: false, added: p.created.clone().unwrap_or_default() });
     }
-    for c in &app.set.saved_collections {
+    for c in app.set.saved_collections.iter().filter(|c| whole(app.imported.get(&c.id).map_or(&[], |s| s))) {
         let n = app.imported.get(&c.id).map_or(0, |s| s.len());
         let subtitle = match (c.kind.is_album(), c.owner.is_empty()) {
             (true, false) => format!("{} · {}", t("Album"), c.owner),
@@ -1276,7 +1309,7 @@ fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
         rest.push(all);
         *groups = rest;
     }
-    let mut albums: Vec<(usize, LibItem)> = by_name.into_values().flatten().map(|(_, g)| {
+    let mut albums: Vec<(usize, LibItem)> = by_name.into_values().flatten().filter(|g| whole(&g.1)).map(|(_, g)| {
         let count = g.iter().map(|s| album_key(&s.title)).collect::<std::collections::HashSet<_>>().len();
         let best = g.iter().find(|s| s.album_id.is_some() && s.image_url.is_some()).or_else(|| g.iter().find(|s| s.album_id.is_some())).unwrap_or(&g[0]);
         let title = g.iter().map(|s| s.album.as_str()).min_by_key(|a| a.chars().count()).unwrap_or("").to_string();
@@ -1284,8 +1317,8 @@ fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
         g.iter().for_each(|s| *who.entry(s.primary_artist()).or_default() += 1);
         let artist = who.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map_or("", |w| w.0).to_string();
         let view = match &best.album_id {
-            Some(id) => View::Album(id.clone()),
-            None => View::Named(title.clone(), artist.clone()),
+            Some(id) if !cut => View::Album(id.clone()),
+            _ => View::Named(title.clone(), artist.clone()),
         };
         let subtitle = tf("Album · {0} · {1} saved", &[&artist, &count]);
         (count, LibItem { key: format!("album:{}|{}", album_key(&title), album_key(&artist)), image: g.iter().find_map(|s| links::cover(s)), title, subtitle, view, group: 1, liked: false, added: String::new() })
@@ -1324,9 +1357,10 @@ fn library_songs(app: &App, v: &View) -> Option<Vec<Song>> {
     Some(match v {
         View::Liked => app.liked.clone(),
         View::Local => app.locals.clone(),
-        View::Downloads => offline::songs(),
+        View::Downloads => app.offline_songs(),
         View::Mine(id) => app.playlists.iter().find(|p| p.id == *id)?.tracks.clone(),
         View::Kept(id) => app.imported.get(id).cloned()?,
+        View::Named(album, artist) if app.cut_off() => app.saved_from(album, artist),
         View::Named(album, artist) => app.every_song().into_iter().filter(|s| squash(&s.album) == squash(album) && squash(s.primary_artist()) == squash(artist)).collect(),
         _ => return None,
     })
@@ -1375,7 +1409,7 @@ fn library(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
         };
         group && (q.is_empty() || format!("{} {}", i.title, i.subtitle).to_lowercase().contains(&q))
     }).collect();
-    let songs: Vec<Song> = if q.len() < 2 { vec![] } else { app.every_song().into_iter().filter(|s| format!("{} {} {}", s.title, s.artist, s.album).to_lowercase().contains(&q)).take(60).collect() };
+    let songs: Vec<Song> = if q.len() < 2 { vec![] } else { app.every_song().into_iter().filter(|s| !app.is_away(s) && format!("{} {} {}", s.title, s.artist, s.album).to_lowercase().contains(&q)).take(60).collect() };
     let (x, w) = (r.x + 32.0, r.w - 52.0);
     let list = app.set.library_list;
     let each = (((w + 12.0) / (TILE + 4.0)) as usize).max(1);
@@ -1386,7 +1420,13 @@ fn library(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
     let top = r.y - off;
     let p = ui.p;
     if off < 150.0 {
-        ui.g.text(t("Library"), rect(x, top + 28.0, w, 56.0), &Font::heading(38.0), p.text);
+        let used = ui.g.text(t("Library"), rect(x, top + 28.0, w, 56.0), &Font::heading(38.0), p.text).0;
+        if app.cut_off() {
+            let lx = x + used + 20.0;
+            ui.g.icon(&icons::OFFLINE, rect(lx, top + 36.0, 28.0, 40.0), 22.0, p.accent);
+            let words = format!("{} · {}", t(if app.set.offline_mode { "Offline mode" } else { "No internet" }), t("Only what's fully on this PC is shown"));
+            ui.g.text_mid(&words, rect(lx + 38.0, top + 36.0, x + w - lx - 50.0, 40.0), &Font::new(14.0, 500), p.subtle);
+        }
         let cy = top + 98.0;
         let mut cx = x;
         ui.slide(id("library chips"), (x, cy), p.hover, true);
@@ -1510,6 +1550,8 @@ fn library(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
                 song_row(app, ui, s, n, b, "found", false, None, || songs.clone());
             }
         }
+    } else if shown.is_empty() && app.cut_off() && q.is_empty() {
+        no_internet(ui, rect(r.x, y0, r.w, (r.bottom() - y0).max(220.0)), t(if app.set.offline_mode { "Offline mode" } else { "No internet" }), t("Nothing is fully downloaded yet. Download songs, playlists or albums to have them without the internet."));
     } else if shown.is_empty() {
         ui.g.text(t("Nothing here yet."), rect(x, y0 + 10.0, w, 24.0), &Font::new(14.0, 500), p.subtle);
     }
@@ -2217,10 +2259,11 @@ fn player_bar(app: &mut App, ui: &mut Ui, r: Rect) {
 
     volume(app, ui, inner.right() - 6.0 - loud - 32.0, r.mid().1, loud, "bar");
     let mut x = buttons;
-    let none = app.no_lyrics();
+    let gone = app.lyrics_offline();
+    let none = app.no_lyrics() && !gone;
     ui.slide(id("bar right"), (x, r.y), p.raised, true);
     for (n, (icon, tip, on)) in [
-        (&icons::LYRICS, if none { "This song has no lyrics" } else { "Lyrics" }, app.set.show_lyrics && !app.set.show_queue),
+        (if gone { &icons::OFFLINE } else { &icons::LYRICS }, if gone { "No internet" } else if none { "This song has no lyrics" } else { "Lyrics" }, app.set.show_lyrics && !app.set.show_queue),
         (&icons::QUEUE, "Queue", app.set.show_queue),
         (&icons::CINEMA, "Cinema: full-window cover and lyrics (Esc to leave)", app.cinema),
         (&icons::MINI, "Open miniplayer", app.mini),

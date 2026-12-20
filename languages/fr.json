@@ -1288,5 +1288,19 @@
   "Open Yesify": "Ouvrir Yesify",
   "Quit": "Quitter",
   "Yesify is still running": "Yesify est toujours ouvert",
-  "It's in the system tray, by the clock. To close it, right-click its icon there and choose Quit.": "Il se trouve dans la zone de notification, près de l'horloge. Pour le fermer, faites un clic droit sur son icône et choisissez Quitter."
+  "It's in the system tray, by the clock. To close it, right-click its icon there and choose Quit.": "Il se trouve dans la zone de notification, près de l'horloge. Pour le fermer, faites un clic droit sur son icône et choisissez Quitter.",
+  "No internet, trying again ({0} of {1})": "Pas d'internet, nouvel essai ({0} sur {1})",
+  "No internet, so on to songs that are on this PC": "Pas d'internet, on continue avec les titres présents sur ce PC",
+  "No internet, and nothing else in the queue is on this PC. Paused": "Pas d'internet, et rien d'autre dans la file n'est sur ce PC. En pause",
+  "Explore comes back by itself once you're connected.": "Explorer revient tout seul dès que vous êtes connecté.",
+  "Only what's fully on this PC is shown": "Seul ce qui est entièrement sur ce PC est affiché",
+  "Nothing is fully downloaded yet. Download songs, playlists or albums to have them without the internet.": "Rien n'est encore entièrement téléchargé. Téléchargez des titres, playlists ou albums pour les avoir sans internet.",
+  "Download lyrics too": "Télécharger aussi les paroles",
+  "Songs you download keep their lyrics, so they show without the internet": "Les titres téléchargés gardent leurs paroles, visibles sans internet",
+  "Downloading lyrics: {0} of {1}": "Téléchargement des paroles : {0} sur {1}",
+  "Lyrics downloaded for {0} of {1} songs": "Paroles téléchargées pour {0} titres sur {1}",
+  "Offline songs": "Titres hors ligne",
+  "{0} from the cache": "{0} du cache",
+  "Open Library": "Ouvrir la Bibliothèque",
+  "Your mixes come back by themselves once you're connected. What's on this PC is in your Library.": "Vos mix reviennent tout seuls dès que vous êtes connecté. Ce qui est sur ce PC se trouve dans votre Bibliothèque."
 }

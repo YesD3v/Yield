@@ -7,6 +7,7 @@
 use crate::app::App;
 use crate::links;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::OnceLock;
@@ -152,15 +153,31 @@ fn turn(sent: &[Instant], now: Instant) -> Duration {
     if sent.len() < MOST { Duration::ZERO } else { (sent[sent.len() - MOST] + each).saturating_duration_since(now) }
 }
 
+/// The internet is back: Discord is told once more, as it may have missed the cover.
+pub static AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// Discord fetches the pictures itself and answers with its own copies of them ("mp:..."). Whether the cover isn't among
+/// them: then it shows the app's icon, and goes on doing so until it's told again.
+fn lost_cover(told: &Option<Value>, answer: &Value) -> bool {
+    let sent = told.as_ref().and_then(|v| v["assets"]["large_image"].as_str()).is_some_and(|u| u.starts_with("http"));
+    let got = || answer["data"]["assets"]["large_image"].as_str().is_some_and(|u| u.starts_with("mp:"));
+    sent && (answer["evt"] == "ERROR" || answer["data"].is_object() && !got())
+}
+
+/// How long until it's told again, the first time, the second...; after the last it's left at that.
+const LATER: [u64; 6] = if cfg!(test) { [100; 6] } else { [4_000, 8_000, 15_000, 30_000, 60_000, 120_000] };
+
 fn talk(rx: Receiver<Option<Value>>, prefix: &str) {
     let mut pipe: Option<File> = None;
     // What it should show, and what it was told last (None: nothing yet).
     let (mut want, mut sent): (Option<Value>, Option<Option<Value>>) = (None, None);
     let mut n = 0u64;
     let mut times: Vec<Instant> = vec![];
+    // The cover got lost: when to say it again, and how often that was done.
+    let (mut again, mut tries): (Option<Instant>, usize) = (None, 0);
     loop {
         // (Something is left to say when it isn't its turn yet, or Discord isn't there.)
-        let wait = if pipe.is_none() { want.is_some().then_some(Duration::from_secs(20)) } else if sent.as_ref().is_none_or(|s| !same(&want, s)) { Some(turn(&times, Instant::now()).max(Duration::from_millis(50))) } else { None };
+        let wait = if pipe.is_none() { want.is_some().then_some(Duration::from_secs(20)) } else if sent.as_ref().is_none_or(|s| !same(&want, s)) { Some(turn(&times, Instant::now()).max(Duration::from_millis(50))) } else { again.map(|at| at.saturating_duration_since(Instant::now()).max(turn(&times, Instant::now())).max(Duration::from_millis(50))) };
         let got = if let Some(w) = wait { rx.recv_timeout(w) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         match got {
             Ok(v) => want = v,
@@ -182,19 +199,34 @@ fn talk(rx: Receiver<Option<Value>>, prefix: &str) {
             }
         }
         let Some(p) = pipe.as_mut() else { continue };
-        if sent.as_ref().is_some_and(|s| same(&want, s)) || !turn(&times, Instant::now()).is_zero() {
+        if AGAIN.swap(false, Ordering::Relaxed) {
+            (sent, tries) = (None, 0);
+        }
+        let news = sent.as_ref().is_none_or(|s| !same(&want, s));
+        if !news && again.is_none_or(|at| Instant::now() < at) || !turn(&times, Instant::now()).is_zero() {
             continue;
         }
         n += 1;
         let cmd = json!({"cmd": "SET_ACTIVITY", "args": {"pid": std::process::id(), "activity": want}, "nonce": n.to_string()});
-        if say(p, 1, &cmd).is_err() {
-            pipe = None;
-        } else {
+        if news {
+            tries = 0;
+        }
+        again = None;
+        if let Ok(answer) = say(p, 1, &cmd) {
+            if lost_cover(&want, &answer) {
+                if tries == 0 {
+                    crate::store::log(&format!("discord: the cover didn't get there: {}", answer["data"]["message"].as_str().unwrap_or("left out")));
+                }
+                again = LATER.get(tries).map(|ms| Instant::now() + Duration::from_millis(*ms));
+                tries += 1;
+            }
             sent = Some(want.clone());
             times.push(Instant::now());
             if times.len() > 20 {
                 times.drain(..10);
             }
+        } else {
+            pipe = None;
         }
     }
 }
@@ -243,6 +275,50 @@ mod tests {
         tx.send(None).unwrap();
         let (_, v) = next().unwrap();
         assert!(v["args"]["activity"].is_null(), "paused: it's cleared");
+    }
+
+    /// Discord had no internet when it was told: the cover is sent again until it's there, and then no more.
+    #[test]
+    fn a_lost_cover_is_sent_again() {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows::Win32::System::Pipes::*;
+        let name = format!(r"\\.\pipe\yield-cover-{}-", std::process::id());
+        let first = windows::core::HSTRING::from(format!("{name}0"));
+        let handle = unsafe { CreateNamedPipeW(&first, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, None) };
+        assert!(!handle.is_invalid());
+        let server = handle.0 as isize;
+        let (tx, rx) = channel();
+        let (said, hears) = channel();
+        std::thread::spawn(move || {
+            use std::os::windows::io::FromRawHandle;
+            let handle = HANDLE(server as _);
+            let _ = unsafe { ConnectNamedPipe(handle, None) };
+            let mut pipe = unsafe { File::from_raw_handle(handle.0) };
+            // The handshake, the cover left out, an error, and then it's there.
+            let answers = [json!({"evt": "READY"}), json!({"evt": null, "data": {"assets": {}}}), json!({"evt": "ERROR", "data": {"message": "no"}}), json!({"evt": null, "data": {"assets": {"large_image": "mp:external/a"}}})];
+            for n in 0.. {
+                let mut head = [0u8; 8];
+                if pipe.read_exact(&mut head).is_err() {
+                    return;
+                }
+                let mut body = vec![0; u32::from_le_bytes(head[4..].try_into().unwrap()) as usize];
+                pipe.read_exact(&mut body).unwrap();
+                said.send(serde_json::from_slice::<Value>(&body).unwrap()).unwrap();
+                let text = answers[n.min(3)].to_string();
+                pipe.write_all(&1u32.to_le_bytes()).unwrap();
+                pipe.write_all(&(text.len() as u32).to_le_bytes()).unwrap();
+                pipe.write_all(text.as_bytes()).unwrap();
+            }
+        });
+        std::thread::spawn(move || talk(rx, &name));
+        tx.send(Some(json!({"details": "One", "assets": {"large_image": "https://a/b.jpg"}}))).unwrap();
+        hears.recv_timeout(Duration::from_secs(5)).unwrap();
+        for _ in 0..3 {
+            let v = hears.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(v.pointer("/args/activity/assets/large_image").and_then(Value::as_str), Some("https://a/b.jpg"));
+        }
+        assert!(hears.recv_timeout(Duration::from_millis(900)).is_err(), "it's there: nothing more to say");
     }
 
     #[test]

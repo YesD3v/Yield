@@ -1,7 +1,7 @@
 THIRD-PARTY NOTICES
 
 Yield is Copyright (C) 2026 YesD3v, under the Yield License,
-version 1.0 (see LICENSE and NOTICE.md). Yield.exe also contains the open-source
+version 2.0 (see LICENSE and NOTICE.md). Yield.exe also contains the open-source
 components below. Each stays under its own license.
 
   adler2 2.0.1                         0BSD OR MIT OR Apache-2.0

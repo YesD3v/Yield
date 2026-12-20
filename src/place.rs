@@ -11,6 +11,7 @@
 use crate::lang::{t, tf};
 use crate::store::{self, DATA, LOCAL};
 use serde::{Deserialize, Serialize};
+use crate::model::Song;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -206,6 +207,36 @@ pub fn set_limit(mb: i64) {
 /// Whether a song's file is kept, without counting it as played.
 pub fn has(video: &str) -> bool {
     ["m4a", "webm"].iter().any(|e| CACHE.join(format!("{video}.{e}")).is_file())
+}
+
+/// Every song that's kept whole, the one heard last first.
+pub fn all_cached() -> Vec<String> {
+    let mut all: Vec<(SystemTime, String)> = fs::read_dir(&*CACHE).into_iter().flatten().flatten().filter_map(|e| {
+        let p = e.path();
+        let whole = p.extension().is_some_and(|x| x == "m4a" || x == "webm");
+        whole.then(|| Some((e.metadata().ok()?.modified().ok()?, p.file_stem()?.to_string_lossy().into_owned()))).flatten()
+    }).collect();
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    all.into_iter().map(|a| a.1).collect()
+}
+
+/// Which song each of them is: the files themselves don't say.
+static NAMES: LazyLock<Mutex<HashMap<String, Song>>> = LazyLock::new(|| Mutex::new(store::load("cached-songs.json")));
+
+pub fn remember(video: &str, song: &Song) {
+    let mut all = NAMES.lock().unwrap();
+    if all.get(video).is_some_and(|s| s.key() == song.key()) {
+        return;
+    }
+    if all.len() > 3000 {
+        all.retain(|v, _| has(v));
+    }
+    all.insert(video.into(), song.clone());
+    store::save("cached-songs.json", &*all);
+}
+
+pub fn remembered(video: &str) -> Option<Song> {
+    NAMES.lock().unwrap().get(video).cloned()
 }
 
 /// The song's file, if it's kept.

@@ -1288,5 +1288,19 @@
   "Open Yesify": "Abrir Yesify",
   "Quit": "Salir",
   "Yesify is still running": "Yesify sigue abierto",
-  "It's in the system tray, by the clock. To close it, right-click its icon there and choose Quit.": "Está en la bandeja del sistema, junto al reloj. Para cerrarlo, haz clic derecho en su icono y elige Salir."
+  "It's in the system tray, by the clock. To close it, right-click its icon there and choose Quit.": "Está en la bandeja del sistema, junto al reloj. Para cerrarlo, haz clic derecho en su icono y elige Salir.",
+  "No internet, trying again ({0} of {1})": "Sin internet, reintentando ({0} de {1})",
+  "No internet, so on to songs that are on this PC": "Sin internet, seguimos con canciones que están en este PC",
+  "No internet, and nothing else in the queue is on this PC. Paused": "Sin internet, y no hay nada más de la cola en este PC. En pausa",
+  "Explore comes back by itself once you're connected.": "Explorar vuelve solo en cuanto tengas conexión.",
+  "Only what's fully on this PC is shown": "Solo se muestra lo que está completo en este PC",
+  "Nothing is fully downloaded yet. Download songs, playlists or albums to have them without the internet.": "Aún no hay nada descargado por completo. Descarga canciones, listas o álbumes para tenerlos sin internet.",
+  "Download lyrics too": "Descargar también las letras",
+  "Songs you download keep their lyrics, so they show without the internet": "Las canciones que descargas guardan su letra, así se ve sin internet",
+  "Downloading lyrics: {0} of {1}": "Descargando letras: {0} de {1}",
+  "Lyrics downloaded for {0} of {1} songs": "Letras descargadas para {0} de {1} canciones",
+  "Offline songs": "Canciones sin conexión",
+  "{0} from the cache": "{0} de la caché",
+  "Open Library": "Abrir Biblioteca",
+  "Your mixes come back by themselves once you're connected. What's on this PC is in your Library.": "Tus mixes vuelven solos en cuanto tengas conexión. Lo que hay en este PC está en tu Biblioteca."
 }

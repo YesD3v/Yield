@@ -31,7 +31,7 @@ const PAGES: [Page; 13] = [
 const GROUPS: [&str; 4] = ["Player", "Interface", "Music", "Application"];
 
 /// What the search finds: (page, name, other words for it).
-const FINDS: [(&str, &str, &str); 49] = [
+const FINDS: [(&str, &str, &str); 50] = [
     ("playback", "Speed", "faster slower tempo"),
     ("playback", "Slowed, nightcore", "reverb style edit sped up"),
     ("playback", "Pitch", "higher lower semitones key follows speed record"),
@@ -79,6 +79,7 @@ const FINDS: [(&str, &str, &str); 49] = [
     ("local", "Your own music", "local files folder mp3 flac add songs"),
     ("import", "Import a playlist", "spotify apple music youtube soundcloud deezer link"),
     ("discord", "Discord status", "rich presence rpc buttons album pause name"),
+    ("storage", "Download lyrics too", "offline words songs keep"),
     ("storage", "Downloaded songs", "offline download saved folder remove mode cache"),
     ("about", "Stats for nerds", "bitrate codec numbers debug info version license log errors"),
 ];
@@ -1639,6 +1640,14 @@ fn storage(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     } else if r.button(ui, &icons::DOWNLOAD, "Downloaded songs", &tf("{0} songs", &[&kept]), (Some(&icons::NOTE), "Show songs")) {
         app.go(crate::app::View::Downloads);
     }
+    let mut on = app.set.download_lyrics;
+    if r.switch(ui, &icons::LYRICS, "Download lyrics too", "Songs you download keep their lyrics, so they show without the internet", &mut on) {
+        app.set.download_lyrics = on;
+        app.save_settings();
+        if on {
+            app.download_lyrics(); // also for the ones that are here already
+        }
+    }
     if kept > 0 && r.sure(ui, &icons::REMOVE, "Remove every download", "The songs stay in your playlists, and play from the internet again", (Some(&icons::REMOVE), "Remove all"), "Remove them all?") {
         app.remove_downloads(&offline::songs());
     }
@@ -1707,7 +1716,7 @@ fn about(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         t("A native music player for Windows. No account, no ads, unlimited skips, and nothing you play leaves this PC."),
         "Music: YouTube Music and YouTube. Imports read Spotify's and Deezer's public pages. Charts: Apple Music.",
         "Lyrics: NetEase Cloud Music (word by word), LRCLIB and YouTube Music.",
-        "Copyright © 2026 YesD3v. Under the Yield License: share it under the same rules, don't edit or release it with AI, and credit YesD3v for any code you use. With absolutely no warranty.",
+        "Copyright © 2026 YesD3v. All rights reserved, except for what the Yield License 2.0 allows: look at the code and change it for yourself, but don't publish, rebrand or sell it. With absolutely no warranty.",
     ] {
         r.words(ui, w, 21.0, 0.0, p.subtle);
         r.y += 9.0;
@@ -1717,7 +1726,7 @@ fn about(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         let w = ui.small_width(t(words), true);
         if ui.small(id(("about", n)), t(words), Some(icon), rect(x, r.y + 6.0, w, 36.0), false, false) {
             match n {
-                0 => legal("Yield license.txt", concat!(include_str!("../LICENSE"), "\n\n\n", include_str!("../NOTICE.md"), "\n\n\n", include_str!("../GPL-3.0.txt"))),
+                0 => legal("Yield license.txt", concat!(include_str!("../LICENSE"), "\n\n\n", include_str!("../NOTICE.md"))),
                 1 => legal("Yield third-party notices.txt", include_str!("../THIRD-PARTY-NOTICES.txt")),
                 _ => crate::win::open(&store::LOCAL.join("logs").join("yield.log").to_string_lossy()),
             }

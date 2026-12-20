@@ -193,6 +193,32 @@ impl App {
         self.done(t("Download cancelled"));
     }
 
+    /// The lyrics of songs that were downloaded without them.
+    pub fn download_lyrics(&mut self) {
+        let want: Vec<Song> = offline::songs().into_iter().filter(|s| s.duration > 1.0 && lyrics::kept(s).is_none()).collect();
+        if want.is_empty() || self.cut_off() {
+            return;
+        }
+        let all = want.len();
+        let number = self.working(&tf("Downloading lyrics: {0} of {1}", &[&1, &all]));
+        spawn(move || {
+            let mut got = 0;
+            for (n, s) in want.iter().enumerate() {
+                if net::gone() {
+                    break;
+                }
+                post(move |app| if let Some(x) = app.notice.as_mut().filter(|x| x.number == number) {
+                    (x.text, x.part) = (tf("Downloading lyrics: {0} of {1}", &[&(n + 1), &all]), Some(n as f32 / all as f32));
+                });
+                got += usize::from(lyrics::fetch_to_keep(s));
+            }
+            got
+        }, move |app, got| {
+            app.drop_notice(number);
+            app.done(&tf("Lyrics downloaded for {0} of {1} songs", &[&got, &all]));
+        });
+    }
+
     fn next_download(&mut self) {
         let d = &mut self.downloads;
         let next = if d.paused { None } else { d.queue.pop_front() };
@@ -201,7 +227,7 @@ impl App {
             return self.downloads_over();
         };
         d.active.insert(s.key(), 0.0);
-        let (stop, song) = (d.stop.clone(), s.clone());
+        let (stop, song, words) = (d.stop.clone(), s.clone(), self.set.download_lyrics);
         spawn(move || {
             let said = std::cell::Cell::new(Instant::now());
             let part = |p: f32| if said.get().elapsed() > Duration::from_millis(250) {
@@ -223,10 +249,8 @@ impl App {
                 }
             }
             // A song that plays without the internet has its lyrics then too.
-            if got.is_ok() && song.duration > 1.0 && lyrics::kept(&song).is_none() {
-                if let Ok(all) = lyrics::fetch(&song, song.duration, crate::yt::YT.known(&song).as_deref()) {
-                    lyrics::keep(&song, &all);
-                }
+            if got.is_ok() && words {
+                lyrics::fetch_to_keep(&song);
             }
             (got, stop.load(Ordering::Relaxed))
         }, move |app, (got, stopped)| app.download_came(s, got, stopped));

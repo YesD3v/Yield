@@ -157,6 +157,8 @@ pub struct Settings {
     pub play_on_replug: bool,
     pub eq_own: Vec<EqCurve>,
     pub offline_mode: bool,
+    /// Songs that are downloaded get their lyrics too.
+    pub download_lyrics: bool,
     /// Updates are fetched without asking; and the one that isn't wanted.
     pub updates_auto: bool,
     pub skipped_update: Option<String>,
@@ -290,6 +292,7 @@ impl Default for Settings {
             play_on_replug: false,
             eq_own: vec![],
             offline_mode: false,
+            download_lyrics: true,
             updates_auto: false,
             skipped_update: None,
             import_check: true,
@@ -721,6 +724,8 @@ pub struct App {
     pub lyrics: Vec<Lyrics>,
     pub lyrics_pick: usize,
     pub lyrics_busy: bool,
+    /// They couldn't be asked for: nothing answered.
+    lyrics_down: bool,
     lyrics_for: Option<(String, f64)>,
     pub lyrics_number: u64,
     pub lyrics_scrolled: Option<Instant>,
@@ -735,6 +740,12 @@ pub struct App {
     pub downloads: crate::downloads::Downloads,
     /// There is no network at all.
     pub no_network: bool,
+    /// The song that couldn't be fetched, and how often it was tried.
+    tried: (String, u32),
+    /// Songs from the internet were given up on, until it's back.
+    stranded: bool,
+    /// What's whole in the song cache, and when that was looked at.
+    cached: (Option<Instant>, Vec<Song>),
     pub update: crate::update::Update,
     stop_move: Arc<std::sync::atomic::AtomicBool>,
     dirty_session: Option<Instant>,
@@ -869,6 +880,7 @@ impl App {
             lyrics: vec![],
             lyrics_pick: 0,
             lyrics_busy: false,
+            lyrics_down: false,
             lyrics_for: None,
             lyrics_number: 0,
             lyrics_scrolled: None,
@@ -881,6 +893,9 @@ impl App {
             covers_asked: HashSet::new(),
             downloads: Default::default(),
             no_network: false,
+            tried: Default::default(),
+            stranded: false,
+            cached: (None, vec![]),
             update: Default::default(),
             stop_move: Default::default(),
             dirty_session: None,
@@ -915,7 +930,7 @@ impl App {
             set,
         };
         net::OFFLINE.store(app.set.offline_mode, Ordering::Relaxed);
-        net::watch(|on| post(move |app| app.no_network = !on));
+        net::watch(|on| post(move |app| app.network(on)));
         place::set_limit(app.set.cache_limit_mb);
         app.apply_sound();
         app.player.set_volume(app.set.volume);
@@ -1006,14 +1021,126 @@ impl App {
             if self.library_filter == 3 {
                 self.library_filter = 0;
             }
+            self.stranded = false;
             self.load_view(false);
+            self.missed();
         }
         self.tell(t(if on { "Offline mode: only what's on this PC plays" } else { "Offline mode is off" }));
     }
 
-    /// In offline mode: a song that isn't on this PC.
+    /// Nothing can be fetched now: there's no internet, or offline mode is on.
+    pub fn cut_off(&self) -> bool {
+        self.set.offline_mode || self.no_network
+    }
+
+    /// The internet is gone, or back.
+    fn network(&mut self, on: bool) {
+        net::LOST.store(!on, Ordering::Relaxed);
+        if std::mem::replace(&mut self.no_network, !on) != on {
+            return self.actions.push(WindowAction::State);
+        }
+        if on {
+            let waited = std::mem::take(&mut self.stranded) || self.open.error.is_some() || self.lyrics_down;
+            self.tried = Default::default();
+            self.missed();
+            crate::discord::AGAIN.store(true, Ordering::Relaxed);
+            self.show_discord();
+            if waited && !self.set.offline_mode {
+                self.done(t("Back online"));
+            }
+        }
+    }
+
+    /// What couldn't be had without the internet is fetched now.
+    fn missed(&mut self) {
+        if self.cut_off() {
+            return;
+        }
+        if std::mem::take(&mut self.lyrics_down) {
+            self.load_lyrics(self.length);
+        }
+        if self.open.error.is_some() {
+            self.load_view(true);
+        }
+        if *self.view() == View::Explore {
+            self.load_explore();
+        }
+        if self.home.sections.is_empty() {
+            self.build_home();
+        }
+    }
+
+    /// Looks (now and then) at what's whole in the song cache and isn't downloaded.
+    pub fn look_at_cache(&mut self) {
+        if self.cached.0.is_some_and(|a| a.elapsed() < Duration::from_secs(4)) {
+            return;
+        }
+        self.cached.0 = Some(Instant::now());
+        let videos = place::all_cached();
+        // Songs played before their names were kept: from everything that's known here.
+        let nameless: HashSet<&String> = videos.iter().filter(|v| place::remembered(v).is_none()).collect();
+        let mut found: HashMap<String, Song> = HashMap::new();
+        if !nameless.is_empty() {
+            let heard = self.listening.iter().map(|l| Arc::new(Track { title: l.title.clone(), artist: l.artist.clone(), spotify_id: l.spotify_id.clone(), image_url: l.image_url.clone(), ..Default::default() }));
+            let home = self.home.sections.iter().flat_map(|s| &s.items).flat_map(|i| i.tracks.iter().cloned());
+            for s in self.every_song().into_iter().chain(self.history.iter().cloned()).chain(self.context.iter().cloned()).chain(self.current.iter().cloned()).chain(home).chain(heard) {
+                if let Some(v) = YT.known(&s).filter(|v| nameless.contains(v)) {
+                    found.entry(v).or_insert(s);
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        self.cached.1 = videos.iter().filter_map(|v| place::remembered(v).or_else(|| found.remove(v))).filter(|s| !offline::has(&s.key()) && seen.insert(s.key())).collect();
+    }
+
+    /// What plays without the internet: the downloads, and after them what's whole in the cache.
+    pub fn offline_songs(&self) -> Vec<Song> {
+        let mut all = offline::songs();
+        all.extend(self.cached.1.iter().filter(|s| !offline::has(&s.key())).cloned());
+        all
+    }
+
+    /// It plays without the internet: a file of yours, a download, or kept in the cache.
+    pub fn is_here(&self, s: &Track) -> bool {
+        s.local_path.is_some() || offline::has(&s.key()) || YT.known(s).is_some_and(|v| place::has(&v))
+    }
+
+    /// A song that can't be had right now.
     pub fn is_away(&self, s: &Track) -> bool {
-        self.set.offline_mode && s.local_path.is_none() && !offline::has(&s.key()) && !YT.known(s).is_some_and(|v| place::has(&v))
+        self.cut_off() && !self.is_here(s)
+    }
+
+    /// The next song in the queue that's on this PC; the queue goes on from there.
+    fn next_here(&mut self) -> Option<Song> {
+        if let Some(i) = self.up_next.iter().position(|s| self.is_here(s)) {
+            return Some(self.up_next.remove(i));
+        }
+        let n = self.order.len();
+        let from = ((self.order_pos + 1).max(0) as usize).min(n);
+        let around = if self.repeat == Repeat::All { from } else { 0 };
+        let i = (from..n).chain(0..around).find(|i| self.is_here(&self.context[self.order[*i]]))?;
+        self.order_pos = i as i64;
+        Some(self.context[self.order[i]].clone())
+    }
+
+    /// Without the internet: on with what's on this PC, and if that's nothing, everything stops.
+    fn go_on_here(&mut self) {
+        self.stranded = true;
+        if let Some(s) = self.next_here() {
+            self.tell(t("No internet, so on to songs that are on this PC"));
+            return self.start(s, 0.0, false);
+        }
+        self.play_number = self.player.stop();
+        (self.resolving, self.hold) = (false, false);
+        self.actions.push(WindowAction::State);
+        self.fail(t("No internet, and nothing else in the queue is on this PC. Paused"), "nothing left to play");
+    }
+
+    /// The songs of an album you saved, when its page can't be had.
+    pub fn saved_from(&self, album: &str, artist: &str) -> Vec<Song> {
+        use crate::screens::album_key;
+        let (album, artist) = (album_key(album), album_key(artist));
+        self.every_song().into_iter().filter(|s| album_key(&s.album) == album && (artist.is_empty() || s.artist.split([',', '&']).any(|a| album_key(a) == artist))).collect()
     }
 
     /// A song that isn't here gives way to the next one that is.
@@ -1342,7 +1469,12 @@ impl App {
                 let sections = if items.is_empty() { vec![] } else { vec![Section { items, wrap: true, ..Default::default() }] };
                 self.open.page = Page { title: t("New music").into(), subtitle: t("From the artists you follow").into(), description: about.into(), sections, ..Default::default() };
             }
-            View::Downloads => show(self, t("Downloads").into(), t("Play without the internet").into(), None, offline::songs()),
+            View::Downloads => {
+                self.cached.0 = None;
+                self.look_at_cache();
+                let songs = self.offline_songs();
+                show(self, t("Offline songs").into(), t("Play without the internet").into(), None, songs);
+            }
             View::Local => show(self, t("Your own music").into(), many(self.locals.len()), None, self.locals.clone()),
             View::Mine(id) => {
                 if let Some(p) = self.playlists.iter().find(|p| p.id == id).cloned() {
@@ -1395,6 +1527,11 @@ impl App {
                 if let Some(l) = links::parse(&url) {
                     self.fetch(move || links::open(&l, &progress(number)));
                 }
+            }
+            View::Named(album, artist) if net::gone() => {
+                let songs = self.saved_from(&album, &artist);
+                let image = songs.iter().find_map(|s| links::cover(s));
+                show(self, album, artist, image, songs);
             }
             View::Named(album, artist) => {
                 let saved: Vec<Song> = self.every_song().into_iter().filter(|s| squash(&s.album) == squash(&album) && squash(s.primary_artist()) == squash(artist.split(',').next().unwrap_or(""))).collect();
@@ -2153,9 +2290,13 @@ impl App {
         let work = move || {
             let source = YT.audio(&s)?;
             let lufs = YT.video_id(&s).ok().and_then(|v| YT.loudness_of(&v));
-            player.play(number, &source, from, lufs, paused).map_err(Error::Other)
+            let length = player.play(number, &source, from, lufs, paused).map_err(Error::Other)?;
+            if let Some(v) = YT.known(&s).filter(|_| s.local_path.is_none()) {
+                place::remember(&v, &s);
+            }
+            Ok(length)
         };
-        spawn(work, move |app, result| {
+        spawn(work, move |app, result: net::Result<f64>| {
             if app.play_number != number {
                 return; // skipped in the meantime
             }
@@ -2165,7 +2306,7 @@ impl App {
                     if since.elapsed() > Duration::from_secs(3) {
                         store::log(&format!("play: took {:?} to start", since.elapsed()));
                     }
-                    app.failures = 0;
+                    (app.failures, app.tried) = (0, Default::default());
                     // (A file that doesn't say how long it is: what the song's list says, then.)
                     let length = if length > 1.0 { length } else { app.current.as_ref().map_or(0.0, |s| s.duration) };
                     app.length = length;
@@ -2212,24 +2353,24 @@ impl App {
             return self.play_here_instead(s);
         }
         if matches!(e, Error::Down(_)) {
-            // Every other song would fail the same way: this one waits, and starts by itself when it's back.
+            // Every other song from the internet would fail the same way. This one is tried a few times, then it's on to
+            // what's on this PC.
+            const TRIES: u32 = 3;
+            let key = s.key();
+            let n = if self.tried.0 == key { self.tried.1 + 1 } else { 1 };
+            self.tried = (key, n);
+            net::doubt();
+            if n > TRIES {
+                self.tried = Default::default();
+                return self.go_on_here();
+            }
             let number = self.play_number;
-            let n = self.working(&tf("No internet, waiting to play “{0}”", &[&s.title]));
-            let work = move || {
-                for i in 0..200 {
-                    std::thread::sleep(Duration::from_secs(if i < 15 { 2 } else { 5 }));
-                    if net::reachable() {
-                        return true;
-                    }
-                }
-                false
-            };
-            return spawn(work, move |app, back| {
-                app.drop_notice(n);
-                if back && app.play_number == number {
-                    app.done(t("Back online"));
-                    let at = app.resume_at;
-                    app.start(s, at, false);
+            let notice = self.working(&tf("No internet, trying again ({0} of {1})", &[&n, &TRIES]));
+            return spawn(move || std::thread::sleep(Duration::from_millis(1200 * n as u64)), move |app, _| {
+                app.drop_notice(notice);
+                if app.play_number == number {
+                    let (at, hold) = (app.resume_at, app.hold);
+                    app.start(s, at, hold);
                 }
             });
         }
@@ -2285,6 +2426,9 @@ impl App {
     }
 
     pub fn skip(&mut self, by_hand: bool) {
+        if self.stranded && self.no_network {
+            return self.go_on_here(); // (the others were tried already)
+        }
         if !self.up_next.is_empty() {
             let s = self.up_next.remove(0);
             return self.start(s, 0.0, false);
@@ -2573,10 +2717,10 @@ impl App {
         }
         self.lyrics_busy = self.lyrics.is_empty();
         let work = move || {
-            let video = YT.video_id(&s).ok();
+            let video = if net::gone() { YT.known(&s) } else { YT.video_id(&s).ok() };
             // A song that plays without the internet keeps its lyrics too.
             let mine = s.local_path.is_some() || offline::has(&s.key());
-            if let (true, true, Some(l)) = (mine, net::is_offline(), lyrics::kept(&s)) {
+            if let (true, true, Some(l)) = (mine, net::gone(), lyrics::kept(&s)) {
                 return Ok(l);
             }
             match lyrics::fetch(&s, length, video.as_deref()) {
@@ -2594,6 +2738,10 @@ impl App {
                 return;
             }
             app.lyrics_busy = false;
+            app.lyrics_down = matches!(found, Err(Error::Down(_)));
+            if app.lyrics_down {
+                net::doubt();
+            }
             match found {
                 Ok(all) if !all.is_empty() || app.lyrics.is_empty() => {
                     app.lyrics = all;
@@ -2622,6 +2770,11 @@ impl App {
 
     pub fn no_lyrics(&self) -> bool {
         !self.lyrics_busy && self.lines().is_empty()
+    }
+
+    /// There are none because there's no internet, not because the song has none.
+    pub fn lyrics_offline(&self) -> bool {
+        self.lyrics_down && self.cut_off() && self.no_lyrics()
     }
 
     fn pref(&mut self, change: impl FnOnce(&mut SongPref)) {

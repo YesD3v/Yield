@@ -104,7 +104,24 @@ pub fn is_offline() -> bool {
     OFFLINE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn allowed() -> Result<()> {
+/// There's no internet, as far as this PC knows.
+pub static LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Nothing can be fetched: there's no internet, or offline mode is on.
+pub fn gone() -> bool {
+    is_offline() || LOST.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// (A test takes the internet away with a file.)
+fn cut() -> bool {
+    static FILE: LazyLock<Option<std::path::PathBuf>> = LazyLock::new(|| std::env::var_os("YIELD_OFFSCREEN").and(std::env::var_os("YIELD_DATA_DIR")).map(|d| std::path::Path::new(&d).join("no-net")));
+    FILE.as_ref().is_some_and(|f| f.exists())
+}
+
+pub fn allowed() -> Result<()> {
+    if cut() {
+        return Err(Error::Down("a test without internet".into()));
+    }
     if is_offline() { Err(Error::Down("offline mode is on".into())) } else { Ok(()) }
 }
 
@@ -151,22 +168,57 @@ pub fn post_form(url: &str, form: &[(&str, &str)], headers: &[(&str, &str)]) -> 
     serde_json::from_slice(&bytes).map_err(|e| Error::Other(e.to_string()))
 }
 
-/// Whether the internet is there at all.
-/// Tells when this PC loses its network, or gets it back (and how it is now).
+/// Wakes `watch` to look again, when a request got no answer.
+static DOUBT: std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>> = std::sync::Mutex::new(None);
+
+/// Nothing answered: whether there's internet is tried, whatever Windows says.
+pub fn doubt() {
+    if let Some(s) = &*DOUBT.lock().unwrap() {
+        let _ = s.send(true);
+    }
+}
+
+/// Tells when this PC loses the internet, or gets it back (and how it is now).
 pub fn watch(said: fn(bool)) {
-    use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
+    use windows::Networking::Connectivity::{NetworkConnectivityLevel as Level, NetworkInformation, NetworkStatusChangedEventHandler};
+    let (send, changed) = std::sync::mpsc::channel();
+    *DOUBT.lock().unwrap() = Some(send.clone());
     std::thread::spawn(move || {
-        let on = || NetworkInformation::GetInternetConnectionProfile().is_ok();
-        said(on());
         let _ = NetworkInformation::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new(move |_| {
-            said(NetworkInformation::GetInternetConnectionProfile().is_ok());
+            let _ = send.send(false);
             Ok(())
         }));
+        let test = std::env::var_os("YIELD_OFFSCREEN").is_some();
+        let (mut was, mut try_it) = (None, false);
+        loop {
+            // Windows knows when there's no network. When it says there's only a local one it may be wrong (with a VPN, say),
+            // and it doesn't always notice that the internet behind it is gone: then it's tried.
+            let on = !cut() && match NetworkInformation::GetInternetConnectionProfile() {
+                Err(_) => false,
+                Ok(p) => !try_it && matches!(p.GetNetworkConnectivityLevel(), Ok(Level::InternetAccess)) || answers(),
+            };
+            if on {
+                try_it = false;
+            }
+            if was != Some(on) {
+                was = Some(on);
+                said(on);
+            }
+            // Back on, nobody may tell: it's looked at now and then.
+            let wait = if test { Duration::from_millis(250) } else if on { Duration::from_secs(24 * 3600) } else { Duration::from_secs(8) };
+            if let Ok(doubted) = changed.recv_timeout(wait) {
+                try_it |= doubted;
+                while let Ok(more) = changed.try_recv() {
+                    try_it |= more;
+                }
+            }
+        }
     });
 }
 
-pub fn reachable() -> bool {
-    !is_offline() && AGENT.get("https://www.youtube.com/generate_204").header("User-Agent", BROWSER).call().is_ok()
+/// Whether the internet is there at all.
+fn answers() -> bool {
+    !cut() && AGENT.get("https://www.youtube.com/generate_204").header("User-Agent", BROWSER).call().is_ok()
 }
 
 pub fn escape(s: &str) -> String {

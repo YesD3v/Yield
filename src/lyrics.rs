@@ -429,6 +429,16 @@ pub fn keep(t: &Track, all: &[Lyrics]) {
     }
 }
 
+/// Gets a song's lyrics and keeps them, if they aren't yet. Whether there are any now.
+pub fn fetch_to_keep(t: &Track) -> bool {
+    if kept(t).is_none() && t.duration > 1.0 {
+        if let Ok(all) = fetch(t, t.duration, crate::yt::YT.known(t).as_deref()) {
+            keep(t, &all);
+        }
+    }
+    kept(t).is_some()
+}
+
 pub fn drop_kept(t: &Track) {
     let _ = std::fs::remove_file(kept_file(t));
 }

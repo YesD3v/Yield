@@ -44,10 +44,15 @@ be built with the same version: `version` in Cargo.toml, or `YIELD_VERSION=2026.
 
 ## License
 
-[Yield License 1.0](LICENSE). Copyright © 2026 YesD3v. All the rules of the [GPL v3](GPL-3.0.txt) apply, and these too:
+Copyright © 2026 YesD3v. All rights reserved, except for what the [Yield License 2.0](LICENSE) allows. Yield is
+source-available, not Open Source:
 
-- **No AI**: using AI to edit or update Yield, or to release it or a version of it, is not allowed.
-- **Credit for any code**: if you use code from Yield, even a chunk or a single line, credit
-  [YesD3v](https://github.com/YesD3v/Yield) for Yield.
+- **Look, learn, fork and edit** it freely, in private.
+- **Don't publish** Yield, a fork of it, a rebranded version or a competing product.
+- **Reuse portions of its code** in public only in a free, non-competing app that isn't a music player, has all of its
+  source code public, credits [YesD3v](https://github.com/YesD3v/Yield) for Yield and lists exactly what it took.
+- **No paid apps, paywalls or ads** with Yield's code in them.
+
+Earlier versions keep the licenses they came with: see [NOTICE.md](NOTICE.md).
 
 What it's built with is credited in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

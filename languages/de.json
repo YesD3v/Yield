@@ -1288,5 +1288,19 @@
   "Open Yesify": "Yesify öffnen",
   "Quit": "Beenden",
   "Yesify is still running": "Yesify läuft noch",
-  "It's in the system tray, by the clock. To close it, right-click its icon there and choose Quit.": "Du findest es im Infobereich neben der Uhr. Zum Schließen klickst du dort mit der rechten Maustaste auf das Symbol und wählst Beenden."
+  "It's in the system tray, by the clock. To close it, right-click its icon there and choose Quit.": "Du findest es im Infobereich neben der Uhr. Zum Schließen klickst du dort mit der rechten Maustaste auf das Symbol und wählst Beenden.",
+  "No internet, trying again ({0} of {1})": "Kein Internet, neuer Versuch ({0} von {1})",
+  "No internet, so on to songs that are on this PC": "Kein Internet, weiter mit Songs auf diesem PC",
+  "No internet, and nothing else in the queue is on this PC. Paused": "Kein Internet, und sonst ist nichts aus der Warteschlange auf diesem PC. Pausiert",
+  "Explore comes back by itself once you're connected.": "Entdecken kommt von selbst zurück, sobald du verbunden bist.",
+  "Only what's fully on this PC is shown": "Nur was ganz auf diesem PC ist, wird gezeigt",
+  "Nothing is fully downloaded yet. Download songs, playlists or albums to have them without the internet.": "Noch ist nichts ganz heruntergeladen. Lade Songs, Playlists oder Alben herunter, um sie ohne Internet zu haben.",
+  "Download lyrics too": "Songtexte mit herunterladen",
+  "Songs you download keep their lyrics, so they show without the internet": "Heruntergeladene Songs behalten ihren Songtext, er erscheint also auch ohne Internet",
+  "Downloading lyrics: {0} of {1}": "Songtexte werden geladen: {0} von {1}",
+  "Lyrics downloaded for {0} of {1} songs": "Songtexte für {0} von {1} Songs heruntergeladen",
+  "Offline songs": "Offline-Songs",
+  "{0} from the cache": "{0} aus dem Cache",
+  "Open Library": "Bibliothek öffnen",
+  "Your mixes come back by themselves once you're connected. What's on this PC is in your Library.": "Deine Mixe kommen von selbst zurück, sobald du verbunden bist. Was auf diesem PC ist, findest du in deiner Bibliothek."
 }

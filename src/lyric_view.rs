@@ -360,6 +360,9 @@ pub fn side(app: &mut App, ui: &mut Ui, v: &mut LyricView, r: Rect) {
     if app.lyrics_busy {
         return waiting(ui, r.x + 30.0, r.y + 30.0, 9.0);
     }
+    if app.lyrics_offline() {
+        return ui.g.icon(&icons::OFFLINE, r, 76.0, p.faint);
+    }
     if app.no_lyrics() {
         let f = Font { display: true, line: 54.0, ..Font::new(54.0, 900) }.center();
         ui.g.text(t("No"), rect(r.x, r.mid().1 - 74.0, r.w, 60.0), &f, p.ghost);

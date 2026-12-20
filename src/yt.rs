@@ -426,7 +426,7 @@ impl YouTube {
     /// Whether an address really serves its file. Its end is asked for: refused ones do give the start.
     fn answers(&self, s: &Stream) -> bool {
         let range = format!("bytes={}-{}", s.length - 2, s.length - 1);
-        AGENT.get(&s.url).header("User-Agent", LOOKUP_AGENT).header("Range", range).call().is_ok_and(|r| r.status().as_u16() == 206)
+        net::allowed().is_ok() && AGENT.get(&s.url).header("User-Agent", LOOKUP_AGENT).header("Range", range).call().is_ok_and(|r| r.status().as_u16() == 206)
     }
 
     fn look_up_quick(&self, id: &str) -> Result<Option<Stream>> {
@@ -459,6 +459,7 @@ impl YouTube {
             let from = song.available();
             let to = end.min(from + (4 << 20)) - 1;
             let since = Instant::now();
+            net::allowed()?;
             let mut resp = AGENT.get(url).header("User-Agent", agent).header("Range", format!("bytes={from}-{to}")).call()?;
             let status = resp.status().as_u16();
             if status != 206 && !(from == 0 && status == 200) {
@@ -537,7 +538,7 @@ impl YouTube {
             let Err(e) = result else { break };
             store::log(&format!("songs: {}: stopped at {} of {} KB: {e}", song.id, song.available() / 1024, song.length / 1024));
             self.streams.forget(&song.id);
-            let waits = matches!(e, Error::Down(_)) && since.elapsed() < Duration::from_secs(300);
+            let waits = matches!(e, Error::Down(_)) && since.elapsed() < Duration::from_secs(if net::gone() { 10 } else { 300 });
             if !waits {
                 tries += 1;
             }
