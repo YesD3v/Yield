@@ -167,6 +167,15 @@ pub struct Surface {
     clear: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
 }
 
+/// Words that are too long for their place, while they're pointed at: they travel right to left until all of them have been
+/// seen, come round again, and rest for a moment.
+struct Ticker {
+    since: f64,
+    live: bool,
+    off: f32,
+    used: u64,
+}
+
 pub struct Gfx {
     device: ID3D11Device,
     factory: ID2D1Factory1,
@@ -184,6 +193,16 @@ pub struct Gfx {
     scene: Option<ID2D1Bitmap1>,
     frosted: Option<ID2D1Bitmap1>,
     back: Option<ID2D1Image>,
+    tickers: HashMap<u64, Ticker>,
+    /// What's under the pointer, or picked: long words in there travel.
+    pub live: Vec<Rect>,
+    /// Where drawing started from: `live` is told from there.
+    base: (f32, f32),
+    now: f64,
+    dt: f32,
+    /// Words are on the move, or will be after this many seconds.
+    pub moving: bool,
+    pub wake: Option<f64>,
 }
 
 fn pt(x: f32, y: f32) -> Vector2 {
@@ -252,6 +271,13 @@ impl Gfx {
                 scene: None,
                 frosted: None,
                 back: None,
+                tickers: HashMap::new(),
+                live: vec![],
+                base: (0.0, 0.0),
+                now: 0.0,
+                dt: 0.0,
+                moving: false,
+                wake: None,
             })
         }
     }
@@ -275,6 +301,13 @@ impl Gfx {
             scene: None,
             frosted: None,
             back: None,
+            tickers: HashMap::new(),
+            live: vec![],
+            base: (0.0, 0.0),
+            now: 0.0,
+            dt: 0.0,
+            moving: false,
+            wake: None,
         }
     }
 
@@ -508,7 +541,9 @@ impl Gfx {
             self.ctx.Clear(None);
             let moves = std::mem::replace(&mut self.moves, vec![moved(pad - area.x, pad - area.y)]);
             self.ctx.SetTransform(self.moves.last().unwrap());
+            let live = std::mem::take(&mut self.live); // (a picture stands still)
             draw(self);
+            self.live = live;
             self.ctx.SetTransform(&IDENTITY);
             self.ctx.SetTarget(&soft);
             self.ctx.Clear(None);
@@ -781,7 +816,63 @@ impl Gfx {
         (l.w * f.stretch, l.h)
     }
 
-    /// Words from the top left corner of `r`. Ones that don't fit fade out at the end. Returns how wide and high.
+    /// A new frame: `live` is what's under the pointer.
+    pub fn tick(&mut self, now: f64, dt: f32, live: Vec<Rect>) {
+        let m = self.moves.last().unwrap();
+        (self.base, self.now, self.dt, self.live, self.moving, self.wake) = ((m.m31, m.m32), now, dt, live, false, None);
+        let frame = self.frame;
+        self.tickers.retain(|_, t| t.used + 1 >= frame);
+    }
+
+    /// How far these words have travelled, of the way `long` after which they're back where they were.
+    fn travelled(&mut self, key: u64, live: bool, long: f32) -> f32 {
+        const SPEED: f32 = 42.0; // points a second
+        const SOFT: f32 = 0.5; // seconds to get going, and to stop
+        const WAIT: f64 = 0.45;
+        const REST: f64 = 1.2;
+        if !live && !self.tickers.contains_key(&key) {
+            return 0.0;
+        }
+        let (now, dt, frame) = (self.now, self.dt, self.frame);
+        let t = self.tickers.entry(key).or_insert(Ticker { since: now, live: false, off: 0.0, used: frame });
+        t.used = frame;
+        if live != t.live {
+            (t.live, t.since) = (live, now);
+        }
+        let at = now - t.since - WAIT;
+        if !live || at <= 0.0 {
+            // Back to the start, whichever way is shorter.
+            let left = if t.off > long / 2.0 { t.off - long } else { t.off } * (-dt * 11.0).exp();
+            if left.abs() < 0.4 {
+                t.off = 0.0;
+                if live {
+                    self.wake = Some(self.wake.map_or(-at, |w| w.min(-at)));
+                } else {
+                    self.tickers.remove(&key);
+                }
+                return 0.0;
+            }
+            t.off = if left < 0.0 { long + left } else { left };
+            self.moving = true;
+            return t.off;
+        }
+        let whole = (long / SPEED + SOFT) as f64;
+        let p = at % (whole + REST);
+        if p >= whole {
+            t.off = 0.0;
+            let w = whole + REST - p;
+            self.wake = Some(self.wake.map_or(w, |v| v.min(w)));
+            return 0.0;
+        }
+        let (p, end) = (p as f32, whole as f32);
+        let soft = |s: f32| SPEED * s * s / (2.0 * SOFT);
+        t.off = if p < SOFT { soft(p) } else if p > end - SOFT { long - soft(end - p) } else { SPEED * (p - SOFT / 2.0) };
+        self.moving = true;
+        t.off
+    }
+
+    /// Words from the top left corner of `r`. Ones that don't fit fade out at the end, and travel while they're pointed at.
+    /// Returns how wide and high.
     pub fn text(&mut self, text: &str, r: Rect, f: &Font, c: Color) -> (f32, f32) {
         let l = self.lay(text, f, r.w);
         let wide = l.w * f.stretch;
@@ -791,6 +882,35 @@ impl Gfx {
             // Doesn't fit: from the left, then.
             let left = Font { align: 0, ..*f };
             return self.text(text, r, &left, c);
+        }
+        if too_long && r.w > 24.0 && (!self.live.is_empty() || !self.tickers.is_empty()) {
+            let m = self.moves.last().unwrap();
+            let (mx, my) = ((x + r.w / 2.0) * m.m11 + m.m31 - self.base.0, (y + l.h / 2.0) * m.m22 + m.m32 - self.base.1);
+            let live = self.live.iter().any(|a| a.has(mx, my));
+            let mut h = DefaultHasher::new();
+            (text, f.size.to_bits(), f.weight, x.round() as i32, y.round() as i32).hash(&mut h);
+            let key = h.finish();
+            let long = wide + 40.0;
+            let off = self.travelled(key, live, long);
+            if off > 0.0 {
+                // Drawn once as a picture: that can move by less than a pixel, so it glides.
+                let (high, left) = (l.h, Font { align: 0, ..*f });
+                (c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits(), f.stretch.to_bits()).hash(&mut h);
+                let key = h.finish();
+                let fade = (r.w * 0.4).min(28.0);
+                let near = off.min(long - off);
+                self.push_fade(rect(r.x, y - 4.0, r.w, high + 8.0), true, fade * (near / fade).min(1.0), fade);
+                for start in [r.x - off, r.x - off + long] {
+                    if start < r.right() && start + wide > r.x {
+                        let area = rect(start, y - 4.0, wide + 4.0, high + 8.0);
+                        self.blurred(key, area, 0.0, 1.0, |g| {
+                            g.text(text, rect(area.x, area.y + 4.0, wide + 4.0, high), &left, c);
+                        });
+                    }
+                }
+                self.pop_layer();
+                return (r.w, high);
+            }
         }
         if f.stretch != 1.0 {
             self.push_move(Matrix3x2 { m11: f.stretch, m12: 0.0, m21: 0.0, m22: 1.0, m31: x, m32: 0.0 });

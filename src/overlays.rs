@@ -416,6 +416,9 @@ fn search(app: &mut App, ui: &mut Ui) {
         let k = id(("found", n, empty));
         let got = ui.press(k, b);
         ui.mark(k, b, 10.0, p.selected, Some(n) == pick);
+        if Some(n) == pick {
+            ui.g.live.push(b);
+        }
         ui.light(k, b, 10.0, got.hover && Some(n) != pick);
         let art = rect(b.x + 10.0, b.y + 7.0, 46.0, 46.0);
         let (title, sub, time) = match hit {

@@ -84,6 +84,8 @@ struct MiniWindow {
     held: bool,
     ghost: bool,
     moved: bool,
+    /// When it wants to be drawn again by itself.
+    wake: Option<Instant>,
 }
 
 thread_local! {
@@ -665,7 +667,7 @@ impl MiniWindow {
             let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetTimer(Some(hwnd), TICK, 120, None);
-            Some(MiniWindow { hwnd, ui: Ui::new(g.twin()), surface: None, state: Mini::default(), dirty: true, solid: 255.0, layered, passing: false, held: false, ghost: false, moved: false })
+            Some(MiniWindow { hwnd, ui: Ui::new(g.twin()), surface: None, state: Mini::default(), dirty: true, solid: 255.0, layered, passing: false, held: false, ghost: false, moved: false, wake: None })
         }
     }
 
@@ -814,6 +816,7 @@ fn frame_mini() -> bool {
             unsafe { SetCursor(LoadCursorW(None, shape).ok()) };
         }
         m.dirty |= m.ui.busy;
+        m.wake = m.ui.soon.map(|s| Instant::now() + Duration::from_secs_f64(s.clamp(0.0, 60.0)));
         win.dirty |= m.ui.busy && !win.hidden && false;
         m.dirty
     });
@@ -945,7 +948,7 @@ extern "system" fn on_mini(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }),
         WM_TIMER => with(&mut |app, m| {
             m.look(app);
-            m.dirty |= app.playing() || app.resolving && !app.hold;
+            m.dirty |= app.playing() || app.resolving && !app.hold || m.wake.take_if(|w| *w <= Instant::now()).is_some();
             zero
         }),
         WM_MOVING | WM_SIZING => with(&mut |_, m| {

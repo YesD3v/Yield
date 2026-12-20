@@ -359,6 +359,11 @@ impl Ui {
         if self.drag.as_ref().is_some_and(|d| d.on) {
             self.hot = None; // what passes by under the pointer isn't pointed at
         }
+        // Everything under the pointer down to the first wall: a row, and what's pointed at in it. (Not whole panels.)
+        let dragging = self.drag.as_ref().is_some_and(|d| d.on);
+        let (x, y) = self.mouse;
+        let live = self.before.iter().rev().filter(|h| h.1.has(x, y)).take_while(|h| h.2 != Hit::Wall).filter(|h| !dragging && h.2 == Hit::Click && h.1.h < 260.0).map(|h| h.1).collect();
+        self.g.tick(self.now, self.dt, live);
         self.hits.clear();
         self.groups.clear();
         self.clips = vec![rect(0.0, 0.0, w, h)];
@@ -391,6 +396,10 @@ impl Ui {
             self.slide_end();
         }
         self.draw_tip();
+        self.busy |= self.g.moving;
+        if let Some(s) = self.g.wake {
+            self.later(s + 0.002);
+        }
         std::mem::swap(&mut self.before, &mut self.hits);
         // What was clicked may have changed something that's already drawn: once more, so it starts to move.
         self.busy |= self.clicked.is_some() || self.double.is_some() || self.right.is_some();

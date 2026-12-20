@@ -123,6 +123,9 @@ pub fn draw(app: &mut App, ui: &mut Ui, m: &mut Tray, solid: f32) {
             m.pick = None;
         }
         let lit = got.hover || m.pick == Some(n);
+        if lit {
+            ui.g.live.push(b);
+        }
         ui.light(k, b, 9.0, lit);
         let on = n == 1 && app.mini;
         let h = ui.glide(k ^ 1, if lit || on { 1.0 } else { 0.0 }, 140.0);
@@ -209,6 +212,7 @@ fn player(app: &mut App, ui: &mut Ui, r: Rect) {
         ui.explicit_mark(left + used + 6.0, r.y + 13.0);
     }
     ui.g.text(&s.artist, rect(left + 14.0 * v, r.y + 31.0, room, 18.0), &Font::new(12.5, 500), p.subtle.fade(1.0 - v));
+    ui.hit(id("tray words"), rect(r.x, r.y, r.w - 36.0, 56.0)); // (so they travel under the pointer, if they're long)
     let liked = app.is_liked(&s);
     if screens::heart(ui, id("tray heart"), rect(r.right() - 32.0, r.y + 11.0, 34.0, 34.0), liked, 15.0) {
         app.toggle_like(&s);

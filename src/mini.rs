@@ -33,6 +33,9 @@ pub fn draw(app: &mut App, ui: &mut Ui, m: &mut Mini) {
     ui.dark = ui.p;
     let p = ui.p;
 
+    if m.over {
+        ui.g.live.push(all); // long words travel while the pointer is anywhere on it
+    }
     // Its colors are the cover's.
     let (mut a, mut b) = app.mood().map_or((Color::hex(0xFF26262C), Color::hex(0xFF141418)), |m| (m.a, m.b));
     if halftone {

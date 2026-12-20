@@ -39,6 +39,9 @@ pub struct LyricView {
     placed: bool,
     /// In cinema: whether the song stands in the middle, and the cover that's shown, with the one it took over from.
     middle: bool,
+    /// Since when there have been no lyrics, and when it was last drawn.
+    missing: Option<f64>,
+    drawn: u64,
     cover: Option<Song>,
     cover_old: Option<Song>,
     cover_late: f64,
@@ -425,14 +428,22 @@ pub fn cinema(app: &mut App, ui: &mut Ui, v: &mut LyricView) {
     ui.g.fill_fade(all, 0.0, (0.0, 0.0), (ui.w, 0.0), &[(0.0, black.alpha(0.2)), (1.0, black.alpha(0.35))]);
     let body = rect(56.0, 56.0, ui.w - 96.0, ui.h - 80.0);
     let left = body.w * 5.0 / 11.0;
-    // In the middle without lyrics, or while they're on their way (if that takes more than a moment).
-    let late = ui.glide(id("cinema wait"), if app.lyrics_busy { 1.0 } else { 0.0 }, if app.lyrics_busy { 260.0 } else { 1.0 });
-    if app.no_lyrics() {
-        v.middle = true;
-    } else if app.lyrics_busy {
-        v.middle |= late >= 1.0;
+    // In the middle without lyrics, once they've been missing for a moment: ones that come quickly don't move the song.
+    const PATIENCE: f64 = 1.5;
+    let opened = ui.frame() - v.drawn > 4;
+    v.drawn = ui.frame();
+    if opened {
+        v.missing = None;
+    }
+    if app.lyrics_busy || app.no_lyrics() {
+        // (Opened on a song that's known to have none, it's there at once.)
+        let since = *v.missing.get_or_insert(if opened && !app.lyrics_busy { f64::MIN } else { ui.now });
+        v.middle = v.middle && !opened || ui.now - since >= PATIENCE;
+        if !v.middle {
+            ui.later(PATIENCE - (ui.now - since) + 0.005);
+        }
     } else {
-        v.middle = false;
+        (v.missing, v.middle) = (None, false);
     }
     let aside = ui.drift(id("cinema aside"), if v.middle { 0.0 } else { 1.0 }, 780.0);
     let room = (left - 40.0).max(200.0);
@@ -666,6 +677,8 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
     ui.g.pop_move();
     ui.g.pop_move();
     let at = |x: f32, y: f32| (o.0 + x * k, o.1 + y * k);
+    let (tx, ty) = at(0.0, w + 22.0);
+    ui.hit(id("cinema words"), rect(tx, ty, (w - 60.0) * k, 62.0 * k)); // (so they travel under the pointer, if they're long)
     let (hx, hy) = at(w - 44.0, w + 32.0);
     let liked = app.is_liked(&s);
     if ui.glass_button(id("cinema heart"), if liked { &icons::HEART_FULL } else { &icons::HEART }, rect(hx, hy, 44.0 * k, 40.0 * k), "", liked) {
