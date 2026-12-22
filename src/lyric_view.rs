@@ -564,9 +564,9 @@ pub fn cinema(app: &mut App, ui: &mut Ui, v: &mut LyricView) {
     let (w, h) = (420.0, 686.0);
     let k = (body.h / h).min(room / w).min(1.75);
     let cx = all.mid().0 + (body.x + (left - 24.0) / 2.0 - all.mid().0) * aside;
-    let size = ui.glide(id("cinema cover size"), (app.set.cinema_cover as f32 / 100.0).clamp(0.4, 1.0), 260.0);
-    let h = h - w * (1.0 - size);
-    song(app, ui, v, w, (cx - w * k / 2.0, body.y + (body.h - h * k) / 2.0), k, size);
+    // (All of it together: the cover, the words and the controls.)
+    let k = k * ui.glide(id("cinema cover size"), (app.set.cinema_cover as f32 / 100.0).clamp(0.5, 1.0), 260.0);
+    song(app, ui, v, w, (cx - w * k / 2.0, body.y + (body.h - h * k) / 2.0), k);
 
     // New lyrics rise into view once they're there.
     // (Not before the song has moved over to the left.)
@@ -807,7 +807,7 @@ fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
     };
     let mut cover = app.set.cinema_cover;
     let said = format!("{cover:.0}%");
-    if slide(ui, "Cover size", &mut cover, (40.0, 100.0, 5.0), said, y) {
+    if slide(ui, "Cover and controls", &mut cover, (50.0, 100.0, 5.0), said, y) {
         app.set.cinema_cover = cover;
         app.save_settings();
     }
@@ -879,14 +879,12 @@ fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
     ui.unclip();
 }
 
-/// The song: its cover, words and controls. They're laid out 420 wide; `o` and `k` are where that is and how big, and
-/// `size` is how much of that width the cover takes.
-fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k: f32, size: f32) {
+/// The song: its cover, words and controls. They're laid out 420 wide; `o` and `k` are where that is and how big.
+fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k: f32) {
     let p = ui.p;
     let Some(s) = app.current.clone() else { return };
     let at = |x: f32, y: f32| (o.0 + x * k, o.1 + y * k);
-    let high = w * size;
-    let c = rect(o.0 + (w - high) * k / 2.0, o.1, high * k, high * k);
+    let c = rect(o.0, o.1, w * k, w * k);
     // A new cover fades in over the old one, once it's there.
     if v.cover.as_ref().is_none_or(|x| x.key() != s.key()) {
         let url = crate::links::cover(&s);
@@ -927,7 +925,7 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
     ui.g.push_move(moved(16.0 * new, 0.0));
     let ink = p.text.fade(1.0 - 0.8 * new);
     let mark = s.is_explicit == Some(true);
-    let (tx, ty) = at(0.0, high + 22.0);
+    let (tx, ty) = at(0.0, w + 22.0);
     let room = (w - 60.0) * k;
     let used = ui.g.text(&s.title, rect(tx, ty, room - if mark { 26.0 } else { 0.0 }, 36.0 * k), &Font::heading(26.0 * k), ink).0;
     if mark {
@@ -936,19 +934,19 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
     ui.hit(id("cinema words"), rect(tx, ty, room, 34.0 * k)); // (so they travel under the pointer, if they're long)
     crate::artists::line(app, ui, "cinema", &s, rect(tx, ty + 36.0 * k, room, 27.0 * k), 16.5 * k, 1.0 - 0.8 * new);
     ui.g.pop_move();
-    let (hx, hy) = at(w - 46.0, high + 30.0);
+    let (hx, hy) = at(w - 46.0, w + 30.0);
     let liked = app.is_liked(&s);
     if screens::big_heart(ui, id("cinema heart"), rect(hx, hy, 46.0 * k, 42.0 * k), k, liked) {
         app.toggle_like(&s);
     }
-    let (lx, ly) = at(0.0, high + 106.0);
+    let (lx, ly) = at(0.0, w + 106.0);
     let shown = screens::seek_line(app, ui, rect(lx, ly, w * k, 16.0), "cinema");
     let f = Font::new(12.0 * k.clamp(0.9, 1.3), 600);
     ui.g.text(&crate::model::clock(shown), rect(lx, ly + 19.0, 80.0, 20.0), &f, p.subtle);
     ui.g.text(&crate::model::clock(app.length), rect(lx + w * k - 80.0, ly + 19.0, 80.0, 20.0), &f.right(), p.subtle);
-    let (px, py) = at(w / 2.0, high + 190.0);
+    let (px, py) = at(w / 2.0, w + 190.0);
     screens::transport(app, ui, px, py.max(ly + 70.0), if k > 0.7 { 1.5 * k.max(0.8) } else { 1.0 }, "cinema");
-    let (_, vy) = at(0.0, high + 250.0);
+    let (_, vy) = at(0.0, w + 250.0);
     let long = 170.0 * k.max(0.8);
     screens::volume(app, ui, px - (long + 32.0) / 2.0 - 6.0, vy.max(ly + 122.0), long, "cinema");
 }

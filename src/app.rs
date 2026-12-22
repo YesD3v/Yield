@@ -123,7 +123,7 @@ pub struct Settings {
     pub cinema_lyrics: LyricsLook,
     /// Cinema's bar: whether it goes when the mouse rests, and after how many seconds.
     pub cinema_bar_hides: bool,
-    /// How big the cover is there, in percent of the most there's room for.
+    /// How big the song is there, with its cover and controls, in percent of the most there's room for.
     pub cinema_cover: f64,
     pub cinema_bar_seconds: f64,
     pub translate_lyrics: bool,
