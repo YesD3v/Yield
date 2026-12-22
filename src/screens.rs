@@ -965,8 +965,8 @@ fn home(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
         }
         let b = rect(r.right() - 26.0 - 44.0, top + 46.0, 44.0, 36.0);
         if app.home_busy {
-            ui.g.fill(b, 12.0, p.chip);
-            ui.spinner(b.mid().0, b.mid().1, 7.5, p.text);
+            let ink = ui.quiet(b, 12.0, 0.0, 1.0);
+            ui.spinner(b.mid().0, b.mid().1, 7.5, ink);
         } else if ui.glass_button(id("new picks"), &icons::ROUND, b, t("Get new picks"), false) {
             app.build_home_from(crate::app::dice());
         }
@@ -1558,8 +1558,7 @@ fn library(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
         }
         rx -= 81.0;
         let b = rect(rx, line, 74.0, 34.0);
-        ui.g.fill(b, 11.0, p.chip);
-        ui.pane_edge(b, 11.0);
+        ui.quiet(b, 11.0, 0.0, 1.0);
         for (n, (icon, tip)) in [(&icons::GRID, "Grid"), (&icons::LIST, "List")].into_iter().enumerate() {
             let on = list == (n == 1);
             let c = rect(b.x + 3.0 + 34.0 * n as f32, b.y + 3.0, 34.0, 28.0);
@@ -1783,9 +1782,14 @@ pub fn big_heart(ui: &mut Ui, i: u64, r: Rect, k: f32, on: bool) -> bool {
     let p = ui.p;
     let got = ui.press(i, r);
     let h = ui.glide(i, if got.hover { 1.0 } else { 0.0 }, 160.0);
-    ui.g.fill(r, 12.0 * k, p.chip);
-    ui.g.fill(r, 12.0 * k, p.hover.fade(h));
-    ui.pane_edge(r, 12.0 * k);
+    if p.glass {
+        ui.quiet(r, 12.0 * k, h, 1.0);
+    } else {
+        // Like the tab above it.
+        ui.g.fill(r, 12.0 * k, crate::lyric_view::ground(&p));
+        ui.g.fill(r, 12.0 * k, p.hover.fade(0.7 * h));
+        ui.g.edge(r, 12.0 * k, 1.0, Color::rgb(1.0, 1.0, 1.0).alpha(0.13));
+    }
     ui.morph(i ^ 0x1C0, if on { &icons::HEART_FULL } else { &icons::HEART }, r, 16.0 * k, if on { p.accent } else { p.text });
     got.clicked
 }

@@ -3174,9 +3174,9 @@ impl App {
     }
 
     /// Where a tile's picture is, drawn the way Settings, Covers says.
-    /// The background's color, for covers that go along with it.
+    /// The background's color, for covers that go along with it. Below 0 is grey.
     pub fn mood_hue(&mut self) -> f32 {
-        look::to_hsl(self.mood().and_then(|m| m.main).unwrap_or_default().0).0.round()
+        look::hue_of(self.mood().and_then(|m| m.main))
     }
 
     pub fn tile_picture(&mut self, url: &str) -> String {

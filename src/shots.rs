@@ -156,13 +156,28 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
             }
             // Made-up lines, with the words as sources may send them.
             "longlines" => {
-                let word = |t: &str, a: f64, b: f64| crate::lyrics::Word { text: t.into(), start: a, end: b };
+                let word = |t: &str, a: f64, b: f64| crate::lyrics::Word { text: t.into(), start: a, end: b, row: false };
                 let at = app.position();
                 let line = |t: f64, words: Vec<crate::lyrics::Word>| crate::lyrics::Line { time: Some(t), end: t + 4.0, text: words.iter().map(|w| w.text.as_str()).collect::<String>(), words, word_timed: true, ..Default::default() };
                 let front = "Paper boats are sailing over quiet rooftops tonight".split(' ').enumerate().map(|(i, w)| word(&if i > 0 { format!(" {w}") } else { w.into() }, at - 2.0 + i as f64 * 0.5, at - 1.5 + i as f64 * 0.5)).collect();
                 let one = vec![word("Every lamp along the harbor hums a slow and silver tune", at + 4.0, at + 8.0)];
                 let none = vec![word("\u{591c}\u{306e}\u{6d77}\u{306b}\u{6d6e}\u{304b}\u{3076}\u{7d19}\u{306e}\u{8239}\u{306f}\u{9759}\u{304b}\u{306a}\u{5c4b}\u{6839}\u{306e}\u{4e0a}\u{3092}\u{884c}\u{304f}", at + 8.0, at + 12.0)];
                 app.lyrics = vec![crate::lyrics::Lyrics { from: "a test".into(), kind: 0, lines: crate::lyrics::ready(vec![line(at - 2.0, front), line(at + 4.0, one), line(at + 8.0, none)]) }];
+                app.lyrics_pick = 0;
+            }
+            // Second voices, two in one line.
+            "voices" => {
+                let at = app.position();
+                let line = |t: f64, words: &str| crate::lyrics::Line { time: Some(t), end: t + 4.0, text: words.into(), words: vec![crate::lyrics::Word { text: words.into(), start: t, end: t + 4.0, row: false }], ..Default::default() };
+                app.lyrics = vec![crate::lyrics::Lyrics { from: "a test".into(), kind: 1, lines: crate::lyrics::ready(vec![line(at - 2.0, "Leave a light on (leave it) (all night)"), line(at + 2.0, "(softly)(slowly) Row me over"), line(at + 6.0, "Home again (home)")]) }];
+                app.lyrics_pick = 0;
+            }
+            // A break in the middle of made-up lines, `with` seconds into it.
+            "break" => {
+                let (at, into) = (app.position(), with.parse().unwrap_or(4.0));
+                let line = |t: f64, end: f64, words: &str| crate::lyrics::Line { time: Some(t), end, text: words.into(), is_break: words.is_empty(), ..Default::default() };
+                let (a, b) = (at - into, at - into + 8.0);
+                app.lyrics = vec![crate::lyrics::Lyrics { from: "a test".into(), kind: 1, lines: crate::lyrics::ready(vec![line(a - 6.0, a - 3.0, "Lanterns over quiet water"), line(a, b, ""), line(b, b + 4.0, "Row until the morning finds us"), line(b + 4.0, b + 12.0, ""), line(b + 12.0, b + 16.0, "Hum it back to me")]) }];
                 app.lyrics_pick = 0;
             }
             "yes" => app.review_out = Some(true),

@@ -556,8 +556,8 @@ fn candidates(app: &mut App, ui: &mut Ui, key: u64, view: Rect, all: &[crate::yt
         let mine = app.sample.id.as_deref() == Some(&c.id);
         if mine && app.sample.busy {
             ui.press(k ^ 2, b);
-            ui.g.fill(b, 12.0, p.chip);
-            ui.spinner(b.mid().0, b.mid().1, 7.0, p.text);
+            let ink = ui.quiet(b, 12.0, 0.0, 1.0);
+            ui.spinner(b.mid().0, b.mid().1, 7.0, ink);
         } else if ui.glass_button(k ^ 2, if mine { &icons::PAUSE } else { &icons::PLAY }, b, t(if mine { "Stop" } else { "Listen to it" }), mine) {
             app.try_song(c);
         }

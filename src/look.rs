@@ -178,6 +178,12 @@ pub fn accent_from_cover(main: Option<(Color, f32)>, light: bool) -> Color {
     plain.mix(full, much)
 }
 
+/// The hue covers are drawn in to go along with a picture. Below 0 is grey, for a black and white one: black has a hue of 0
+/// too, and that's red.
+pub fn hue_of(main: Option<(Color, f32)>) -> f32 {
+    main.filter(|m| m.1 > 0.3).map_or(-1.0, |m| to_hsl(m.0).0.round())
+}
+
 /// A picked color, unless it can't be read on this ground.
 pub fn accent_from_choice(c: Color, light: bool) -> Color {
     let (h, s, l) = to_hsl(c);
@@ -359,6 +365,17 @@ pub fn dots(p: &Pixels, hue: Option<f32>) -> Pixels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn covers_without_color_stay_grey() {
+        let plain = |c: [u8; 3]| mood(Pixels { data: [c[2], c[1], c[0], 255].repeat(24 * 24), w: 24, h: 24 }).main;
+        for c in [[0, 0, 0], [6, 6, 6], [128, 128, 128], [255, 255, 255], [9, 7, 7]] {
+            assert!(hue_of(plain(c)) < 0.0, "{c:?} became {}", hue_of(plain(c)));
+        }
+        assert_eq!(hue_of(None), -1.0); // nothing plays
+        assert_eq!(hue_of(plain([200, 20, 20])), 0.0); // and red stays red
+        assert!((hue_of(plain([30, 60, 200])) - 229.0).abs() < 3.0);
+    }
 
     #[test]
     fn hsv_there_and_back() {

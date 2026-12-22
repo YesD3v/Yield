@@ -122,14 +122,14 @@ pub fn flow(ui: &mut Ui, words: &[crate::lyrics::Word], f: &Font, w: f32, center
     while i < words.len() {
         // Syllables without a space between them stay together, if they fit in a row.
         let mut end = i + 1;
-        while end < words.len() && !words[end - 1].text.ends_with(' ') {
+        while end < words.len() && !words[end - 1].text.ends_with(' ') && !words[end].row {
             end += 1;
         }
         let bare = |a: usize, b: usize| sizes[a..b - 1].iter().map(|s| s.0).sum::<f32>() + sizes[b - 1].1;
         let step = if bare(i, end) > w { 1 } else { end - i };
         for a in (i..end).step_by(step) {
             let wide = bare(a, a + step);
-            if x > 0.0 && x + wide > w {
+            if x > 0.0 && (x + wide > w || a == i && words[i].row) {
                 if centered {
                     out[first..].iter_mut().for_each(|p| p.0 += ((w - row) / 2.0).max(0.0));
                 }
@@ -579,8 +579,10 @@ pub fn cinema(app: &mut App, ui: &mut Ui, v: &mut LyricView) {
             ui.g.push_move(moved(0.0, 28.0 * (1.0 - shown)));
         }
         // They come up out of nothing at both ends, however far apart they are.
-        ui.g.push_fade(r, false, r.h * 0.24, r.h * 0.3);
-        ui.clip(r);
+        // (With room on the left: a dot that grows and the blur of the other lines reach a little over the edge.)
+        let around = rect(r.x - 36.0, r.y, r.w + 36.0, r.h);
+        ui.g.push_fade(around, false, r.h * 0.24, r.h * 0.3);
+        ui.clip(around);
         v.draw(app, ui, r, true);
         ui.unclip();
         ui.g.pop_layer();
@@ -591,7 +593,9 @@ pub fn cinema(app: &mut App, ui: &mut Ui, v: &mut LyricView) {
     }
 
     // The buttons and the pointer fade away when the mouse rests for a moment, unless it's on them.
-    let (leave, buttons) = (rect(10.0, 6.0, 44.0, 34.0), rect(ui.w - 10.0 - 158.0, 6.0, 158.0, 34.0));
+    // In the window's corners, as part of its edges.
+    let (inset, y) = (4.0, 3.0);
+    let (leave, buttons) = (rect(inset, y, 44.0, 34.0), rect(ui.w - inset - 158.0, y, 158.0, 34.0));
     let on = [leave, buttons, v.tab].iter().any(|b| b.has(ui.mouse.0, ui.mouse.1)) || app.cinema_look;
     let stays = app.set.cinema_bar_seconds.clamp(0.5, 60.0);
     let moved_lately = on || !app.cinema || ui.rest() < stays;
@@ -605,18 +609,25 @@ pub fn cinema(app: &mut App, ui: &mut Ui, v: &mut LyricView) {
     let chrome = ui.glide(id("cinema chrome"), if show { 1.0 } else { 0.0 }, if show { 260.0 } else { 520.0 });
     v.chrome = chrome;
     if chrome > 0.002 {
-        ui.g.push_opacity(rect(0.0, 0.0, ui.w, 54.0), chrome);
-        ui.g.fill(leave, 11.0, p.chip);
+        // They come out of the window's edge like the tab in the middle, and go back there.
+        ui.g.push_move(moved(0.0, -(TAB + 26.0) * (1.0 - chrome)));
+        for (i, b, right) in [(id("cinema left"), leave, false), (id("cinema right"), buttons, true)] {
+            let over = app.cinema && !app.cinema_look && b.has(ui.mouse.0, ui.mouse.1);
+            let lift = ui.glide(i, if over { 1.0 } else { 0.0 }, if over { 260.0 } else { 340.0 });
+            let w = b.w + inset + 5.0 + 4.0 * lift;
+            let r = rect(if right { ui.w - w } else { 0.0 }, 0.0, w, TAB + 3.0 * lift);
+            let flare = 15.0 + 2.0 * lift;
+            material(ui, &corner_edge(r, flare, 16.0 + 2.0 * lift, right), (0.0, r.bottom() + flare), lift, 0.0);
+        }
         if ui.icon_button_in(id("leave cinema"), &icons::DOWN, leave.inset(3.0), 12.0, t("Leave cinema (Esc)"), p.subtle, 8.0) {
             app.cinema = false;
         }
-        ui.g.fill(buttons, 11.0, p.chip);
-        screens::window_buttons(app, ui, buttons.right() - 3.0, 9.0);
+        screens::window_buttons(app, ui, buttons.right() - 3.0, y + 3.0);
         let (icon, tip) = if app.full_screen { (&icons::LEAVE_FULL_SCREEN, "Exit full screen (Esc)") } else { (&icons::FULL_SCREEN, "Full screen (F11)") };
-        if ui.icon_button_in(id("cinema full"), icon, rect(buttons.x + 3.0, 9.0, 38.0, 28.0), 12.0, t(tip), p.subtle, 8.0) {
+        if ui.icon_button_in(id("cinema full"), icon, rect(buttons.x + 3.0, y + 3.0, 38.0, 28.0), 12.0, t(tip), p.subtle, 8.0) {
             app.actions.push(WindowAction::FullScreen);
         }
-        ui.g.pop_layer();
+        ui.g.pop_move();
     }
     if !app.cinema {
         app.cinema_look = false;
@@ -629,23 +640,39 @@ pub fn unfolded(app: &App, ui: &mut Ui) -> f32 {
     ui.drift(id("cinema tab open"), if on { 1.0 } else { 0.0 }, if on { 460.0 } else { 340.0 })
 }
 
+/// A quarter of a soft corner (between a circle and a square), from `a` around `c` to `b`.
+fn corner(out: &mut Vec<(f32, f32)>, a: (f32, f32), c: (f32, f32), b: (f32, f32)) {
+    for i in 0..=14 {
+        let t = i as f32 / 14.0;
+        let u = 1.0 - t;
+        // (A cubic whose handles reach most of the way to the corner.)
+        const H: f32 = 0.62;
+        let (p1, p2) = ((a.0 + (c.0 - a.0) * H, a.1 + (c.1 - a.1) * H), (b.0 + (c.0 - b.0) * H, b.1 + (c.1 - b.1) * H));
+        let at = |a: f32, p: f32, q: f32, b: f32| u * u * u * a + 3.0 * u * u * t * p + 3.0 * u * t * t * q + t * t * t * b;
+        out.push((at(a.0, p1.0, p2.0, b.0), at(a.1, p1.1, p2.1, b.1)));
+    }
+}
+
+/// The outline of a tab in one of the window's upper corners: it flares into the upper edge and into the one at the side,
+/// and the corner that's left is round.
+pub fn corner_edge(r: Rect, flare: f32, round: f32, right: bool) -> Vec<(f32, f32)> {
+    let round = round.min(r.h * 0.7).min(r.w / 2.0);
+    // As if it were on the left; the other one is its mirror image.
+    let mut out = vec![];
+    corner(&mut out, (0.0, r.h + flare), (0.0, r.h), (flare, r.h));
+    corner(&mut out, (r.w - round, r.h), (r.w, r.h), (r.w, r.h - round));
+    let up = flare.min(r.h - round).max(0.0);
+    corner(&mut out, (r.w, up), (r.w, 0.0), (r.w + up, 0.0));
+    // (What's along the window's edges is out of sight.)
+    out.extend([(r.w + up, -4.0), (-4.0, -4.0), (-4.0, r.h + flare)]);
+    out.into_iter().map(|(x, y)| (if right { r.right() - x } else { r.x + x }, r.y + y)).collect()
+}
+
 /// The outline of a tab that grows out of the window's upper edge: it flares into the edge at both sides, and its lower
 /// corners are round.
 pub fn tab_edge(r: Rect, flare: f32, round: f32) -> Vec<(f32, f32)> {
     let round = round.min(r.h * 0.7).min(r.w / 2.0);
     let flare = flare.min(r.h - round).max(0.0);
-    // A quarter of a soft corner (between a circle and a square), from `a` around `corner` to `b`.
-    let corner = |out: &mut Vec<(f32, f32)>, a: (f32, f32), c: (f32, f32), b: (f32, f32)| {
-        for i in 0..=14 {
-            let t = i as f32 / 14.0;
-            let u = 1.0 - t;
-            // (A cubic whose handles reach most of the way to the corner.)
-            const H: f32 = 0.62;
-            let (p1, p2) = ((a.0 + (c.0 - a.0) * H, a.1 + (c.1 - a.1) * H), (b.0 + (c.0 - b.0) * H, b.1 + (c.1 - b.1) * H));
-            let at = |a: f32, p: f32, q: f32, b: f32| u * u * u * a + 3.0 * u * u * t * p + 3.0 * u * t * t * q + t * t * t * b;
-            out.push((at(a.0, p1.0, p2.0, b.0), at(a.1, p1.1, p2.1, b.1)));
-        }
-    };
     let mut out = vec![];
     let (x, y, x2, y2) = (r.x, r.y, r.right(), r.bottom());
     corner(&mut out, (x - flare, y), (x, y), (x, y + flare));
@@ -659,6 +686,32 @@ pub fn tab_edge(r: Rect, flare: f32, round: f32) -> Vec<(f32, f32)> {
 }
 
 const TAB: f32 = 40.0;
+
+/// What cinema's tabs are made of in Halftone: the page's color, nearly black, so it belongs to what plays.
+pub fn ground(p: &crate::look::Palette) -> Color {
+    Color::hex(0xFF0B0B0D).mix(p.accent.alpha(1.0), 0.035).alpha(0.86)
+}
+
+/// A tab at the window's edge, which reaches from `top` to `bottom`: frosted glass, or Halftone's clean dark one. `lift` is
+/// the pointer on it, `open` how far it's unfolded (then there's more on it to read, so the glass gets darker).
+fn material(ui: &mut Ui, edge: &[(f32, f32)], (top, bottom): (f32, f32), lift: f32, open: f32) {
+    let p = ui.p;
+    let Some(o) = ui.g.outline(&[edge.to_vec()]) else { return };
+    let w = Color::rgb(1.0, 1.0, 1.0);
+    if p.glass {
+        if open > 0.0 {
+            let deep = Color::hex(0xFF101014).alpha(0.42 * open);
+            ui.g.fill_outline(&o, top, bottom, &[(0.0, deep), (1.0, deep)]);
+        }
+        let a = 1.0 - 0.45 * open;
+        ui.g.fill_outline(&o, top, bottom, &[(0.0, w.alpha((0.13 + 0.05 * lift) * a)), (1.0, w.alpha((0.24 + 0.07 * lift) * a))]);
+        ui.g.edge_outline(&o, top, bottom, &[(0.0, w.alpha(0.0)), (0.3, w.alpha(0.14)), (1.0, w.alpha(0.42 + 0.12 * lift))]);
+    } else {
+        let deep = ground(&p).alpha(0.86 + 0.08 * open);
+        ui.g.fill_outline(&o, top, bottom, &[(0.0, deep), (1.0, deep)]);
+        ui.g.edge_outline(&o, top, bottom, &[(0.0, w.alpha(0.0)), (0.35, w.alpha(0.05)), (1.0, w.alpha(0.16 + 0.08 * lift))]);
+    }
+}
 
 /// The tab in the middle of cinema's upper edge: where the lyrics come from, moving with the sound. Clicked, it unfolds
 /// into cinema's settings, and what's behind it blurs.
@@ -705,18 +758,11 @@ pub fn tab(app: &mut App, ui: &mut Ui, v: &mut LyricView, there: f32) {
         ui.hit(k ^ 4, r);
     }
     let round = 17.0 + 3.0 * lift + 7.0 * open;
-    let (flare, line) = (16.0 + 3.0 * lift + 8.0 * open, 1.0);
+    let flare = 16.0 + 3.0 * lift + 8.0 * open;
     if open > 0.0 {
         ui.g.shadow(rect(r.x, r.y - 30.0, r.w, r.h + 30.0), round, 40.0, 14.0, 0.5 * open);
     }
-    if let Some(o) = ui.g.outline(&[tab_edge(r, flare, round)]) {
-        // The page's color, nearly black, so it belongs to what plays.
-        let c = Color::hex(0xFF0B0B0D).mix(p.accent.alpha(1.0), if p.glass { 0.0 } else { 0.035 });
-        let deep = c.alpha(0.86 + 0.08 * open);
-        ui.g.fill_outline(&o, r.y, r.bottom(), &[(0.0, deep), (1.0, deep)]);
-        let w = Color::rgb(1.0, 1.0, 1.0);
-        ui.g.edge_outline(&o, r.y, r.bottom(), &[(0.0, w.alpha(0.0)), (0.35, w.alpha(0.05 * line)), (1.0, w.alpha(0.16 + 0.08 * lift))]);
-    }
+    material(ui, &tab_edge(r, flare, round), (r.y, r.bottom()), lift, open);
     v.tab = rect(r.x - 6.0, 0.0, r.w + 12.0, r.bottom().max(0.0) + 4.0);
     ui.clip(rect(r.x, 0.0, r.w, r.bottom().max(0.0)));
     let face = (1.0 - open * 2.4).clamp(0.0, 1.0);

@@ -920,16 +920,34 @@ impl Ui {
         got.clicked
     }
 
-    /// A quiet glass button with an icon.
+    /// What quiet buttons are made of: glass with a little frost on it, lit from above, or in Halftone a clean plate with
+    /// a thin line in the cover's color, which fills up under the pointer. `h` is how far the pointer is on it, `v` how
+    /// much of it is there. Returns the color for what's on it.
+    pub fn quiet(&mut self, r: Rect, radius: f32, h: f32, v: f32) -> Color {
+        let p = self.p;
+        if p.glass {
+            let white = Color::rgb(1.0, 1.0, 1.0);
+            let (top, low) = if p.light { (0.78, 0.5) } else { (0.23, 0.11) };
+            self.g.fill_fade(r, radius, (0.0, r.y), (0.0, r.bottom()), &[(0.0, white.alpha(top * v)), (1.0, white.alpha(low * v))]);
+            self.g.fill(r, radius, p.hover.fade(0.8 * h * v));
+            let edge = if p.light { [(0.0, 0.95), (0.4, 0.6), (1.0, 0.45)] } else { [(0.0, 0.42), (0.4, 0.16), (1.0, 0.1)] };
+            self.g.edge_fade(r, radius, &edge.map(|(at, a)| (at, white.alpha(a * v))));
+            return p.text.fade(v);
+        }
+        self.g.fill(r, radius, p.main.mix(p.accent.alpha(1.0), 0.035).fade(v));
+        self.g.fill(r, radius, p.accent.fade(h * v));
+        self.g.edge(r, radius, 1.0, p.accent.fade(0.3 * (1.0 - h) * v));
+        p.accent.mix(p.on_accent, h).fade(v)
+    }
+
+    /// A quiet button with an icon.
     pub fn glass_button(&mut self, i: Id, icon: &Icon, r: Rect, tip: &str, on: bool) -> bool {
         let got = self.press(i, r);
         let h = self.glide(i, if got.hover { 1.0 } else { 0.0 }, 160.0);
         let p = self.p;
         let moved = self.give(i, &got, r);
-        self.g.fill(r, 12.0, p.chip);
-        self.g.fill(r, 12.0, p.hover.fade(h));
-        self.pane_edge(r, 12.0);
-        self.morph(i ^ 0x1C0, icon, r, 16.0, if on { p.accent } else { p.text });
+        let ink = self.quiet(r, 12.0, h, 1.0);
+        self.morph(i ^ 0x1C0, icon, r, 16.0, if on && p.glass { p.accent } else { ink });
         if moved {
             self.g.pop_move();
         }
@@ -990,9 +1008,7 @@ impl Ui {
             self.g.fill(r, 12.0, p.accent.mix(p.accent_hover, h));
             p.on_accent
         } else {
-            self.g.fill(r, 12.0, p.chip);
-            self.g.fill(r, 12.0, p.hover.fade(h));
-            p.text
+            self.quiet(r, 12.0, h, 1.0)
         };
         let f = Font::new(if r.h >= 38.0 { 14.0 } else { 13.0 }, 600);
         let w = self.g.measure(text, &f, 0.0).0;
@@ -1112,12 +1128,17 @@ impl Ui {
         let p = self.p;
         let moved = self.give(i, &got, r);
         if self.groups.last().is_some_and(|g| g.buttons) {
-            self.g.fill(r, 12.0, p.chip.fade(1.0 - lit));
+            if lit < 1.0 {
+                self.quiet(r, 12.0, 0.0, 1.0 - lit);
+            }
             self.light(i, r, 12.0, got.hover && !on);
             self.mark(i, r, 12.0, p.accent_hover, on);
         } else {
-            self.g.fill(r, 12.0, p.chip.mix(p.accent, lit));
-            self.g.fill(r, 12.0, p.hover.fade(v * (1.0 - lit)));
+            if lit < 1.0 {
+                self.quiet(r, 12.0, if p.glass { v } else { 0.0 }, 1.0 - lit);
+            }
+            self.g.fill(r, 12.0, p.accent.fade(lit));
+            self.g.fill(r, 12.0, p.hover.fade(if p.glass { 0.0 } else { v * (1.0 - lit) }));
         }
         self.g.text_mid(text, rect(x, y, w, h), &f.center(), p.text.mix(p.on_accent, lit));
         if moved {

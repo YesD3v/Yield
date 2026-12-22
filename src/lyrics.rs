@@ -16,6 +16,9 @@ pub struct Word {
     pub text: String,
     pub start: f64,
     pub end: f64,
+    /// It begins a row of its own: the next parenthesis of a second voice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub row: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -111,7 +114,7 @@ fn spread(text: &str, start: f64, next: f64) -> Vec<Word> {
     parts.iter().map(|p| {
         let d = sung * len(p) / chars;
         t += d;
-        Word { text: format!("{p} "), start: t - d, end: t }
+        Word { text: format!("{p} "), start: t - d, end: t, row: false }
     }).collect()
 }
 
@@ -140,7 +143,7 @@ fn parse_lrc(lrc: &str) -> Vec<Line> {
         let words = if timed.is_empty() {
             spread(text, *time, next)
         } else {
-            timed.iter().enumerate().map(|(k, (at, w))| Word { text: format!("{} ", w.trim()), start: *at, end: timed.get(k + 1).map_or(next, |n| n.0) }).collect()
+            timed.iter().enumerate().map(|(k, (at, w))| Word { text: format!("{} ", w.trim()), start: *at, end: timed.get(k + 1).map_or(next, |n| n.0), row: false }).collect()
         };
         out.push(Line { time: Some(*time), end: next, text: text.clone(), words, word_timed: !timed.is_empty(), ..Default::default() });
     }
@@ -176,7 +179,7 @@ fn parse_yrc(yrc: &str, lrc: &str) -> Vec<Line> {
         let mut words: Vec<Word> = marks.iter().enumerate().map(|(i, (r, at, d))| Word {
             text: body[r.end..marks.get(i + 1).map_or(body.len(), |n| n.0.start)].into(),
             start: *at,
-            end: at + d,
+            end: at + d, row: false,
         }).filter(|w| !w.text.is_empty()).collect();
         if let Some(same) = reference.iter().find(|l| !l.is_break && l.time.is_some_and(|t| (t - start).abs() < 1.5)) {
             words = restore_spaces(words, &same.text);
@@ -268,10 +271,10 @@ fn even(words: Vec<Word>) -> Vec<Word> {
         }
         let letters = |p: &str| p.trim_end().chars().count().max(1) as f64;
         let all: f64 = parts.iter().map(|p| letters(p)).sum();
-        let mut at = w.start;
+        let (mut at, mut row) = (w.start, w.row);
         for p in parts {
             let long = (w.end - w.start) * letters(&p) / all;
-            out.push(Word { text: p, start: at, end: at + long });
+            out.push(Word { text: p, start: at, end: at + long, row: std::mem::take(&mut row) });
             at += long;
         }
     }
@@ -336,23 +339,81 @@ fn clean(lines: Vec<Line>) -> Vec<Line> {
     out
 }
 
-/// Words in parentheses are a second voice: they move to a smaller line of their own, keeping their times.
+/// "(oh)(yeah)" without a space is one word for some sources: it comes apart between the two, and its time is shared out.
+fn apart(words: Vec<Word>) -> Vec<Word> {
+    let mut out = Vec::with_capacity(words.len());
+    for w in words {
+        let mut parts = vec![String::new()];
+        for c in w.text.chars() {
+            if matches!(c, '(' | '（') && parts.last().is_some_and(|p| p.ends_with([')', '）'])) {
+                parts.push(String::new());
+            }
+            parts.last_mut().unwrap().push(c);
+        }
+        let (n, long) = (w.text.chars().count().max(1) as f64, w.end - w.start);
+        let mut done = 0;
+        for text in parts {
+            let from = done;
+            done += text.chars().count();
+            out.push(Word { text, start: w.start + long * from as f64 / n, end: w.start + long * done as f64 / n, row: w.row && from == 0 });
+        }
+    }
+    out
+}
+
+/// Lyrics kept by an older version have their second voices, but not where each parenthesis began. Their line still says it.
+fn find_rows(l: &mut Line) {
+    let mut starts = vec![];
+    let (mut depth, mut letters) = (0, 0);
+    for c in l.text.chars() {
+        match c {
+            '(' | '（' => {
+                if depth == 0 && letters > 0 {
+                    starts.push(letters);
+                }
+                depth += 1;
+            }
+            ')' | '）' => depth = (depth - 1).max(0),
+            _ if depth > 0 && !c.is_whitespace() => letters += 1,
+            _ => {}
+        }
+    }
+    let count = |w: &Word| w.text.chars().filter(|c| !c.is_whitespace()).count();
+    if starts.is_empty() || l.back.iter().any(|w| w.row) || l.back.iter().map(count).sum::<usize>() != letters {
+        return;
+    }
+    let mut at = 0;
+    for w in &mut l.back {
+        w.row = starts.contains(&at);
+        at += count(w);
+    }
+}
+
+/// Words in parentheses are a second voice: they move to a smaller line of their own, keeping their times. Each
+/// parenthesis gets a row.
 fn split_voices(mut l: Line) -> Line {
     let (open, close) = (['(', '（'], [')', '）']);
     if !l.words.iter().any(|w| w.text.contains(open)) {
         return l;
     }
     let (mut main, mut back, mut depth, mut starts_inside) = (vec![], vec![], 0i32, None);
-    for mut w in std::mem::take(&mut l.words) {
+    let mut fresh = false;
+    for mut w in apart(std::mem::take(&mut l.words)) {
         let opens = w.text.matches(open).count() as i32;
         let inside = depth > 0 || opens > 0;
+        fresh |= depth == 0 && opens > 0;
         depth = (depth + opens - w.text.matches(close).count() as i32).max(0);
         w.text = w.text.replace(open, "").replace(close, "");
         if w.text.trim().is_empty() {
             continue;
         }
         starts_inside.get_or_insert(inside);
-        if inside { back.push(w) } else { main.push(w) }
+        if inside {
+            w.row = std::mem::take(&mut fresh) && !back.is_empty();
+            back.push(w);
+        } else {
+            main.push(w);
+        }
     }
     l.back_first = !main.is_empty() && starts_inside == Some(true);
     (l.words, l.back) = (main, back);
@@ -470,6 +531,7 @@ pub fn kept(t: &Track) -> Option<Vec<Lyrics>> {
     let mut all: Vec<Lyrics> = serde_json::from_slice(&std::fs::read(kept_file(t)).ok()?).ok()?;
     for l in all.iter_mut().flat_map(|l| &mut l.lines) {
         (l.words, l.back) = (even(std::mem::take(&mut l.words)), even(std::mem::take(&mut l.back)));
+        find_rows(l);
     }
     Some(all)
 }
@@ -561,7 +623,7 @@ mod tests {
 
     #[test]
     fn lines_can_always_be_broken() {
-        let w = |t: &str, start: f64, end: f64| Word { text: t.into(), start, end };
+        let w = |t: &str, start: f64, end: f64| Word { text: t.into(), start, end, row: false };
         let texts = |v: Vec<Word>| even(v).into_iter().map(|w| w.text).collect::<Vec<_>>();
         // Spaces in front of the words, and ones that aren't plain spaces.
         assert_eq!(texts(vec![w("One", 0.0, 1.0), w(" two", 1.0, 2.0), w("\u{a0}three", 2.0, 3.0)]), ["One ", "two ", "three"]);
@@ -583,6 +645,35 @@ mod tests {
         let words: Vec<_> = l[0].words.iter().map(|w| w.text.as_str()).collect();
         assert_eq!(words, ["how ", "to ", "fly"]);
         assert!(l[0].word_timed && (l[0].words[1].start - 1.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn each_parenthesis_has_a_row() {
+        // The rows of a second voice, as they're read.
+        let rows = |l: &Line| l.back.iter().fold(Vec::<String>::new(), |mut out, w| {
+            if w.row || out.is_empty() { out.push(String::new()) }
+            out.last_mut().unwrap().push_str(&w.text);
+            out
+        }).into_iter().map(|r| r.trim().to_string()).collect::<Vec<_>>();
+        let one = |text: &str| clean(parse_lrc(&format!("[00:01.00]{text}\n[00:09.00]The end"))).remove(0);
+        assert_eq!(rows(&one("Main line (first echo) (second echo)")), ["first echo", "second echo"]);
+        assert_eq!(rows(&one("Main line (first)(second)(third)")), ["first", "second", "third"]);
+        assert_eq!(rows(&one("(first) Main line (second one)")), ["first", "second one"]);
+        assert_eq!(rows(&one("Main line (one voice only)")), ["one voice only"]);
+        assert_eq!(rows(&one("Main line (one (inside) another)")), ["one inside another"]);
+        // One word for the source: both get a part of its time.
+        let l = one("Main (oh)(yeah)");
+        assert!(l.back[0].end <= l.back[1].start + 1e-9 && l.back[1].end > l.back[1].start);
+        // Nobody else sings around it: it's the line itself, and still has two rows.
+        let l = clean(parse_lrc("[00:01.00](first echo) (second echo)"));
+        assert_eq!(l[0].words.iter().map(|w| w.row).collect::<Vec<_>>(), [false, false, true, false]);
+        // Kept on disk and read again, also by a version that didn't know about rows.
+        let mut l = one("Main line (first echo) (second echo)");
+        let kept: Line = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        assert_eq!(rows(&Line { back: even(kept.back.clone()), ..kept }), ["first echo", "second echo"]);
+        l.back.iter_mut().for_each(|w| w.row = false);
+        find_rows(&mut l);
+        assert_eq!(rows(&l), ["first echo", "second echo"]);
     }
 
     #[test]
