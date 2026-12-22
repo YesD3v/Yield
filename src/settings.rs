@@ -2086,6 +2086,10 @@ fn about(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let p = ui.p;
     emblem(ui, r);
     r.card(ui);
+    if r.button(ui, &icons::KOFI, "Support me on Ko-fi", "Yield and everything else I make is free, and I don't earn anything from it", (Some(&icons::OPEN), "Open Ko-fi")) {
+        crate::win::open(crate::welcome::KOFI);
+    }
+    r.card(ui);
     crate::update::settings(app, ui, r);
     let mut on = app.set.show_stats;
     if r.switch(ui, &icons::NUMBERS, "Stats for nerds", "What the playing song is made of and what's done to it, in a corner of the window", &mut on) {

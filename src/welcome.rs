@@ -30,7 +30,7 @@ pub struct Tour {
 impl Tour {
     /// For pictures: this page, so many seconds in.
     pub fn at(page: usize, ahead: f32) -> Tour {
-        Tour { page: page.min(PAGES.len() - 1), ahead, ..Default::default() }
+        Tour { page: page.min(LAST), ahead, ..Default::default() }
     }
 
     /// Nothing of the app is seen behind it.
@@ -59,6 +59,17 @@ const PAGES: [Page; 9] = [
     Page { title: "Settings that make sense", about: "Everything has its place, and there's a search if you can't find it.", steps: &[(0.0, "Pick a subject on the left"), (4.4, "Change something and see it right away"), (8.8, "Try the miniplayer: it floats over your other windows")], long: 14.5, color: 0xFFE0A98F },
     Page { title: "Bring your music with you", about: "Paste the share link of a playlist or an album, and it's in your library.", steps: &[], long: 1.0, color: 0xFF7FC4DC },
 ];
+
+/// The very last page. Every way out of the tour leads here first, and only from here does it close.
+const THANKS: Page = Page { title: "Free, like everything I make", about: "No ads, nothing to buy: I don't earn anything from Yield or my other projects. If you like it, you can support me on Ko-fi.", steps: &[], long: 1.0, color: 0xFFFF8A8C };
+const LAST: usize = PAGES.len();
+
+/// Where Yield's maker takes a coffee.
+pub const KOFI: &str = "https://ko-fi.com/yesd3v";
+
+fn at_page(n: usize) -> &'static Page {
+    PAGES.get(n).unwrap_or(&THANKS)
+}
 
 const LEAVE: f64 = 0.45;
 
@@ -173,10 +184,11 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
             }
         }
         if app.overlay != Overlay::Welcome {
-            to = Some(PAGES.len()); // Escape, or another way out
+            // Escape, or another way out
+            to = Some(if tour.page < LAST { LAST } else { LAST + 1 });
         }
         match to {
-            Some(n) if n >= PAGES.len() => {
+            Some(n) if n > LAST => {
                 tour.left = Some(now);
                 if app.overlay == Overlay::Welcome {
                     app.overlay = Overlay::None;
@@ -188,6 +200,12 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
             Some(n) if n != tour.page => {
                 (tour.from, tour.page, tour.since) = (Some(tour.page), n, now);
                 ui.focus = None;
+                if n == LAST {
+                    // (Closing Yield here doesn't bring the tour back.)
+                    app.overlay = Overlay::Welcome;
+                    app.set.welcomed = true;
+                    app.save_settings();
+                }
             }
             _ => {}
         }
@@ -202,7 +220,7 @@ fn window(app: &mut App, ui: &mut Ui) {
 /// Soft light in the page's color, and a few slow waves.
 fn back(app: &mut App, ui: &mut Ui, tour: &mut Tour) {
     let all = rect(0.0, 0.0, ui.w, ui.h);
-    let own = PAGES[tour.page].color;
+    let own = at_page(tour.page).color;
     // (Where the look is picked, it's in the color that's picked.)
     let want = if tour.page == 2 { app.accent(false).mix(Color::hex(own), 0.25) } else { Color::hex(own) };
     let c = match tour.hue {
@@ -239,6 +257,9 @@ fn foot(app: &mut App, ui: &mut Ui, tour: &Tour, here: bool) -> Option<usize> {
     let p = ui.p;
     let y = ui.h - 66.0;
     let (n, last) = (tour.page, PAGES.len() - 1);
+    if n == LAST {
+        return None; // (its buttons are on the page)
+    }
     // Where it is, as a pill between dots.
     let gap = 16.0;
     let wide = gap * last as f32 + 18.0;
@@ -270,16 +291,16 @@ fn foot(app: &mut App, ui: &mut Ui, tour: &Tour, here: bool) -> Option<usize> {
         let skip = t("Skip the tour");
         let sw = ui.g.measure(skip, &Font::new(13.0, 600), 0.0).0;
         if crate::screens::link(ui, id("tour skip"), skip, rect(ui.w - 40.0 - w - 22.0 - sw, y + 10.0, sw + 4.0, 19.0), 13.0) {
-            to = Some(PAGES.len());
+            to = Some(LAST);
         }
     } else {
         let words = t(if links::parse(&app.import.text).is_some() { "Import" } else { "Start listening" });
         let w = ui.pill_width(words, false).max(140.0);
         if ui.pill(id("tour next"), words, None, rect(ui.w - 40.0 - w, y, w, 38.0), true) {
             if links::parse(&app.import.text).is_some() {
-                app.import(); // (it closes what's open: that's the way out)
+                app.import();
             }
-            to = Some(PAGES.len());
+            to = Some(LAST);
         }
     }
     to.filter(|_| here)
@@ -302,9 +323,10 @@ fn enter(ui: &mut Ui, come: f32, order: f32, side: f32, r: Rect, f: impl FnOnce(
 }
 
 fn page(app: &mut App, ui: &mut Ui, n: usize, come: f32, side: f32) -> Option<usize> {
-    let pg = &PAGES[n];
+    let pg = at_page(n);
     let p = ui.p;
     match n {
+        LAST => return thanks(ui, pg, come),
         0 => hello(ui, pg, come),
         1 => language(app, ui, pg, come, side),
         2 => looks(app, ui, pg, come, side),
@@ -378,6 +400,59 @@ fn hello(ui: &mut Ui, pg: &Page, come: f32) {
     enter(ui, come, 3.5, 0.0, r, |ui| { ui.g.text(t(pg.title), r, &Font { display: true, stretch: 1.12, ..Font::new(44.0, 800) }.center(), p.text); });
     let r = rect(cx - 290.0, cy + 150.0, 580.0, 60.0);
     enter(ui, come, 5.5, 0.0, r, |ui| { ui.g.text(t(pg.about), r, &Font::new(16.0, 500).center().wrap(0), p.subtle); });
+}
+
+/// Yield is free. Who wants to can say thanks.
+fn thanks(ui: &mut Ui, pg: &Page, come: f32) -> Option<usize> {
+    let p = ui.p;
+    let red = Color::hex(0xFFFF5A5F);
+    let (big, small) = (Font { display: true, ..Font::new(36.0, 700) }.center().wrap(0), Font::new(16.0, 500).center().wrap(0));
+    let (tw, aw) = (680.0f32.min(ui.w - 80.0), 540.0f32.min(ui.w - 80.0));
+    let (th, ah) = (ui.g.measure(t(pg.title), &big, tw).1, ui.g.measure(t(pg.about), &small, aw).1);
+    let tall = 112.0 + 30.0 + th + 14.0 + ah + 34.0 + 46.0;
+    let mut y = ((ui.h - tall) / 2.0).max(56.0);
+    let cx = ui.w / 2.0;
+    // Ko-fi's cup, with a few hearts rising from it like steam.
+    let b = rect(cx - 56.0, y, 112.0, 112.0);
+    for i in 0..5 {
+        let f = i as f32;
+        let u = ((come - 0.9) * 0.24 + f * 0.2).rem_euclid(1.0);
+        let o = span(come, 0.9, 1.8) * stay(u, 0.02, 0.72, 0.22);
+        let x = cx + (f - 2.0) * 21.0 + (u * 5.0 + f * 1.7).sin() * 9.0;
+        let s = 11.0 + 3.0 * ((i * 7) % 3) as f32;
+        ui.g.icon(&icons::HEART_FULL, rect(x - 12.0, b.y - 6.0 - 74.0 * u, 24.0, 24.0), s, red.alpha(0.75 * o));
+    }
+    let v = 1.0 - ((come - 0.05) / 0.8).clamp(0.0, 1.0);
+    let pop = 1.0 - v * v * (2.4 * v - 1.4); // a little too far, and back
+    ui.g.push_move(scaled((0.6 + 0.4 * pop) * (1.0 + 0.012 * (come * 1.5).sin()), cx, b.mid().1));
+    ui.g.push_opacity(b.inset(-50.0), span(come, 0.05, 0.4));
+    ui.g.shadow(b, 32.0, 30.0, 12.0, if p.light { 0.16 } else { 0.4 });
+    ui.g.fill(b, 32.0, if p.light { Color::rgb(1.0, 1.0, 1.0) } else { Color::hex(0xFF17181C).mix(red, 0.06) });
+    ui.g.edge(b, 32.0, 1.0, red.alpha(0.4));
+    ui.g.icon(&icons::KOFI, b, 62.0, red);
+    ui.g.pop_layer();
+    ui.g.pop_move();
+    y += 112.0 + 30.0;
+    let r = rect(cx - tw / 2.0, y, tw, th + 8.0);
+    enter(ui, come, 2.0, 0.0, r, |ui| { ui.g.text(t(pg.title), r, &big, p.text); });
+    y += th + 14.0;
+    let r = rect(cx - aw / 2.0, y, aw, ah + 8.0);
+    enter(ui, come, 3.0, 0.0, r, |ui| { ui.g.text(t(pg.about), r, &small, p.subtle); });
+    y += ah + 34.0;
+    let (give, on) = (t("Support me on Ko-fi"), t("Start listening"));
+    let (gw, ow) = (ui.pill_width(give, true).max(200.0), ui.pill_width(on, false).max(150.0));
+    let x = cx - (gw + 12.0 + ow) / 2.0;
+    let mut to = None;
+    let r = rect(x, y, gw + 12.0 + ow, 46.0);
+    enter(ui, come, 4.5, 0.0, r, |ui| {
+        if ui.pill(id("tour kofi"), give, Some(&icons::KOFI), rect(x, y, gw, 46.0), true) {
+            crate::win::open(KOFI);
+        }
+        if ui.pill(id("tour done"), on, None, rect(x + gw + 12.0, y, ow, 46.0), false) {
+            to = Some(LAST + 1);
+        }
+    });
+    to
 }
 
 /// A page's title over what's in the middle; returns where that starts.
@@ -581,7 +656,7 @@ fn bring(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) -> Option<
     enter(ui, come, 8.0, side, r, |ui| { ui.g.text(&words, r, &f, if link.is_some() { p.accent } else { p.subtle }); });
     if go {
         app.import();
-        return Some(PAGES.len());
+        return Some(LAST);
     }
     None
 }
@@ -1122,7 +1197,7 @@ mod tests {
 
     #[test]
     fn steps_are_in_order() {
-        for p in &PAGES {
+        for p in PAGES.iter().chain([&THANKS]) {
             assert!(p.steps.windows(2).all(|w| w[0].0 < w[1].0), "{}", p.title);
             assert!(p.steps.iter().all(|s| s.0 < p.long), "{}", p.title);
         }
