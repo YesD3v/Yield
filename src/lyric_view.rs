@@ -45,7 +45,18 @@ pub struct LyricView {
     cover: Option<Song>,
     cover_old: Option<Song>,
     cover_late: f64,
+    /// Whether the hand had the lyrics last time, and the way back to the song after it let go: from where, since when.
+    was_held: bool,
+    back: Option<(f32, f64)>,
+    /// In cinema: how much of its bar shows, and where the tab in the middle of it was drawn.
+    chrome: f32,
+    tab: Rect,
+    /// The list of where they come from, while it's open.
+    list: u64,
 }
+
+/// How long the way back to the sung line takes, once the wheel lets go.
+const BACK: f64 = 0.9;
 
 #[derive(Clone, Copy)]
 struct Look {
@@ -71,9 +82,9 @@ fn look(l: &LyricsLook, cinema: bool) -> Look {
         note: Font::new(note * k, 600).wrap(0),
         gap: gap * l.gap as f32 / 100.0,
         blur: l.blur as f32 / 100.0 * if cinema { 1.0 } else { 0.7 },
-        anchor: if cinema { 0.4 } else { 0.3 },
-        top: if cinema { 320.0 } else { 8.0 },
-        bottom: if cinema { 420.0 } else { 240.0 },
+        anchor: if cinema { 0.42 } else { 0.3 },
+        top: if cinema { 380.0 } else { 8.0 },
+        bottom: if cinema { 480.0 } else { 240.0 },
         dot: if cinema { 16.0 } else { 11.0 },
         pause: if cinema { 56.0 } else { 40.0 },
     }
@@ -96,7 +107,61 @@ fn smooth(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// Where the words of a line go, in rows no wider than `w`: (left, top) of each, and how high they are together.
+pub fn flow(ui: &mut Ui, words: &[crate::lyrics::Word], f: &Font, w: f32, centered: bool) -> (Vec<(f32, f32)>, f32) {
+    let high = ui.g.measure("Ag", f, 0.0).1;
+    let sizes: Vec<(f32, f32)> = words.iter().map(|w| {
+        // (With the space after it, and without.)
+        let bare = w.text.trim_end();
+        let wide = ui.g.measure(&w.text, f, 0.0).0;
+        (wide, if bare.len() == w.text.len() { wide } else { ui.g.measure(bare, f, 0.0).0 })
+    }).collect();
+    let mut out: Vec<(f32, f32)> = Vec::with_capacity(words.len());
+    let (mut x, mut y, mut first, mut row) = (0.0f32, 0.0f32, 0, 0.0f32);
+    let mut i = 0;
+    while i < words.len() {
+        // Syllables without a space between them stay together, if they fit in a row.
+        let mut end = i + 1;
+        while end < words.len() && !words[end - 1].text.ends_with(' ') {
+            end += 1;
+        }
+        let bare = |a: usize, b: usize| sizes[a..b - 1].iter().map(|s| s.0).sum::<f32>() + sizes[b - 1].1;
+        let step = if bare(i, end) > w { 1 } else { end - i };
+        for a in (i..end).step_by(step) {
+            let wide = bare(a, a + step);
+            if x > 0.0 && x + wide > w {
+                if centered {
+                    out[first..].iter_mut().for_each(|p| p.0 += ((w - row) / 2.0).max(0.0));
+                }
+                (x, y, first) = (0.0, y + high, out.len());
+            }
+            row = x + wide;
+            for s in &sizes[a..a + step] {
+                out.push((x, y));
+                x += s.0;
+            }
+        }
+        i = end;
+    }
+    if centered {
+        out[first..].iter_mut().for_each(|p| p.0 += ((w - row) / 2.0).max(0.0));
+    }
+    (out, y + high)
+}
+
 impl LyricView {
+    /// Where the view is drawn: on its way back to the song, or where it is.
+    fn drawn_off(&self, now: f64) -> f32 {
+        match self.back {
+            Some((from, start)) => {
+                let t = ((now - start) / BACK).clamp(0.0, 1.0) as f32;
+                let e = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (2.0 - 2.0 * t).powi(3) / 2.0 };
+                from + (self.off - from) * e
+            }
+            None => self.off,
+        }
+    }
+
     fn shift(&self, i: usize, now: f64) -> f32 {
         let Some((from, start)) = self.jumps.get(i).copied() else { return 0.0 };
         from * way_left(now - start)
@@ -106,27 +171,8 @@ impl LyricView {
         self.rows.clear();
         let mut y = l.top;
         let place = |ui: &mut Ui, words: &[crate::lyrics::Word], f: &Font, back: bool, y: &mut f32, out: &mut Vec<(f32, f32, usize, bool)>| {
-            let high = ui.g.measure("Ag", f, 0.0).1;
-            let mut x = 0.0;
-            let mut i = 0;
-            while i < words.len() {
-                // Syllables without a space between them stay together.
-                let mut end = i + 1;
-                while end < words.len() && !words[end - 1].text.ends_with(' ') {
-                    end += 1;
-                }
-                let sizes: Vec<f32> = words[i..end].iter().map(|w| ui.g.measure(&w.text, f, 0.0).0).collect();
-                let wide: f32 = sizes.iter().sum();
-                if x > 0.0 && x + wide - f.size * 0.25 > w {
-                    x = 0.0;
-                    *y += high;
-                }
-                for (k, s) in (i..end).zip(sizes) {
-                    out.push((x, *y, k, back));
-                    x += s;
-                }
-                i = end;
-            }
+            let (places, high) = flow(ui, words, f, w, false);
+            out.extend(places.iter().enumerate().map(|(k, (x, wy))| (*x, *y + wy, k, back)));
             *y += high;
         };
         for line in lines {
@@ -207,6 +253,14 @@ impl LyricView {
                 app.lyrics_scrolled = Some(Instant::now());
             }
         }
+        // Let go of: the whole view glides back to the song as one, instead of jumping.
+        if self.was_held && !held && self.placed {
+            self.back = Some((self.off, now));
+        }
+        self.was_held = held;
+        if self.back.is_some_and(|b| now - b.1 >= BACK) {
+            self.back = None;
+        }
         let max = (self.tall - view.h).max(0.0);
         let goal = |i: usize, me: &LyricView| (me.rows[i].y - view.h * l.anchor).clamp(0.0, max);
         if !held {
@@ -215,6 +269,10 @@ impl LyricView {
                 if !self.placed {
                     self.off = to;
                     self.placed = true;
+                } else if (self.focus != Some(i) || (to - self.off).abs() > 0.5) && self.back.is_some() {
+                    // On the way back: it heads for the new line from where it's drawn now.
+                    self.back = Some((self.drawn_off(now), now));
+                    self.off = to;
                 } else if self.focus != Some(i) || (to - self.off).abs() > 0.5 {
                     let by = to - self.off;
                     if by.abs() <= view.h * 1.1 {
@@ -241,18 +299,18 @@ impl LyricView {
         }
         self.synced = ui.scrolls[&sid].to;
         (self.active, self.focus) = (active, at.or(self.focus));
-        if self.jumps.iter().any(|j| now - j.1 < JUMP && j.0 != 0.0) {
+        if self.jumps.iter().any(|j| now - j.1 < JUMP && j.0 != 0.0) || self.back.is_some() {
             ui.busy = true;
         }
+        let drawn = self.drawn_off(now);
 
         let p = ui.p;
-        let lit = if p.glass { if p.light { Color::hex(0xF0101014) } else { Color::rgb(1.0, 1.0, 1.0) } } else { p.accent };
+        let (lit, dim, back_dim) = inks(&p);
         let ink = |a: f32| if p.light { Color::hex(0xFF101014).alpha(a) } else { Color::rgb(1.0, 1.0, 1.0).alpha(a) };
-        let (dim, back_dim) = if p.light { (ink(0.34), ink(0.25)) } else if p.glass { (ink(0.37), ink(0.27)) } else { (ink(0.36), ink(0.25)) };
         let focus = self.focus;
         for (i, line) in lines.iter().enumerate() {
             let row = &self.rows[i];
-            let y = view.y + row.y - self.off + self.shift(i, now);
+            let y = view.y + row.y - drawn + self.shift(i, now);
             if y > view.bottom() + 60.0 || y + row.h < view.y - 60.0 {
                 continue;
             }
@@ -290,7 +348,15 @@ impl LyricView {
             ui.g.push_move(scaled(scale, view.x, y + row.h / 2.0));
             if line.is_break {
                 let (start, end) = (line.time.unwrap_or(0.0), line.end);
-                dots(ui, view.x + 2.0, y + row.h / 2.0, l.dot, if on { Some(((pos - start) as f32, (end - start) as f32)) } else { None }, p.text.fade(shown));
+                let time = if on { Some(((pos - start) as f32, (end - start) as f32)) } else { None };
+                let (dx, dy, size) = (view.x + 2.0, y + row.h / 2.0, l.dot);
+                if blur > 0.05 && !on {
+                    // Blurred like the lines around them.
+                    let area = rect(view.x - 10.0, y - 10.0, size * 6.0 + 20.0, row.h + 20.0);
+                    ui.g.blurred(id((self.key, i, p.light, p.glass, "dots", lit.r.to_bits(), lit.g.to_bits(), lit.b.to_bits())), area, blur / 3.0, shown, |g| dots(g, dx, dy, size, None, dim, lit));
+                } else {
+                    dots(&mut ui.g, dx, dy, size, time, dim.fade(shown), lit.fade(shown));
+                }
             } else if on || left > 0.01 || !synced {
                 // Drawn live: the light moves across it.
                 for (x, wy, n, second) in &row.words {
@@ -319,8 +385,40 @@ impl LyricView {
     }
 }
 
+/// The colors of the lyrics: the sung line, the others, and second voices.
+fn inks(p: &crate::look::Palette) -> (Color, Color, Color) {
+    let lit = if p.glass { if p.light { Color::hex(0xF0101014) } else { Color::rgb(1.0, 1.0, 1.0) } } else { p.accent };
+    let ink = |a: f32| if p.light { Color::hex(0xFF101014).alpha(a) } else { Color::rgb(1.0, 1.0, 1.0).alpha(a) };
+    let (dim, back_dim) = if p.light { (ink(0.34), ink(0.25)) } else if p.glass { (ink(0.37), ink(0.27)) } else { (ink(0.36), ink(0.25)) };
+    (lit, dim, back_dim)
+}
+
+/// Three dots with a soft light on them at `front` (0 to 3, in dots): the lit ones grow a little and take the lyrics'
+/// color, and the others move aside to make room. Nothing rises.
+fn dot_row(g: &mut Gfx, x: f32, y: f32, size: f32, front: f32, scale: f32, all: f32, dim: Color, lit: Color) {
+    let gap = size * 0.64;
+    let mut grown = [0.0f32; 3];
+    let mut light = [0.0f32; 3];
+    for i in 0..3 {
+        let d = front - (i as f32 + 0.5);
+        // A wide light: the dots next to the brightest one are lit too.
+        let peak = (-d * d / (2.0 * 0.62 * 0.62)).exp();
+        light[i] = peak.max(0.25 * smooth(front - i as f32));
+        grown[i] = size * (1.0 + 0.26 * peak) * scale;
+    }
+    // They stay centred where they'd be at rest, so the one that grows pushes those on both sides away.
+    let rest = (size * 3.0 + gap * 2.0) * scale;
+    let wide = grown.iter().sum::<f32>() + gap * 2.0 * scale;
+    let mut at = x + (rest - wide) / 2.0;
+    for i in 0..3 {
+        let c = dim.mix(lit, 0.82 * light[i]);
+        g.circle(at + grown[i] / 2.0, y, grown[i] / 2.0, c.fade(all));
+        at += grown[i] + gap * scale;
+    }
+}
+
 /// A break: a soft light travels across three dots, and they shrink away just before the next line.
-fn dots(ui: &mut Ui, x: f32, y: f32, size: f32, time: Option<(f32, f32)>, c: Color) {
+fn dots(g: &mut Gfx, x: f32, y: f32, size: f32, time: Option<(f32, f32)>, dim: Color, lit: Color) {
     let (mut all, mut scale, mut front) = (1.0, 1.0, -9.0);
     if let Some((gone, long)) = time {
         front = (gone / (long - 0.6).max(0.1)).clamp(0.0, 1.0) * 3.0;
@@ -328,21 +426,15 @@ fn dots(ui: &mut Ui, x: f32, y: f32, size: f32, time: Option<(f32, f32)>, c: Col
         all = smooth(gone / 0.35).min(out);
         scale = 0.6 + 0.4 * out;
     }
-    for i in 0..3 {
-        let d = front - (i as f32 + 0.5);
-        let peak = (-d * d / (2.0 * 0.38 * 0.38)).exp();
-        let light = peak.max(0.3 * smooth(front - i as f32));
-        let gap = size * 1.64;
-        ui.g.circle(x + (size / 2.0 + i as f32 * gap) * scale, y - 3.0 * light, size / 2.0 * (1.0 + 0.22 * peak) * scale, c.fade((0.28 + 0.72 * light) * all));
-    }
+    // At rest they're a little brighter than the other lines, as they always were.
+    dot_row(g, x, y, size, front, scale, all, dim.mix(lit, 0.08), lit);
 }
 
-fn waiting(ui: &mut Ui, x: f32, y: f32, size: f32) {
-    let c = ui.p.subtle;
-    for i in 0..3 {
-        let w = ((ui.now * 5.2 - i as f64 * 0.7).sin() * 0.5 + 0.5) as f32;
-        ui.g.circle(x + i as f32 * size * 1.8, y - 3.0 * w, size / 2.0, c.fade(0.35 + 0.65 * w));
-    }
+/// While the lyrics are looked for: the light goes across the dots again and again.
+pub fn waiting(ui: &mut Ui, x: f32, y: f32, size: f32) {
+    let (lit, dim, _) = inks(&ui.p);
+    let front = ((ui.now * 0.85) % 1.0) as f32 * 4.6 - 0.8;
+    dot_row(&mut ui.g, x, y, size, front, 1.0, 1.0, dim, lit);
     ui.busy = true;
 }
 
@@ -369,9 +461,14 @@ pub fn side(app: &mut App, ui: &mut Ui, v: &mut LyricView, r: Rect) {
         ui.g.text(t("lyrics"), rect(r.x, r.mid().1 - 20.0, r.w, 60.0), &f, p.ghost);
         return;
     }
+    // They fade out at both ends.
+    let above = (v.off / 40.0).clamp(0.0, 1.0);
+    ui.g.push_fade(rect(r.x, r.y, r.w, r.h), false, 64.0 * above, 110.0);
     v.draw(app, ui, view, false);
-    // Under the pointer: nudging them, and where they come from.
-    let shown = ui.glide(id("lyric tools"), if ui.inside(&r) { 1.0 } else { 0.0 }, 240.0);
+    ui.g.pop_layer();
+    // Under the pointer: nudging them, and where they come from. It stays while its list is open.
+    let listed = app.menu.as_ref().is_some_and(|m| m.number == v.list);
+    let shown = ui.glide(id("lyric tools"), if ui.inside(&r) || listed { 1.0 } else { 0.0 }, 240.0);
     if shown > 0.01 && !app.lyrics.is_empty() {
         let from = app.lyrics[app.lyrics_pick].from.clone();
         let timed = app.lyrics[app.lyrics_pick].kind < 2;
@@ -379,11 +476,18 @@ pub fn side(app: &mut App, ui: &mut Ui, v: &mut LyricView, r: Rect) {
         let fw = ui.g.measure(&from, &f, 0.0).0 + 36.0;
         let w = fw + 8.0 + if timed { 124.0 } else { 0.0 };
         let b = rect(r.x + (r.w - w) / 2.0, r.bottom() - 52.0, w, 38.0);
-        let back = if p.light { Color::hex(0xF7FDFDFE) } else { Color::hex(0xF21A1A20) };
-        ui.g.push_opacity(b.inset(-4.0), shown);
+        ui.g.push_opacity(b.inset(-24.0), shown);
+        ui.g.push_move(moved(0.0, 8.0 * (1.0 - shown)));
         ui.wall(b);
-        ui.g.fill(b, 13.0, back);
-        ui.g.edge(b, 13.0, 1.0, p.divider);
+        // Made of what the panel is made of: glass over the lyrics' colors, or Halftone's flat gray.
+        ui.g.shadow(b, 14.0, 18.0, 5.0, if p.light { 0.12 } else { 0.35 });
+        if p.glass {
+            ui.g.fill(b, 14.0, ui.tint.alpha(0.94));
+            ui.g.fill(b, 14.0, p.chip);
+        } else {
+            ui.g.fill(b, 14.0, p.menu.mix(p.accent, 0.05));
+        }
+        ui.pane_edge(b, 14.0);
         let mut x = b.x + 4.0;
         if timed {
             shift_buttons(app, ui, x, b.y + 5.0, "side");
@@ -392,16 +496,22 @@ pub fn side(app: &mut App, ui: &mut Ui, v: &mut LyricView, r: Rect) {
         }
         let s = rect(x, b.y + 5.0, fw, 28.0);
         let got = ui.press(id("lyrics from"), s);
-        if got.hover {
-            ui.g.fill(s, 9.0, p.hover);
-        }
+        let lit = ui.glide(id("lyrics from"), if got.hover || listed { 1.0 } else { 0.0 }, 160.0);
+        ui.g.fill(s, 10.0, p.hover.fade(lit));
         ui.g.text_mid(&from, rect(x + 9.0, s.y, fw, s.h), &f, p.text);
-        ui.g.icon(&icons::DOWN, rect(s.right() - 22.0, s.y, 16.0, s.h), 9.0, p.subtle);
+        // Its arrow turns up while the list is open.
+        let turn = ui.glide(id("lyrics from turn"), if listed { 180.0 } else { 0.0 }, 260.0);
+        let arrow = rect(s.right() - 22.0, s.y, 16.0, s.h);
+        ui.g.push_move(turned(turn, arrow.mid().0, arrow.mid().1));
+        ui.g.icon(&icons::DOWN, arrow, 9.0, p.subtle.mix(p.text, lit));
+        ui.g.pop_move();
         if got.clicked {
             let items = sources(app);
             let n = items.len() as f32;
             app.show_menu((s.x - 60.0, b.y - 20.0 - n * 34.0), items);
+            v.list = app.menu.as_ref().map_or(0, |m| m.number);
         }
+        ui.g.pop_move();
         ui.g.pop_layer();
     }
 }
@@ -449,31 +559,27 @@ pub fn cinema(app: &mut App, ui: &mut Ui, v: &mut LyricView) {
         (v.missing, v.middle) = (None, false);
     }
     let aside = ui.drift(id("cinema aside"), if v.middle { 0.0 } else { 1.0 }, 780.0);
-    let room = (left - 40.0).max(200.0);
-    let k = (body.h / 676.0).min(room / 420.0).min(1.0);
-    let cx = all.mid().0 + (body.x + (left - 40.0) / 2.0 - all.mid().0) * aside;
-    let (w, h) = (420.0, 676.0);
-    ui.g.push_move(moved(cx - w * k / 2.0, body.y + (body.h - h * k) / 2.0));
-    // (Scaled as a whole when the window is small; the pointer is scaled along.)
-    ui.g.push_move(scaled(k, 0.0, 0.0));
-    let mouse = ui.mouse;
-    let origin = (cx - w * k / 2.0, body.y + (body.h - h * k) / 2.0);
-    song(app, ui, v, w, origin, k);
-    ui.mouse = mouse;
-    ui.g.pop_move();
-    ui.g.pop_move();
+    let room = (left - 24.0).max(200.0);
+    // As big as the window lets it be.
+    let (w, h) = (420.0, 686.0);
+    let k = (body.h / h).min(room / w).min(1.75);
+    let cx = all.mid().0 + (body.x + (left - 24.0) / 2.0 - all.mid().0) * aside;
+    let size = ui.glide(id("cinema cover size"), (app.set.cinema_cover as f32 / 100.0).clamp(0.4, 1.0), 260.0);
+    let h = h - w * (1.0 - size);
+    song(app, ui, v, w, (cx - w * k / 2.0, body.y + (body.h - h * k) / 2.0), k, size);
 
     // New lyrics rise into view once they're there.
     // (Not before the song has moved over to the left.)
     let there = !app.lyrics_busy && !app.no_lyrics() && aside > 0.999;
     let shown = ui.glide(id("cinema words"), if there { 1.0 } else { 0.0 }, if there { 520.0 } else { 140.0 });
     if shown > 0.01 && there {
-        let r = rect(body.x + left, body.y, body.w - left - 24.0, body.h);
+        let r = rect(body.x + left + 16.0, 0.0, body.w - left - 40.0, ui.h);
         if shown < 1.0 {
             ui.g.push_opacity(r, shown);
             ui.g.push_move(moved(0.0, 28.0 * (1.0 - shown)));
         }
-        ui.g.push_fade(r, false, (r.h * 0.08).min(56.0), (r.h * 0.16).min(130.0));
+        // They come up out of nothing at both ends, however far apart they are.
+        ui.g.push_fade(r, false, r.h * 0.24, r.h * 0.3);
         ui.clip(r);
         v.draw(app, ui, r, true);
         ui.unclip();
@@ -485,16 +591,19 @@ pub fn cinema(app: &mut App, ui: &mut Ui, v: &mut LyricView) {
     }
 
     // The buttons and the pointer fade away when the mouse rests for a moment, unless it's on them.
-    let (leave, look, buttons) = (rect(10.0, 6.0, 44.0, 34.0), rect(ui.w - 10.0 - 120.0 - 8.0 - 82.0, 6.0, 82.0, 34.0), rect(ui.w - 10.0 - 120.0, 6.0, 120.0, 34.0));
-    let on = [leave, look, buttons].iter().any(|b| b.has(ui.mouse.0, ui.mouse.1)) || app.cinema_look;
-    let show = on || !app.cinema || ui.rest() < 2.5;
-    if show && !on {
-        ui.later((2.52 - ui.rest()).max(0.02));
+    let (leave, buttons) = (rect(10.0, 6.0, 44.0, 34.0), rect(ui.w - 10.0 - 158.0, 6.0, 158.0, 34.0));
+    let on = [leave, buttons, v.tab].iter().any(|b| b.has(ui.mouse.0, ui.mouse.1)) || app.cinema_look;
+    let stays = app.set.cinema_bar_seconds.clamp(0.5, 60.0);
+    let moved_lately = on || !app.cinema || ui.rest() < stays;
+    if moved_lately && !on {
+        ui.later((stays + 0.02 - ui.rest()).max(0.02));
     }
-    if !show {
+    if !moved_lately {
         ui.cursor = crate::ui::Cursor::Hidden;
     }
-    let chrome = ui.glide(id("cinema chrome"), if show { 1.0 } else { 0.0 }, if show { 180.0 } else { 450.0 });
+    let show = moved_lately || !app.set.cinema_bar_hides;
+    let chrome = ui.glide(id("cinema chrome"), if show { 1.0 } else { 0.0 }, if show { 260.0 } else { 520.0 });
+    v.chrome = chrome;
     if chrome > 0.002 {
         ui.g.push_opacity(rect(0.0, 0.0, ui.w, 54.0), chrome);
         ui.g.fill(leave, 11.0, p.chip);
@@ -503,97 +612,212 @@ pub fn cinema(app: &mut App, ui: &mut Ui, v: &mut LyricView) {
         }
         ui.g.fill(buttons, 11.0, p.chip);
         screens::window_buttons(app, ui, buttons.right() - 3.0, 9.0);
-        ui.g.fill(look, 11.0, p.chip);
-        ui.slide(id("cinema tools"), (look.x, look.y), p.hover, true);
-        let c = if app.cinema_look { p.accent } else { p.subtle };
-        if ui.icon_button_in(id("cinema look"), &icons::EQUALIZER, rect(look.x + 3.0, 9.0, 38.0, 28.0), 12.0, t("Settings"), c, 8.0) {
-            app.cinema_look = !app.cinema_look;
-        }
         let (icon, tip) = if app.full_screen { (&icons::LEAVE_FULL_SCREEN, "Exit full screen (Esc)") } else { (&icons::FULL_SCREEN, "Full screen (F11)") };
-        if ui.icon_button_in(id("cinema full"), icon, rect(look.x + 41.0, 9.0, 38.0, 28.0), 12.0, t(tip), p.subtle, 8.0) {
+        if ui.icon_button_in(id("cinema full"), icon, rect(buttons.x + 3.0, 9.0, 38.0, 28.0), 12.0, t(tip), p.subtle, 8.0) {
             app.actions.push(WindowAction::FullScreen);
         }
-        ui.slide_end();
         ui.g.pop_layer();
     }
     if !app.cinema {
         app.cinema_look = false;
     }
-    let v = ui.glide(id("cinema panel"), if app.cinema_look { 1.0 } else { 0.0 }, if app.cinema_look { 200.0 } else { 140.0 });
-    if v > 0.01 {
-        look_panel(app, ui, v);
-    }
 }
 
-/// Cinema's settings, under their button: how the lyrics look, and speed and effects.
-fn look_panel(app: &mut App, ui: &mut Ui, v: f32) {
+/// How far cinema's tab is unfolded into its settings (0..1).
+pub fn unfolded(app: &App, ui: &mut Ui) -> f32 {
+    let on = app.cinema && app.cinema_look;
+    ui.drift(id("cinema tab open"), if on { 1.0 } else { 0.0 }, if on { 460.0 } else { 340.0 })
+}
+
+/// The outline of a tab that grows out of the window's upper edge: it flares into the edge at both sides, and its lower
+/// corners are round.
+pub fn tab_edge(r: Rect, flare: f32, round: f32) -> Vec<(f32, f32)> {
+    let round = round.min(r.h * 0.7).min(r.w / 2.0);
+    let flare = flare.min(r.h - round).max(0.0);
+    // A quarter of a soft corner (between a circle and a square), from `a` around `corner` to `b`.
+    let corner = |out: &mut Vec<(f32, f32)>, a: (f32, f32), c: (f32, f32), b: (f32, f32)| {
+        for i in 0..=14 {
+            let t = i as f32 / 14.0;
+            let u = 1.0 - t;
+            // (A cubic whose handles reach most of the way to the corner.)
+            const H: f32 = 0.62;
+            let (p1, p2) = ((a.0 + (c.0 - a.0) * H, a.1 + (c.1 - a.1) * H), (b.0 + (c.0 - b.0) * H, b.1 + (c.1 - b.1) * H));
+            let at = |a: f32, p: f32, q: f32, b: f32| u * u * u * a + 3.0 * u * u * t * p + 3.0 * u * t * t * q + t * t * t * b;
+            out.push((at(a.0, p1.0, p2.0, b.0), at(a.1, p1.1, p2.1, b.1)));
+        }
+    };
+    let mut out = vec![];
+    let (x, y, x2, y2) = (r.x, r.y, r.right(), r.bottom());
+    corner(&mut out, (x - flare, y), (x, y), (x, y + flare));
+    corner(&mut out, (x, y2 - round), (x, y2), (x + round, y2));
+    corner(&mut out, (x2 - round, y2), (x2, y2), (x2, y2 - round));
+    corner(&mut out, (x2, y + flare), (x2, y), (x2 + flare, y));
+    // (Its upper edge is out of sight.)
+    out.push((x2 + flare, y - 4.0));
+    out.push((x - flare, y - 4.0));
+    out
+}
+
+const TAB: f32 = 40.0;
+
+/// The tab in the middle of cinema's upper edge: where the lyrics come from, moving with the sound. Clicked, it unfolds
+/// into cinema's settings, and what's behind it blurs.
+pub fn tab(app: &mut App, ui: &mut Ui, v: &mut LyricView, there: f32) {
     let p = ui.p;
-    // It grows or shrinks to what's picked.
+    let open = unfolded(app, ui);
+    let chrome = v.chrome.max(open) * there;
+    if chrome <= 0.002 {
+        v.tab = Rect::default();
+        return;
+    }
+    let all = rect(0.0, 0.0, ui.w, ui.h);
+    if open > 0.0 {
+        ui.g.frost(all, 0.0, open);
+        ui.g.fill(all, 0.0, Color::rgb(0.0, 0.0, 0.0).alpha(0.42 * open));
+    }
+    let some = !app.lyrics.is_empty() && !app.lyrics_busy;
+    let words = if some {
+        tf("Lyrics from {0}", &[&app.lyrics[app.lyrics_pick.min(app.lyrics.len() - 1)].from])
+    } else {
+        t(if app.lyrics_busy { "Looking for lyrics…" } else { "No lyrics" }).to_string()
+    };
+    let f = Font::new(13.0, 600);
+    let ww = ui.g.measure(&words, &f, 0.0).0.min(ui.w * 0.4);
+    let plain = ui.glide(id("cinema tab words"), 24.0 + 24.0 + 10.0 + ww + 8.0 + 14.0 + 22.0, 320.0);
+    let k = id("cinema tab");
+    let over = !app.cinema_look && v.tab.has(ui.mouse.0, ui.mouse.1);
+    // It grows a little under the pointer, and gives in when it's pressed.
+    let lift = ui.glide(k ^ 1, if over { 1.0 } else { 0.0 }, if over { 260.0 } else { 340.0 }) * (1.0 - open);
+    let press = ui.glide(k ^ 2, if over && ui.is_down { 1.0 } else { 0.0 }, 140.0) * (1.0 - open);
     let sound = ui.glide(id("cinema sound"), if app.cinema_sound { 1.0 } else { 0.0 }, 260.0);
-    let tall = 60.0 + 317.0 * (1.0 - sound) + crate::sound::tall(app, ui) * sound;
-    let r = rect(ui.w - 342.0, 54.0 - 8.0 * (1.0 - v), 330.0, tall.min(ui.h - 66.0));
-    let k = id("cinema panel wall");
+    let rows_h = LOOK_H * (1.0 - sound) + (crate::sound::tall(app, ui) + 8.0) * sound;
+    let (big_w, big_h) = (404.0f32.min(ui.w - 40.0), (HEAD + rows_h).min(ui.h - 40.0));
+    let small = (plain + 22.0 * lift - 6.0 * press, TAB + 7.0 * lift - 2.0 * press);
+    let (w, h) = (small.0 + (big_w - small.0) * open, small.1 + (big_h - small.1) * open);
+    // Hidden, it's all the way up, out of the window.
+    let r = rect(ui.w / 2.0 - w / 2.0, -(h + 6.0) * (1.0 - chrome), w, h);
     if app.cinema_look {
-        // A click anywhere else closes it.
-        ui.wall(rect(0.0, 46.0, ui.w, ui.h));
-        if ui.hit(k ^ 1, rect(0.0, 46.0, ui.w, ui.h)).clicked {
+        ui.wall(all);
+        if ui.hit(k ^ 3, all).clicked {
             app.cinema_look = false;
         }
         ui.wall(r);
-        ui.hit(k, r);
+        ui.hit(k ^ 4, r);
     }
-    ui.g.push_opacity(r.inset(-30.0), v);
-    ui.g.shadow(r, 16.0, 30.0, 10.0, 0.35);
-    ui.g.fill(r, 16.0, p.floor.alpha(0.86));
-    ui.g.fill(r, 16.0, p.sheet);
-    ui.pane_edge(r, 16.0);
-    let (x, w) = (r.x + 18.0, r.w - 36.0);
+    let round = 17.0 + 3.0 * lift + 7.0 * open;
+    let (flare, line) = (16.0 + 3.0 * lift + 8.0 * open, 1.0);
+    if open > 0.0 {
+        ui.g.shadow(rect(r.x, r.y - 30.0, r.w, r.h + 30.0), round, 40.0, 14.0, 0.5 * open);
+    }
+    if let Some(o) = ui.g.outline(&[tab_edge(r, flare, round)]) {
+        // The page's color, nearly black, so it belongs to what plays.
+        let c = Color::hex(0xFF0B0B0D).mix(p.accent.alpha(1.0), if p.glass { 0.0 } else { 0.035 });
+        let deep = c.alpha(0.86 + 0.08 * open);
+        ui.g.fill_outline(&o, r.y, r.bottom(), &[(0.0, deep), (1.0, deep)]);
+        let w = Color::rgb(1.0, 1.0, 1.0);
+        ui.g.edge_outline(&o, r.y, r.bottom(), &[(0.0, w.alpha(0.0)), (0.35, w.alpha(0.05 * line)), (1.0, w.alpha(0.16 + 0.08 * lift))]);
+    }
+    v.tab = rect(r.x - 6.0, 0.0, r.w + 12.0, r.bottom().max(0.0) + 4.0);
+    ui.clip(rect(r.x, 0.0, r.w, r.bottom().max(0.0)));
+    let face = (1.0 - open * 2.4).clamp(0.0, 1.0);
+    if face > 0.0 {
+        if !app.cinema_look && ui.press(k, r).clicked {
+            app.cinema_look = true;
+        }
+        let c = p.subtle.mix(p.text, 0.5 + 0.5 * lift).fade(face);
+        let line = rect(r.x, r.y, r.w, small.1);
+        let x = line.mid().0 - (24.0 + 10.0 + ww + 8.0 + 14.0) / 2.0;
+        crate::waves::listen(app, ui);
+        let mark = rect(x, line.y, 24.0, line.h);
+        let lit = p.accent.fade(face);
+        if app.set.playing_mark == "bars" { crate::waves::bars(&app.pulse, ui, mark, lit, 15.0) } else { crate::waves::wave(&app.pulse, ui, mark, lit, 24.0, 15.0) }
+        ui.g.text_mid(&words, rect(x + 34.0, line.y, ww + 2.0, line.h), &f, c);
+        ui.g.icon(&icons::DOWN, rect(x + 34.0 + ww + 8.0, line.y + 1.0 + 2.0 * lift, 14.0, line.h), 9.5, c);
+    }
+    let inside = ((open - 0.42) / 0.58).clamp(0.0, 1.0);
+    if inside > 0.0 {
+        let was = std::mem::replace(&mut ui.off, !app.cinema_look);
+        ui.g.push_opacity(r.inset(-20.0), inside);
+        ui.g.push_move(moved(0.0, -14.0 * (1.0 - inside)));
+        look_panel(app, ui, rect(ui.w / 2.0 - big_w / 2.0, r.y, big_w, r.h), sound);
+        ui.g.pop_move();
+        ui.g.pop_layer();
+        ui.off = was;
+    }
+    ui.unclip();
+}
+
+/// How high the head of cinema's settings is, and what's in them about lyrics and the tab itself.
+const HEAD: f32 = 66.0;
+const LOOK_H: f32 = 65.0 * 4.0 + 49.0 * 2.0 + 41.0 + 49.0 + 65.0 + 14.0;
+
+/// Cinema's settings: how the lyrics look, where they come from, the tab itself, and speed and effects.
+fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
+    let p = ui.p;
+    let (x, w) = (r.x + 24.0, r.w - 48.0);
     let (f, bold) = (Font::new(13.0, 500), Font::new(13.0, 700));
     let mut l = app.set.cinema_lyrics.clone();
     let now = if app.cinema_sound { "sound" } else { "lyrics" };
-    if let Some(to) = crate::sound::picks(ui, id("cinema tabs"), rect(x, r.y + 14.0, w - 36.0, 36.0), 2, now, &[("lyrics", "Lyrics"), ("sound", "Speed and effects")]) {
+    if let Some(to) = crate::sound::picks(ui, id("cinema tabs"), rect(x, r.y + 18.0, w - 42.0, 36.0), 2, now, &[("lyrics", "Appearance"), ("sound", "Speed and effects")]) {
         app.cinema_sound = to == "sound";
     }
-    let mut hit = ui.icon_button_in(id("cinema reset"), &icons::UNDO, rect(x + w - 26.0, r.y + 16.0, 32.0, 32.0), 13.0, t("Reset"), p.subtle, 9.0);
+    let mut hit = ui.icon_button_in(id("cinema reset"), &icons::UNDO, rect(x + w - 32.0, r.y + 20.0, 32.0, 32.0), 13.0, t("Reset"), p.subtle, 9.0);
     if hit && app.cinema_sound {
         crate::sound::set_style(&mut app.set, "normal");
         app.apply_sound();
         hit = false;
     } else if hit {
         l = Default::default();
+        (app.set.cinema_bar_hides, app.set.cinema_bar_seconds, app.set.cinema_cover) = (true, 2.5, 75.0);
     }
-    let view = rect(r.x, r.y + 58.0, r.w, r.h - 60.0);
-    if app.cinema_sound {
-        let (sid, all) = (Ui::scroll_id("cinema sound", false), crate::sound::tall(app, ui));
-        ui.clip(view);
-        ui.g.push_opacity(view, sound);
-        let off = ui.scroll(sid, view, all);
-        crate::sound::rows(app, ui, "cinema", x, view.y + 4.0 - off, w);
-        ui.scrollbar(sid, view);
-        ui.g.pop_layer();
-        ui.unclip();
-        ui.g.pop_layer();
+    let view = rect(r.x, r.y + HEAD - 6.0, r.w, (r.h - HEAD + 6.0 - 8.0).max(0.0));
+    if view.h < 8.0 {
         return;
     }
     ui.clip(view);
+    if app.cinema_sound {
+        let (sid, all) = (Ui::scroll_id("cinema sound", false), crate::sound::tall(app, ui));
+        ui.g.push_opacity(view, sound);
+        let off = ui.scroll(sid, view, all);
+        ui.fade(sid, view);
+        crate::sound::rows(app, ui, "cinema", x, view.y + 4.0 - off, w);
+        ui.unfade();
+        ui.scrollbar(sid, view);
+        ui.g.pop_layer();
+        ui.unclip();
+        return;
+    }
     ui.g.push_opacity(view, 1.0 - sound);
-    let mut y = r.y + 52.0;
-    for (name, value, from, to, step) in [("Distance between lines", &mut l.gap, 20.0, 300.0, 5.0), ("Text size", &mut l.size, 60.0, 160.0, 1.0), ("Blur strength", &mut l.blur, 0.0, 200.0, 5.0)] {
-        ui.g.text(t(name), rect(x, y + 12.0, w - 60.0, 18.0), &f, p.text);
-        ui.g.text(&format!("{value:.0}%"), rect(x + w - 60.0, y + 12.0, 60.0, 18.0), &bold.right(), p.text);
+    let sid = Ui::scroll_id("cinema look", false);
+    let off = ui.scroll(sid, view, LOOK_H);
+    ui.fade(sid, view);
+    let mut y = view.y - off;
+    let line = |ui: &mut Ui, y: f32| ui.g.fill(rect(x, y, w, 1.0), 0.0, p.divider);
+    let mut slide = |ui: &mut Ui, name: &str, value: &mut f64, (from, to, step): (f64, f64, f64), said: String, y: f32| -> bool {
+        ui.g.text(t(name), rect(x, y + 12.0, w - 70.0, 18.0), &f, p.text);
+        ui.g.text(&said, rect(x + w - 70.0, y + 12.0, 70.0, 18.0), &bold.right(), p.text);
         let (moved, done) = ui.slider(id(("cinema", name)), rect(x, y + 34.0, w, 18.0), ((*value - from) / (to - from)) as f32);
+        let mut hit = done;
         if let Some(m) = moved {
             let new: f64 = ((from + m as f64 * (to - from)) / step).round() * step;
             hit |= new != *value;
             *value = new;
         }
-        hit |= done;
-        ui.g.fill(rect(x, y + 64.0, w, 1.0), 0.0, p.divider);
-        y += 65.0;
-    }
-    if hit {
-        app.set.cinema_lyrics = l;
+        hit
+    };
+    let mut cover = app.set.cinema_cover;
+    let said = format!("{cover:.0}%");
+    if slide(ui, "Cover size", &mut cover, (40.0, 100.0, 5.0), said, y) {
+        app.set.cinema_cover = cover;
         app.save_settings();
+    }
+    line(ui, y + 64.0);
+    y += 65.0;
+    for (name, value, from, to, step) in [("Distance between lines", &mut l.gap, 20.0, 300.0, 5.0), ("Text size", &mut l.size, 60.0, 160.0, 1.0), ("Blur strength", &mut l.blur, 0.0, 200.0, 5.0)] {
+        let said = format!("{value:.0}%");
+        hit |= slide(ui, name, value, (from, to, step), said, y);
+        line(ui, y + 64.0);
+        y += 65.0;
     }
     ui.g.text_mid(t("Translate"), rect(x, y + 12.0, 200.0, 24.0), &f, p.text);
     if ui.toggle(id("cinema translate"), x + w - 40.0, y + 12.0, app.set.translate_lyrics) {
@@ -601,20 +825,16 @@ fn look_panel(app: &mut App, ui: &mut Ui, v: f32) {
         app.save_settings();
         app.translate();
     }
-    ui.g.fill(rect(x, y + 48.0, w, 1.0), 0.0, p.divider);
+    line(ui, y + 48.0);
     y += 49.0;
     // This song's.
     let some = !app.lyrics.is_empty();
     let o = if some { 1.0 } else { 0.4 };
-    ui.g.text_mid(t("Timing of this song"), rect(x, y + 9.0, 180.0, 28.0), &f, p.text.fade(o));
-    ui.off = !some;
-    shift_buttons(app, ui, x + w + 6.0 - 116.0, y + 9.0, "cinema panel");
-    ui.off = false;
-    ui.g.text_mid(t("Lyrics from"), rect(x, y + 42.0, 180.0, 28.0), &f, p.text.fade(o));
+    ui.g.text_mid(t("Lyrics from"), rect(x, y + 10.0, 180.0, 28.0), &f, p.text.fade(o));
     if some {
         let from = app.lyrics[app.lyrics_pick.min(app.lyrics.len() - 1)].from.clone();
         let fw = ui.g.measure(&from, &bold, 0.0).0 + 36.0;
-        let s = rect(x + w + 8.0 - fw, y + 42.0, fw, 28.0);
+        let s = rect(x + w + 8.0 - fw, y + 10.0, fw, 28.0);
         let got = ui.press(id("cinema from"), s);
         ui.light(id("cinema from"), s, 9.0, got.hover);
         ui.g.text_mid(&from, rect(s.x + 9.0, s.y, fw, s.h), &bold, p.text);
@@ -624,18 +844,49 @@ fn look_panel(app: &mut App, ui: &mut Ui, v: f32) {
             app.show_menu((s.x, s.bottom() + 4.0), items);
         }
     }
+    ui.g.text_mid(t("Timing of this song"), rect(x, y + 45.0, 180.0, 28.0), &f, p.text.fade(o));
+    let was = std::mem::replace(&mut ui.off, !some || !app.cinema_look);
+    shift_buttons(app, ui, x + w + 6.0 - 116.0, y + 45.0, "cinema panel");
+    ui.off = was;
+    line(ui, y + 89.0);
+    y += 90.0;
+    // The tab itself.
+    ui.g.text_mid(t("Hide this bar when the mouse rests"), rect(x, y + 12.0, w - 60.0, 24.0), &f, p.text);
+    if ui.toggle(id("cinema bar hides"), x + w - 40.0, y + 12.0, app.set.cinema_bar_hides) {
+        app.set.cinema_bar_hides = !app.set.cinema_bar_hides;
+        app.save_settings();
+    }
+    line(ui, y + 48.0);
+    y += 49.0;
+    let on = ui.glide(id("cinema bar time"), if app.set.cinema_bar_hides { 1.0 } else { 0.38 }, 220.0);
+    ui.g.push_opacity(rect(r.x, y, r.w, 64.0), on);
+    let was = std::mem::replace(&mut ui.off, !app.set.cinema_bar_hides || !app.cinema_look);
+    let mut seconds = app.set.cinema_bar_seconds;
+    let said = tf("{0} s", &[&format!("{seconds:.1}")]);
+    if slide(ui, "It stays for", &mut seconds, (1.0, 15.0, 0.5), said, y) {
+        app.set.cinema_bar_seconds = seconds;
+        app.save_settings();
+    }
+    ui.off = was;
+    ui.g.pop_layer();
+    ui.unfade();
+    ui.scrollbar(sid, view);
+    if hit {
+        app.set.cinema_lyrics = l;
+        app.save_settings();
+    }
     ui.g.pop_layer();
     ui.unclip();
-    ui.g.pop_layer();
 }
 
-/// The song, drawn at the origin, 420 wide; `o` and `k` are where that is on the window and how big.
-fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k: f32) {
-    // What can be clicked is told in the window's own points, so the controls are drawn there.
+/// The song: its cover, words and controls. They're laid out 420 wide; `o` and `k` are where that is and how big, and
+/// `size` is how much of that width the cover takes.
+fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k: f32, size: f32) {
     let p = ui.p;
     let Some(s) = app.current.clone() else { return };
-    let c = rect(0.0, 0.0, w, w);
-    ui.g.shadow(c, 18.0, 60.0, 14.0, 0.55);
+    let at = |x: f32, y: f32| (o.0 + x * k, o.1 + y * k);
+    let high = w * size;
+    let c = rect(o.0 + (w - high) * k / 2.0, o.1, high * k, high * k);
     // A new cover fades in over the old one, once it's there.
     if v.cover.as_ref().is_none_or(|x| x.key() != s.key()) {
         let url = crate::links::cover(&s);
@@ -651,16 +902,22 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
             ui.later(0.05);
         }
     }
+    // Paused, the cover steps back; when the music goes on it comes forward again.
+    let plays = app.playing() || app.resolving && !app.hold;
+    let near = ui.drift(id("cinema near"), if plays { 1.0 } else { 0.0 }, 620.0);
+    ui.g.push_move(scaled(0.84 + 0.16 * near, c.mid().0, c.mid().1));
+    ui.g.shadow(c, 18.0 * k, 60.0, 14.0, 0.35 + 0.2 * near);
     let shown = v.cover.clone().unwrap_or_else(|| s.clone());
-    screens::song_cover(app, ui, &shown, c, 18.0);
+    screens::song_cover(app, ui, &shown, c, 18.0 * k);
     let old = ui.glide(id("cinema cover"), 0.0, 460.0);
     if old <= 0.002 {
         v.cover_old = None;
     } else if let Some(o) = v.cover_old.clone() {
         ui.g.push_opacity(c, old);
-        screens::song_cover(app, ui, &o, c, 18.0);
+        screens::song_cover(app, ui, &o, c, 18.0 * k);
         ui.g.pop_layer();
     }
+    ui.g.pop_move();
     // Its words slide in.
     let key = (id(("cinema song", s.key())) % 9973) as f32;
     if ui.glide(id("cinema song is"), key, 1.0) != key {
@@ -668,36 +925,32 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
     }
     let new = ui.glide(id("cinema title"), 0.0, 420.0);
     ui.g.push_move(moved(16.0 * new, 0.0));
-    let (ink, quiet) = (p.text.fade(1.0 - 0.8 * new), p.subtle.fade(1.0 - 0.8 * new));
-    let title = Font::heading(26.0);
+    let ink = p.text.fade(1.0 - 0.8 * new);
     let mark = s.is_explicit == Some(true);
-    let used = ui.g.text(&s.title, rect(0.0, w + 22.0, w - 60.0 - if mark { 26.0 } else { 0.0 }, 36.0), &title, ink).0;
+    let (tx, ty) = at(0.0, high + 22.0);
+    let room = (w - 60.0) * k;
+    let used = ui.g.text(&s.title, rect(tx, ty, room - if mark { 26.0 } else { 0.0 }, 36.0 * k), &Font::heading(26.0 * k), ink).0;
     if mark {
-        ui.explicit_mark(used + 9.0, w + 34.0);
+        ui.explicit_mark(tx + used + 9.0, ty + 17.0 * k - 4.0);
     }
-    ui.g.text(&s.artist, rect(0.0, w + 58.0, w - 60.0, 24.0), &Font::new(17.0, 500), quiet);
+    ui.hit(id("cinema words"), rect(tx, ty, room, 34.0 * k)); // (so they travel under the pointer, if they're long)
+    crate::artists::line(app, ui, "cinema", &s, rect(tx, ty + 36.0 * k, room, 27.0 * k), 16.5 * k, 1.0 - 0.8 * new);
     ui.g.pop_move();
-    ui.g.pop_move();
-    ui.g.pop_move();
-    let at = |x: f32, y: f32| (o.0 + x * k, o.1 + y * k);
-    let (tx, ty) = at(0.0, w + 22.0);
-    ui.hit(id("cinema words"), rect(tx, ty, (w - 60.0) * k, 62.0 * k)); // (so they travel under the pointer, if they're long)
-    let (hx, hy) = at(w - 44.0, w + 32.0);
+    let (hx, hy) = at(w - 46.0, high + 30.0);
     let liked = app.is_liked(&s);
-    if ui.glass_button(id("cinema heart"), if liked { &icons::HEART_FULL } else { &icons::HEART }, rect(hx, hy, 44.0 * k, 40.0 * k), "", liked) {
+    if screens::big_heart(ui, id("cinema heart"), rect(hx, hy, 46.0 * k, 42.0 * k), k, liked) {
         app.toggle_like(&s);
     }
-    let (lx, ly) = at(0.0, w + 108.0);
+    let (lx, ly) = at(0.0, high + 106.0);
     let shown = screens::seek_line(app, ui, rect(lx, ly, w * k, 16.0), "cinema");
-    let f = Font::new(12.0, 600);
-    ui.g.text(&crate::model::clock(shown), rect(lx, ly + 18.0, 60.0, 16.0), &f, p.subtle);
-    ui.g.text(&crate::model::clock(app.length), rect(lx + w * k - 60.0, ly + 18.0, 60.0, 16.0), &f.right(), p.subtle);
-    let (px, py) = at(w / 2.0, w + 186.0);
-    screens::transport(app, ui, px, py.max(ly + 70.0), if k > 0.7 { 1.5 } else { 1.0 }, "cinema");
-    let (_, vy) = at(0.0, w + 244.0);
-    screens::volume(app, ui, px - 98.0, vy.max(ly + 122.0), 150.0, "cinema");
-    ui.g.push_move(IDENTITY);
-    ui.g.push_move(IDENTITY);
+    let f = Font::new(12.0 * k.clamp(0.9, 1.3), 600);
+    ui.g.text(&crate::model::clock(shown), rect(lx, ly + 19.0, 80.0, 20.0), &f, p.subtle);
+    ui.g.text(&crate::model::clock(app.length), rect(lx + w * k - 80.0, ly + 19.0, 80.0, 20.0), &f.right(), p.subtle);
+    let (px, py) = at(w / 2.0, high + 190.0);
+    screens::transport(app, ui, px, py.max(ly + 70.0), if k > 0.7 { 1.5 * k.max(0.8) } else { 1.0 }, "cinema");
+    let (_, vy) = at(0.0, high + 250.0);
+    let long = 170.0 * k.max(0.8);
+    screens::volume(app, ui, px - (long + 32.0) / 2.0 - 6.0, vy.max(ly + 122.0), long, "cinema");
 }
 
 /// For the settings: what the lyrics say about themselves.

@@ -30,7 +30,8 @@ your copyright in it, and you permanently allow YesD3v to use, change and licens
 ## Other people's work
 
 Yield includes open-source components that stay under their own licenses, listed in
-[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) (Windows) and
+[THIRD-PARTY-NOTICES-LINUX.txt](THIRD-PARTY-NOTICES-LINUX.txt) (Linux).
 
 Yield is an independent project. It is not affiliated with, endorsed by or sponsored by Spotify, YouTube,
 Google, Discord, NetEase, LRCLIB, Microsoft or any other company. Their names and trademarks belong to

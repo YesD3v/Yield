@@ -154,6 +154,13 @@ fn button(ui: &mut Ui, x: f32, y: f32, w: f32, full: bool) {
     ui.ghost(r, 12.0);
 }
 
+/// A song in the queue that's still being found.
+pub fn queued(ui: &mut Ui, r: Rect, n: usize) {
+    ui.ghost(rect(r.x + 6.0, r.y + 6.0, 40.0, 40.0), 6.0);
+    ui.ghost(rect(r.x + 56.0, r.y + 11.0, some(n, (r.w - 110.0).max(60.0)), 11.0), 5.5);
+    ui.ghost(rect(r.x + 56.0, r.y + 30.0, some(n + 3, (r.w - 170.0).max(40.0)), 9.0), 4.5);
+}
+
 /// A song's row: see `screens::song_row`.
 fn song(ui: &mut Ui, r: Rect, n: usize, album: bool) {
     ui.ghost(rect(r.x + 20.0, r.y + 21.0, 12.0, 10.0), 3.0);

@@ -39,6 +39,11 @@ fn version(v: &str) -> Vec<u8> {
 fn main() {
     println!("cargo:rerun-if-changed=assets/yield.res");
     println!("cargo:rerun-if-env-changed=YIELD_VERSION");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        // Elsewhere the icon and the version are in the package. (An AppImage brings a few libraries, next to the program.)
+        println!("cargo:rustc-link-arg-bins=-Wl,-rpath,$ORIGIN/../lib");
+        return;
+    }
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let v = std::env::var("YIELD_VERSION").unwrap_or_else(|_| std::env::var("CARGO_PKG_VERSION").unwrap());
     let res = std::fs::read(std::path::Path::new(&root).join("assets/yield.res")).unwrap();

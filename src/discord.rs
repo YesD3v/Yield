@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! The status on Discord: the song, its artist, a bar with the time and the cover. It talks to the Discord app on
-//! this PC over its pipe; without Discord it quietly looks again now and then.
+//! this PC over its pipe (on Linux a socket); without Discord it quietly looks again now and then.
 
 use crate::app::App;
 use crate::links;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::fs::File;
 use std::io::{Read, Write};
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -26,6 +25,29 @@ fn icon() -> String {
 }
 
 static TO: OnceLock<Sender<Option<Value>>> = OnceLock::new();
+
+/// Whose Discord it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub name: String,
+    pub picture: String,
+}
+
+/// Discord should be asked who it belongs to, even with nothing to show.
+static MEET: AtomicBool = AtomicBool::new(false);
+
+/// What Discord says when it's greeted: also whose it is.
+fn account(hello: &Value) -> Option<Account> {
+    let u = hello.pointer("/data/user")?;
+    let number = u["id"].as_str().filter(|i| i.bytes().all(|b| b.is_ascii_digit()))?;
+    let name = u["global_name"].as_str().filter(|n| !n.is_empty()).or(u["username"].as_str())?.to_string();
+    let picture = match u["avatar"].as_str().filter(|a| a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
+        Some(a) => format!("https://cdn.discordapp.com/avatars/{number}/{a}.png?size=128"),
+        // Without a picture of its own, Discord gives an account one of six.
+        None => format!("https://cdn.discordapp.com/embed/avatars/{}.png", (number.parse::<u64>().ok()? >> 22) % 6),
+    };
+    Some(Account { name, picture })
+}
 
 /// Discord wants 2 to 128 letters.
 fn fit(s: &str) -> Option<String> {
@@ -50,7 +72,12 @@ pub fn activity(app: &App, now_ms: i64) -> Option<Value> {
     // The cover would give the song away, so it only shows along with it.
     let cover = links::cover(t).filter(|u| song && set.discord_show_cover && u.starts_with("http"));
     let mut assets = json!({"large_image": cover.clone().unwrap_or_else(icon)});
-    if cover.is_some() || !playing {
+    // In its corner: whoever plays, or the app.
+    let face = t.everyone().first().and_then(|a| app.faces.get(&a.name.to_lowercase())).filter(|u| song && set.discord_show_artist && u.starts_with("http"));
+    if let Some(f) = face {
+        assets["small_image"] = f.clone().into();
+        assets["small_text"] = t.everyone().first().and_then(|a| fit(&a.name)).unwrap_or("Yield".into()).into();
+    } else if cover.is_some() || !playing {
         assets["small_image"] = icon().into();
         assets["small_text"] = if playing { "Yield" } else { "Paused" }.into();
     }
@@ -84,10 +111,21 @@ pub fn activity(app: &App, now_ms: i64) -> Option<Value> {
 }
 
 impl App {
+    /// The settings are open: whose Discord it is should be known.
+    pub fn meet_discord(&mut self) {
+        if self.discord_account.is_none() && self.set.discord_rpc && !self.pretend && !MEET.swap(true, Ordering::Relaxed) {
+            self.show_discord();
+        }
+    }
+
     pub fn show_discord(&mut self) {
+        // Its picture is looked up along with the song.
+        if let Some(a) = self.current.as_ref().filter(|_| self.set.discord_rpc && self.set.discord_show_artist).and_then(|s| s.everyone().into_iter().next()) {
+            let _ = self.face(&a.name);
+        }
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let a = activity(self, now);
-        if a.is_none() && TO.get().is_none() {
+        if a.is_none() && TO.get().is_none() && !MEET.load(Ordering::Relaxed) {
             return; // nothing to show, and never connected: no need for Discord at all
         }
         let to = TO.get_or_init(|| {
@@ -100,14 +138,34 @@ impl App {
                     crate::app::post(|app| app.show_discord());
                 }
             });
-            std::thread::spawn(move || talk(rx, r"\\.\pipe\discord-ipc-"));
+            std::thread::spawn(move || talk(rx, "discord-ipc-"));
             tx
         });
         let _ = to.send(a);
     }
 }
 
-fn say(pipe: &mut File, op: u32, v: &Value) -> std::io::Result<Value> {
+#[cfg(windows)]
+type Pipe = std::fs::File;
+#[cfg(unix)]
+type Pipe = std::os::unix::net::UnixStream;
+
+/// Discord's end, wherever it is. (There can be more than one Discord: they're numbered.)
+fn reach(name: &str) -> Option<Pipe> {
+    #[cfg(windows)]
+    return (0..10).find_map(|i| Pipe::options().read(true).write(true).open(format!(r"\\.\pipe\{name}{i}")).ok());
+    #[cfg(unix)]
+    {
+        // In a Flatpak or a Snap it has a folder of its own.
+        let places = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"].iter().filter_map(std::env::var_os).chain(["/tmp".into()]).map(std::path::PathBuf::from);
+        let all = places.flat_map(|p| ["", "app/com.discordapp.Discord", "snap.discord", ".flatpak/com.discordapp.Discord/xdg-run", "app/dev.vencord.Vesktop", ".flatpak/dev.vencord.Vesktop/xdg-run"].map(|d| p.join(d)));
+        let found = all.into_iter().find_map(|d| (0..10).find_map(|i| Pipe::connect(d.join(format!("{name}{i}"))).ok()))?;
+        let _ = found.set_read_timeout(Some(Duration::from_secs(20)));
+        Some(found)
+    }
+}
+
+fn say(pipe: &mut Pipe, op: u32, v: &Value) -> std::io::Result<Value> {
     let body = v.to_string();
     let mut frame = op.to_le_bytes().to_vec();
     frame.extend((body.len() as u32).to_le_bytes());
@@ -167,8 +225,8 @@ fn lost_cover(told: &Option<Value>, answer: &Value) -> bool {
 /// How long until it's told again, the first time, the second...; after the last it's left at that.
 const LATER: [u64; 6] = if cfg!(test) { [100; 6] } else { [4_000, 8_000, 15_000, 30_000, 60_000, 120_000] };
 
-fn talk(rx: Receiver<Option<Value>>, prefix: &str) {
-    let mut pipe: Option<File> = None;
+fn talk(rx: Receiver<Option<Value>>, name: &str) {
+    let mut pipe: Option<Pipe> = None;
     // What it should show, and what it was told last (None: nothing yet).
     let (mut want, mut sent): (Option<Value>, Option<Option<Value>>) = (None, None);
     let mut n = 0u64;
@@ -189,13 +247,18 @@ fn talk(rx: Receiver<Option<Value>>, prefix: &str) {
             want = v;
         }
         if pipe.is_none() {
-            if want.is_none() {
+            if want.is_none() && !MEET.load(Ordering::Relaxed) {
                 continue;
             }
-            pipe = (0..10).find_map(|i| File::options().read(true).write(true).open(format!("{prefix}{i}")).ok());
+            pipe = reach(name);
             sent = None;
-            if pipe.as_mut().is_some_and(|p| say(p, 0, &json!({"v": 1, "client_id": APP})).is_err()) {
-                pipe = None;
+            match pipe.as_mut().map(|p| say(p, 0, &json!({"v": 1, "client_id": APP}))) {
+                Some(Ok(hello)) => {
+                    if let Some(a) = account(&hello) {
+                        crate::app::post(move |app| app.discord_account = Some(a));
+                    }
+                }
+                _ => pipe = None,
             }
         }
         let Some(p) = pipe.as_mut() else { continue };
@@ -235,24 +298,44 @@ fn talk(rx: Receiver<Option<Value>>, prefix: &str) {
 mod tests {
     use super::*;
 
-    /// A stand-in for Discord: the handshake comes first, then what to show, and nothing is sent twice.
-    #[test]
-    fn talks_like_discord_expects() {
+    /// Something to talk to instead of Discord, once it's asked for.
+    #[cfg(windows)]
+    fn stand_in(name: &str) -> impl FnMut() -> Pipe + Send + 'static {
+        use std::os::windows::io::FromRawHandle;
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
         use windows::Win32::System::Pipes::*;
-        let name = format!(r"\\.\pipe\yield-test-{}-", std::process::id());
-        let first = windows::core::HSTRING::from(format!("{name}0"));
+        let first = windows::core::HSTRING::from(format!(r"\\.\pipe\{name}0"));
         let handle = unsafe { CreateNamedPipeW(&first, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, None) };
         assert!(!handle.is_invalid());
         let server = handle.0 as isize;
+        move || unsafe {
+            let _ = ConnectNamedPipe(HANDLE(server as _), None);
+            Pipe::from_raw_handle(server as _)
+        }
+    }
+
+    #[cfg(unix)]
+    fn stand_in(name: &str) -> impl FnMut() -> Pipe + Send + 'static {
+        let at = std::path::Path::new("/tmp").join(format!("{name}0"));
+        let _ = std::fs::remove_file(&at);
+        let l = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        move || {
+            let p = l.accept().unwrap().0;
+            let _ = std::fs::remove_file(&at);
+            p
+        }
+    }
+
+    /// A stand-in for Discord: the handshake comes first, then what to show, and nothing is sent twice.
+    #[test]
+    fn talks_like_discord_expects() {
+        let name = format!("yield-test-{}-", std::process::id());
+        let mut accept = stand_in(&name);
         let (tx, rx) = channel();
         let (said, hears) = channel();
         std::thread::spawn(move || {
-            use std::os::windows::io::FromRawHandle;
-            let handle = HANDLE(server as _);
-            let _ = unsafe { ConnectNamedPipe(handle, None) };
-            let mut pipe = unsafe { File::from_raw_handle(handle.0) };
+            let mut pipe = accept();
             loop {
                 let mut head = [0u8; 8];
                 if pipe.read_exact(&mut head).is_err() {
@@ -280,21 +363,12 @@ mod tests {
     /// Discord had no internet when it was told: the cover is sent again until it's there, and then no more.
     #[test]
     fn a_lost_cover_is_sent_again() {
-        use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
-        use windows::Win32::System::Pipes::*;
-        let name = format!(r"\\.\pipe\yield-cover-{}-", std::process::id());
-        let first = windows::core::HSTRING::from(format!("{name}0"));
-        let handle = unsafe { CreateNamedPipeW(&first, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, None) };
-        assert!(!handle.is_invalid());
-        let server = handle.0 as isize;
+        let name = format!("yield-cover-{}-", std::process::id());
+        let mut accept = stand_in(&name);
         let (tx, rx) = channel();
         let (said, hears) = channel();
         std::thread::spawn(move || {
-            use std::os::windows::io::FromRawHandle;
-            let handle = HANDLE(server as _);
-            let _ = unsafe { ConnectNamedPipe(handle, None) };
-            let mut pipe = unsafe { File::from_raw_handle(handle.0) };
+            let mut pipe = accept();
             // The handshake, the cover left out, an error, and then it's there.
             let answers = [json!({"evt": "READY"}), json!({"evt": null, "data": {"assets": {}}}), json!({"evt": "ERROR", "data": {"message": "no"}}), json!({"evt": null, "data": {"assets": {"large_image": "mp:external/a"}}})];
             for n in 0.. {
@@ -332,6 +406,15 @@ mod tests {
         assert!(same(&song(1000, "a"), &song(1300, "a")));
         assert!(!same(&song(1000, "a"), &song(9000, "a")), "a jump in the song");
         assert!(!same(&song(1000, "a"), &song(1000, "b")), "its cover came");
+    }
+
+    #[test]
+    fn whose_it_is() {
+        let a = account(&json!({"evt": "READY", "data": {"user": {"id": "175928847299117063", "username": "nelly", "global_name": "Nelly", "avatar": "8342729096ea3675442027381ff50dfe"}}})).unwrap();
+        assert_eq!((a.name.as_str(), a.picture.as_str()), ("Nelly", "https://cdn.discordapp.com/avatars/175928847299117063/8342729096ea3675442027381ff50dfe.png?size=128"));
+        let b = account(&json!({"data": {"user": {"id": "175928847299117063", "username": "nelly", "global_name": null, "avatar": null}}})).unwrap();
+        assert_eq!((b.name.as_str(), b.picture.as_str()), ("nelly", "https://cdn.discordapp.com/embed/avatars/2.png"));
+        assert_eq!(account(&json!({"evt": "READY"})), None);
     }
 
     #[test]

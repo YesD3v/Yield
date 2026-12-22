@@ -16,6 +16,8 @@ use crate::ui::{Id, Ui, id};
 use std::collections::HashMap;
 
 const CARD: f32 = 68.0;
+/// How many shapes stand in for songs that are still being found.
+const GHOSTS: usize = 7;
 /// How long it stays scrolled away from the playing song with nobody using it.
 const IDLE: f64 = 1.5;
 
@@ -149,7 +151,12 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
     for (n, (c, k)) in coming.iter().zip(names.iter().rev()).enumerate() {
         rows.push(Row { key: *k, before: [id(("now", c.0.key())), 0], y: list + n as f32 * ROW, card: 0.0, shown: 1.0 });
     }
-    let tall = list + coming.len().max(1) as f32 * ROW + 16.0;
+    // Songs like the playing one are on their way: their shapes are there already.
+    let finding = app.finding.is_some() && coming.is_empty();
+    let ghosts = ui.glide(id("queue ghosts"), if finding { 1.0 } else { 0.0 }, if finding { 260.0 } else { 420.0 });
+    let tall = list + coming.len().max(if finding { GHOSTS } else { 1 }) as f32 * ROW + 16.0;
+    // Where it rests: "Now playing" at the very top, with nothing of the last played song's cover showing above it.
+    let home = if past > 0.0 { past + 8.0 } else { 0.0 };
 
     // It stays on the playing song. Scrolled away, it glides back there once nobody uses it for a moment.
     let sid = Ui::scroll_id("queue", false);
@@ -172,10 +179,10 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
     let follow = first || v.playing != playing && (v.scrolled.is_none() || v.back.is_some());
     if follow {
         let s = ui.scrolls.entry(sid).or_default();
-        (s.max, s.at, s.to) = (tall, past, past);
+        (s.max, s.at, s.to) = (tall, home, home);
         (v.scrolled, v.back) = (None, None);
     } else if v.scrolled.is_some() && v.back.is_none() {
-        if (to - past).abs() < 0.5 {
+        if (to - home).abs() < 0.5 {
             v.scrolled = None;
         } else if rest >= IDLE {
             v.back = Some((ui.scrolls[&sid].at, now));
@@ -185,9 +192,9 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
     }
     if let Some((from, start)) = v.back {
         // It sets off gently and lands gently; a longer way takes a little longer.
-        let t = (((now - start) / (0.65 + ((from - past).abs() as f64 / 2000.0).min(0.45))) as f32).clamp(0.0, 1.0);
+        let t = (((now - start) / (0.65 + ((from - home).abs() as f64 / 2000.0).min(0.45))) as f32).clamp(0.0, 1.0);
         let e = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (2.0 - 2.0 * t).powi(3) / 2.0 };
-        let at = from + (past - from) * e;
+        let at = from + (home - from) * e;
         let s = ui.scrolls.entry(sid).or_default();
         (s.max, s.at, s.to) = (tall, at, at);
         ui.busy = true;
@@ -195,7 +202,8 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
             (v.scrolled, v.back) = (None, None);
         }
     }
-    let off = ui.scroll(sid, r, tall.max(r.h + past));
+    let off = ui.scroll(sid, r, tall.max(r.h + home));
+    ui.fade(sid, r);
     v.synced = ui.scrolls[&sid].to;
     if first {
         v.trips.clear();
@@ -242,7 +250,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
     }
     let at = place(v, next_at);
     let y = r.y + at.y;
-    label(ui, "Up next", x + 6.0, y + 20.0);
+    label(ui, if finding || app.comes_picked() { "Songs you might like" } else { "Up next" }, x + 6.0, y + 20.0);
     if !coming.is_empty() {
         if ui.icon_button(id("queue save"), &icons::PLAYLIST, rect(x + w - 60.0, y + 12.0, 28.0, 28.0), 13.0, t("Save the queue as a playlist"), false) {
             let all = app.current.iter().cloned().chain(coming.iter().map(|c| c.0.clone())).collect();
@@ -251,7 +259,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
         if ui.icon_button(id("queue clear"), &icons::REMOVE, rect(x + w - 30.0, y + 12.0, 28.0, 28.0), 13.0, t("Clear the queue"), false) {
             app.clear_queue();
         }
-    } else {
+    } else if !finding {
         ui.g.text(t("Nothing queued. Right-click a song to play it next or add it to the queue."), rect(x + 6.0, y + 46.0, w - 12.0, 40.0), &Font::new(12.0, 500).wrap(3), p.faint);
     }
     if held.is_some() && ui.is_down {
@@ -261,6 +269,23 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
         ui.nudge(sid, by.clamp(-90.0, 90.0) * 9.0 * ui.dt);
     }
     let list = r.y + list - off;
+    if ghosts > 0.01 {
+        let area = rect(x, list, w, GHOSTS as f32 * ROW);
+        ui.g.push_opacity(area, ghosts);
+        for n in 0..GHOSTS {
+            let b = rect(x, list + n as f32 * ROW, w, ROW);
+            if ui.sees(&b) {
+                ui.g.push_opacity(b, 1.0 - n as f32 / GHOSTS as f32 * 0.8);
+                crate::skeleton::queued(ui, b, n);
+                ui.g.pop_layer();
+            }
+        }
+        ui.g.pop_layer();
+        // What was found comes in where its shape was.
+        if !coming.is_empty() {
+            ui.g.push_opacity(rect(r.x, r.y - 40.0, r.w, r.h + 80.0), 1.0 - ghosts);
+        }
+    }
     let target = held.map(|(_, grab)| (((ui.mouse.1 - grab - list) / ROW).round().max(0.0) as usize).min(coming.len() - 1));
     let mut lifted = None;
     let mut landing = None;
@@ -308,9 +333,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
     if let Some(s) = &current {
         let at = place(v, now_at + 2);
         words(app, ui, s, rect(x, r.y + at.y, w, ROW + (CARD - ROW) * at.card), at);
-        if app.playing() {
-            ui.g.icon(&icons::VOLUME, rect(card.right() - 32.0, card.y, 24.0, card.h), 14.0, p.accent.fade(at.card));
-        }
+        crate::waves::playing(app, ui, rect(card.right() - 36.0, card.y, 28.0, card.h), p.accent.fade(at.card));
         if ui.hit(id("now card"), card).right {
             let items = app.song_menu(s, None);
             app.show_menu(ui.mouse, items);
@@ -325,6 +348,9 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
             v.dropped = Some(k);
         }
     }
+    if ghosts > 0.01 && !coming.is_empty() {
+        ui.g.pop_layer();
+    }
     if let Some((s, k, b, pose, left)) = landing {
         row(app, ui, s, k ^ 1, b, pose, left);
     }
@@ -338,6 +364,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
     if held.is_some() {
         ui.busy = true;
     }
+    ui.unfade();
     ui.scrollbar(sid, r);
 }
 

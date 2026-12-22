@@ -1,16 +1,18 @@
 <p align="center"><img src="docs/banner.png" alt="Yield" width="720"></p>
 
 <p align="center">
-  <a href="https://github.com/YesD3v/Yield/releases/latest/download/Yield.exe"><b>Download for Windows</b></a> ·
+  <a href="https://github.com/YesD3v/Yield/releases/latest/download/Yield.exe"><b>Windows</b></a> ·
+  <a href="https://github.com/YesD3v/Yield/releases/latest/download/Yield.AppImage"><b>Linux (AppImage)</b></a> ·
+  <a href="https://github.com/YesD3v/Yield/releases/latest/download/yield.deb"><b>Debian and Ubuntu (.deb)</b></a> ·
   <a href="https://yesd3v.github.io/yield/">Website</a> ·
   <a href="https://discord.gg/P2DFbPX3Qh">Discord</a>
 </p>
 
-[Yesify](https://github.com/YesD3v/Yesify-Desktop-App) for Windows, written again in Rust: the same look, in one file of 8 MB.
+A native music player for Windows and Linux, in one file of about 10 MB.
 
-All of YouTube Music and your playlists from Spotify, Apple Music, SoundCloud and Deezer. No account, no ads, unlimited
-skips. The interface is drawn with Direct2D, songs are decoded with Symphonia and played through WASAPI. No web view, no
-runtime to install.
+All of YouTube Music, and your playlists from Spotify, Apple Music, YouTube Music, Amazon Music, SoundCloud and Deezer. No
+account, no ads, unlimited skips. The interface is drawn with Direct2D (Skia on Linux), songs are decoded with Symphonia and played through
+WASAPI (PulseAudio or PipeWire on Linux). No web view, no runtime to install.
 
 ![Home in the Halftone look](docs/1.webp)
 
@@ -20,10 +22,21 @@ runtime to install.
 
 ## Getting it
 
-Download `Yield.exe` and run it: there's no installer. It's for Windows 10 and 11, 64-bit. SmartScreen may warn the first
-time because the exe isn't code-signed: click **More info**, then **Run anyway**. New versions come in through the app.
+**Windows** 10 and 11, 64-bit: download `Yield.exe` and run it, there's no installer. SmartScreen may warn the first time
+because the exe isn't code-signed: click **More info**, then **Run anyway**. New versions come in through the app.
 
-The first start copies your library from `%APPDATA%\Yesify`, if it's there. Yesify's own files are never changed.
+**Linux**, any 64-bit distribution from 2022 on: download `Yield.AppImage`, allow it to run and open it. New versions come in
+through the app too.
+
+```
+chmod +x Yield.AppImage && ./Yield.AppImage
+```
+
+**Ubuntu 22.04, Debian 12** or newer: the .deb adds Yield to your apps. For a new version, download and install it again.
+
+```
+sudo apt install ./yield.deb
+```
 
 ## Building it
 
@@ -33,13 +46,17 @@ With [Rust](https://rustup.rs) and the Visual Studio build tools:
 cargo build --release
 ```
 
+On Linux it's the same command, with these installed first: `gcc g++ pkg-config libfontconfig-dev libfreetype-dev
+libgl-dev libegl-dev`. `packaging/package.sh` makes the AppImage and the .deb out of the built program, and
+`packaging/notices.py` writes the lists of what Yield is made with.
+
 - `Yield.exe --shot picture.png 1440x900 1 library` draws a screen to a picture, without a window.
 - `YIELD_DATA_DIR` points it at another folder, and `YIELD_OFFSCREEN=1` opens the window far off the screen.
 
 ## Releasing
 
 Yield updates itself from this repository's releases. Each needs a tag with its version (`v2026.12.19`, or `v2026.12.19.2` for
-a second one that day), the program as `Yield.exe`, and its news under a heading that starts with "New in". The program has to
+a second one that day), the programs as `Yield.exe`, `Yield.AppImage` and `yield.deb`, and its news under a heading that starts with "New in". The program has to
 be built with the same version: `version` in Cargo.toml, or `YIELD_VERSION=2026.12.19.2 cargo build --release`.
 
 ## License
@@ -54,4 +71,5 @@ source-available, not Open Source:
 
 Earlier versions keep the licenses they came with: see [NOTICE.md](NOTICE.md).
 
-What it's built with is credited in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+What it's built with is credited in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) for Windows and
+[THIRD-PARTY-NOTICES-LINUX.txt](THIRD-PARTY-NOTICES-LINUX.txt) for Linux.

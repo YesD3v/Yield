@@ -3,9 +3,9 @@
 
 //! What floats over the app: search, menus, the playlist editor, Settings and the pill at the top.
 
-use crate::app::{App, Item, Menu, Overlay, WindowAction};
+use crate::app::{App, Item, Overlay};
 use crate::gfx::*;
-use crate::icons::{self, Icon};
+use crate::icons;
 use crate::lang::{t, tf};
 use crate::model::*;
 use crate::ui::{Key, Ui, id};
@@ -13,7 +13,7 @@ use crate::{links, screens};
 
 pub fn draw(app: &mut App, ui: &mut Ui, shade: f32) {
     let all = rect(0.0, 0.0, ui.w, ui.h);
-    if shade > 0.0 {
+    if shade > 0.0 && app.tour.is_none() {
         if app.overlay != Overlay::None {
             ui.wall(all);
             if ui.hit(id("shade"), all).clicked {
@@ -24,7 +24,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, shade: f32) {
         let dim = if ui.p.light { 0.2 } else { 0.45 };
         ui.g.fill(all, 0.0, Color::rgb(0.0, 0.0, 0.0).alpha(dim * shade));
         // It rises into place.
-        ui.g.push_move(moved(0.0, 18.0 * (1.0 - shade)));
+        ui.g.push_move(moved(0.0, 40.0 * (1.0 - shade)));
         ui.g.push_opacity(all, shade);
         match app.overlay {
             Overlay::Search => search(app, ui),
@@ -33,13 +33,17 @@ pub fn draw(app: &mut App, ui: &mut Ui, shade: f32) {
             Overlay::Wrong => wrong(app, ui),
             Overlay::Review => review(app, ui),
             Overlay::Update => crate::update::draw(app, ui),
-            Overlay::None => {}
+            Overlay::Welcome | Overlay::None => {}
         }
         ui.g.pop_layer();
         ui.g.pop_move();
     }
+    crate::welcome::draw(app, ui);
     menu(app, ui);
-    screens::notice(app, ui);
+    // (The tour isn't interrupted.)
+    if app.overlay != Overlay::Welcome {
+        screens::notice(app, ui);
+    }
 }
 
 pub fn card(ui: &mut Ui, r: Rect) {
@@ -113,6 +117,7 @@ fn menu_card(app: &mut App, ui: &mut Ui, m: &mut crate::app::Menu) -> Option<cra
     ui.clip(r);
     let sid = Ui::scroll_id(("menu", m.number), false);
     let off = ui.scroll(sid, r, tall);
+    ui.fade(sid, r);
     let mut y = r.y + 6.0 - off;
     let (mut picked, mut on, mut side) = (None, None, r.y);
     let mut ask = None;
@@ -164,6 +169,7 @@ fn menu_card(app: &mut App, ui: &mut Ui, m: &mut crate::app::Menu) -> Option<cra
         y += 34.0;
     }
     ui.slide_end();
+    ui.unfade();
     ui.scrollbar(sid, r);
     ui.unclip();
     ui.g.pop_move();
@@ -340,6 +346,7 @@ fn search(app: &mut App, ui: &mut Ui) {
     ui.clip(view);
     let sid = Ui::scroll_id("search list", false);
     let off = ui.scroll(sid, view, content);
+    ui.fade(sid, view);
     let mut y = view.y - off;
     if !recent.is_empty() {
         let small = Font::new(12.0, 600);
@@ -462,6 +469,7 @@ fn search(app: &mut App, ui: &mut Ui) {
             crate::yt::YT.warm(s.clone());
         }
     }
+    ui.unfade();
     ui.unclip();
     ui.slide_end();
     ui.scrollbar(sid, view);
@@ -470,146 +478,263 @@ fn search(app: &mut App, ui: &mut Ui) {
 // ---------------------------------------------------------------- the playlist editor, and "Wrong song?"
 
 fn editor(app: &mut App, ui: &mut Ui) {
-    let r = rect(0.0, 0.0, ui.w, ui.h).center(560.0, 290.0);
+    let r = rect(0.0, 0.0, ui.w, ui.h).center(620.0, 412.0);
     card(ui, r);
     let p = ui.p;
     let new = app.editor.id.is_none();
-    ui.g.text(t(if new { "New playlist" } else { "Edit playlist" }), rect(r.x + 24.0, r.y + 18.0, 400.0, 30.0), &Font::heading(20.0), p.text);
-    let c = rect(r.x + 24.0, r.y + 62.0, 148.0, 148.0);
-    let image = app.editor.cover.clone().or_else(|| app.editor.songs.iter().find_map(|s| links::cover(s)));
-    screens::cover(app, ui, image.as_deref(), c, 12.0);
-    let got = ui.press(id("editor cover"), c);
-    let h = ui.glide(id("editor cover"), if got.hover { 1.0 } else { 0.0 }, 180.0);
-    ui.g.fill(c, 12.0, Color::rgb(0.0, 0.0, 0.0).alpha(0.5 * h));
-    ui.g.icon(&icons::PICTURE, c, 26.0, Color::rgb(1.0, 1.0, 1.0).fade(h));
-    if got.clicked {
-        app.actions.push(WindowAction::PickCover);
-    }
+    ui.g.text(t(if new { "New playlist" } else { "Edit playlist" }), rect(r.x + 28.0, r.y + 20.0, 400.0, 30.0), &Font::heading(20.0), p.text);
+    let c = rect(r.x + 28.0, r.y + 66.0, 212.0, 212.0);
     let name = id("editor name");
     if ui.focus.is_none() {
         ui.focus = Some(name);
     }
-    let x = c.right() + 20.0;
-    let (_, enter) = ui.input(name, rect(x, c.y, r.right() - 24.0 - x, 44.0), &mut app.editor.name, t("Name"), 17.0, None);
-    let (_, enter2) = ui.input(id("editor about"), rect(x, c.y + 54.0, r.right() - 24.0 - x, 38.0), &mut app.editor.about, t("Description"), 13.5, None);
+    let x = c.right() + 24.0;
+    let w = r.right() - 28.0 - x;
+    let (_, enter) = ui.input(name, rect(x, c.y, w, 44.0), &mut app.editor.name, t("Name"), 17.0, None);
+    let (_, enter2) = ui.input(id("editor about"), rect(x, c.y + 54.0, w, 38.0), &mut app.editor.about, t("Description"), 13.5, None);
+    crate::presets::colors(app, ui, x, c.y + 112.0);
+    crate::presets::own(app, ui, x, c.y + 156.0);
     if !app.editor.songs.is_empty() {
-        ui.g.text(&tf("{0} songs", &[&app.editor.songs.len()]), rect(x + 2.0, c.y + 104.0, 200.0, 20.0), &Font::new(12.5, 500), p.subtle);
+        ui.g.text(&tf("{0} songs", &[&app.editor.songs.len()]), rect(x + 2.0, c.bottom() - 18.0, 200.0, 20.0), &Font::new(12.5, 500), p.subtle);
     }
-    if ui.pill(id("editor ok"), t(if new { "Create" } else { "Save" }), None, rect(r.right() - 24.0 - 104.0, r.bottom() - 56.0, 104.0, 36.0), true) || enter || enter2 {
+    let y = r.bottom() - 58.0;
+    if ui.pill(id("editor ok"), t(if new { "Create" } else { "Save" }), None, rect(r.right() - 28.0 - 104.0, y, 104.0, 36.0), true) || enter || enter2 {
         return app.keep_edit();
     }
-    if ui.pill(id("editor no"), t("Cancel"), None, rect(r.right() - 24.0 - 212.0, r.bottom() - 56.0, 100.0, 36.0), false) {
+    if ui.pill(id("editor no"), t("Cancel"), None, rect(r.right() - 28.0 - 212.0, y, 100.0, 36.0), false) {
         app.overlay = Overlay::None;
+    }
+    crate::presets::picker(app, ui, c, r.w - 56.0);
+}
+
+/// One of the songs to pick from.
+const PICK_H: f32 = 62.0;
+
+/// Songs to pick from. A click marks one; each has a button to listen to it. Returns the one that was clicked.
+fn candidates(app: &mut App, ui: &mut Ui, key: u64, view: Rect, all: &[crate::yt::Candidate], song: &Track, pick: Option<&str>) -> Option<String> {
+    let p = ui.p;
+    let mut out = None;
+    let sid = Ui::scroll_id(("candidates", key), false);
+    let off = ui.scroll(sid, view, all.len() as f32 * PICK_H - 6.0);
+    ui.clip(view);
+    ui.fade(sid, view);
+    ui.slide(id(("candidates light", key)), (view.x, view.y - off), p.raised, false);
+    for (n, c) in all.iter().enumerate() {
+        let k = id(("candidate", key, n));
+        let row = rect(view.x + 20.0, view.y + n as f32 * PICK_H - off, view.w - 40.0, PICK_H - 6.0);
+        if !ui.sees(&row) {
+            continue;
+        }
+        let got = ui.press(k, row);
+        let on = pick == Some(&c.id);
+        let lit = ui.glide(k, if on { 1.0 } else { 0.0 }, 180.0);
+        ui.light(k, row, 13.0, got.hover && !on);
+        ui.g.fill(row, 13.0, p.selected.fade(lit));
+        ui.g.edge(row, 13.0, 1.0, p.accent.fade(0.55 * lit));
+        // What's marked has a check.
+        let (cx, cy) = (row.x + 25.0, row.mid().1);
+        let dot = rect(cx - 10.0, cy - 10.0, 20.0, 20.0);
+        ui.g.edge(dot, 10.0, 1.5, p.faint.fade(1.0 - lit));
+        if lit > 0.01 {
+            ui.g.circle(cx, cy, 10.0 * (0.6 + 0.4 * lit), p.accent.fade(lit));
+            ui.g.icon(&icons::CHECK, dot, 10.0, p.on_accent.fade(lit));
+        }
+        screens::cover(app, ui, c.image.as_deref(), rect(row.x + 48.0, cy - 21.0, 42.0, 42.0), 8.0);
+        let (tx, room) = (row.x + 102.0, row.w - 102.0 - 62.0);
+        ui.g.text(&c.title, rect(tx, row.y + 9.0, room, 20.0), &Font::new(13.5, 700), p.text);
+        let apart = (c.duration - song.duration).round();
+        let odd = song.duration > 0.0 && c.duration > 0.0 && apart.abs() >= 2.0;
+        let mut long = clock(c.duration);
+        if odd {
+            long += " ";
+            long += &if apart > 0.0 { tf("({0} s longer)", &[&apart]) } else { tf("({0} s shorter)", &[&-apart]) };
+        }
+        let words = [long, c.artists.clone(), if c.explicit == Some(true) { t("explicit").into() } else { String::new() }, if c.music { String::new() } else { t("video").into() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        ui.g.text(&words, rect(tx, row.y + 29.0, room, 18.0), &Font::new(12.0, 500), if odd && apart.abs() > 6.0 { p.subtle.mix(p.warn, 0.7) } else { p.subtle });
+        // Listening to it: always there, and under it how far it is.
+        let b = rect(row.right() - 46.0, cy - 18.0, 36.0, 36.0);
+        let mine = app.sample.id.as_deref() == Some(&c.id);
+        if mine && app.sample.busy {
+            ui.press(k ^ 2, b);
+            ui.g.fill(b, 12.0, p.chip);
+            ui.spinner(b.mid().0, b.mid().1, 7.0, p.text);
+        } else if ui.glass_button(k ^ 2, if mine { &icons::PAUSE } else { &icons::PLAY }, b, t(if mine { "Stop" } else { "Listen to it" }), mine) {
+            app.try_song(c);
+        }
+        let here = ui.glide(k ^ 3, if mine { 1.0 } else { 0.0 }, 220.0);
+        if here > 0.01 {
+            let line = rect(tx, row.bottom() - 5.0, room, 2.0);
+            ui.g.fill(line, 1.0, p.chip.fade(here));
+            if mine {
+                ui.g.fill(Rect { w: line.w * app.sample_at(), ..line }, 1.0, p.accent.fade(here));
+                ui.busy |= !app.sample.busy;
+            }
+        }
+        if got.clicked {
+            out = Some(c.id.clone());
+        }
+    }
+    ui.slide_end();
+    ui.unfade();
+    ui.unclip();
+    ui.scrollbar(sid, view);
+    // The keyboard does it too.
+    let mut step = 0;
+    ui.keys.retain(|k| {
+        let by = match k.key {
+            Key::Down => 1,
+            Key::Up => -1,
+            _ => 0,
+        };
+        step += by;
+        by == 0
+    });
+    if step != 0 && !all.is_empty() {
+        let now = all.iter().position(|c| pick == Some(&c.id));
+        let to = now.map_or(0, |n| (n as i32 + step).rem_euclid(all.len() as i32) as usize);
+        out = Some(all[to].id.clone());
+    }
+    out
+}
+
+/// The two buttons under songs to pick from: Some(true) is what's marked, Some(false) leaves things as they are.
+fn decide(ui: &mut Ui, key: &str, r: Rect, ready: bool) -> Option<bool> {
+    let (yes, no) = (ui.pill_width(t("Confirm"), false).max(120.0), ui.pill_width(t("Ignore"), false).max(100.0));
+    let y = r.bottom() - 56.0;
+    let mut out = None;
+    if ui.pill(id((key, "ignore")), t("Ignore"), None, rect(r.right() - 28.0 - yes - 10.0 - no, y, no, 38.0), false) {
+        out = Some(false);
+    }
+    let b = rect(r.right() - 28.0 - yes, y, yes, 38.0);
+    let o = ui.glide(id((key, "ready")), if ready { 1.0 } else { 0.4 }, 200.0);
+    ui.g.push_opacity(b.inset(-4.0), o);
+    let was = ui.off;
+    ui.off |= !ready;
+    let mut enter = false;
+    ui.keys.retain(|k| {
+        enter |= k.key == Key::Enter;
+        k.key != Key::Enter
+    });
+    if ui.pill(id((key, "confirm")), t("Confirm"), None, b, true) || enter && ready {
+        out = Some(true);
+    }
+    ui.off = was;
+    ui.g.pop_layer();
+    out
+}
+
+/// The song that's looked at, above what there is for it.
+fn asked(app: &mut App, ui: &mut Ui, s: &Song, why: &str, r: Rect) {
+    let p = ui.p;
+    ui.plate(r, 16.0, p.card);
+    screens::song_cover(app, ui, s, rect(r.x + 14.0, r.y + 14.0, r.h - 28.0, r.h - 28.0), 10.0);
+    let (x, w) = (r.x + r.h + 4.0, r.w - r.h - 20.0);
+    let top = r.y + if why.is_empty() { (r.h - 42.0) / 2.0 } else { 14.0 };
+    ui.g.text(&s.title, rect(x, top, w, 22.0), &Font::new(15.0, 700), p.text);
+    let line = [s.artist.clone(), s.duration_text()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    ui.g.text(&line, rect(x, top + 22.0, w, 18.0), &Font::new(12.5, 500), p.subtle);
+    if !why.is_empty() {
+        ui.g.text(why, rect(x, top + 43.0, w, 18.0), &Font::new(12.5, 600), p.warn);
     }
 }
 
+/// Songs of an import that may be the wrong ones, one after the other: a settled one makes room for the next.
 fn review(app: &mut App, ui: &mut Ui) {
-    let r = rect(0.0, 0.0, ui.w, ui.h).center(720.0, 620f32.min(ui.h - 80.0));
-    card(ui, r);
+    let all = app.doubtful.len();
+    let Some(n) = app.doubtful.iter().position(|d| !d.settled) else {
+        app.overlay = Overlay::None;
+        return;
+    };
+    let d = app.doubtful[n].clone();
     let p = ui.p;
-    ui.g.text(t("Is this the right song?"), rect(r.x + 28.0, r.y + 22.0, 500.0, 32.0), &Font { display: true, ..Font::new(22.0, 700) }, p.text);
+    let w = 640.0f32.min(ui.w - 40.0);
     let f = Font { line: 18.0, ..Font::new(13.0, 500) }.wrap(0);
-    let nh = ui.g.text(&app.review_note, rect(r.x + 28.0, r.y + 56.0, r.w - 100.0, 60.0), &f, p.subtle).1;
+    let nh = ui.g.measure(&app.review_note, &f, w - 56.0).1;
+    let head = 58.0 + nh + 34.0;
+    let want = head + 92.0 + 14.0 + d.choices.len().max(1) as f32 * PICK_H + 74.0;
+    let high = ui.glide(id("review high"), want.min(ui.h - 60.0), 340.0);
+    let r = rect(0.0, 0.0, ui.w, ui.h).center(w, high);
+    card(ui, r);
+    ui.g.text(t("Is this the right song?"), rect(r.x + 28.0, r.y + 22.0, w - 180.0, 32.0), &Font { display: true, ..Font::new(22.0, 700) }, p.text);
     if ui.icon_button(id("review close"), &icons::CLOSE, rect(r.right() - 48.0, r.y + 20.0, 30.0, 30.0), 11.0, "", false) {
         app.overlay = Overlay::None;
     }
-    let top = r.y + 56.0 + nh + 14.0;
-    let view = rect(r.x + 1.0, top, r.w - 2.0, r.bottom() - top - 2.0);
-    ui.clip(view);
-    let all = app.doubtful.clone();
-    let high = |d: &crate::app::Doubtful| if d.settled { 62.0 } else { 76.0 + d.choices.len() as f32 * 54.0 + 52.0 };
-    let tall: f32 = all.iter().map(|d| high(d) + 10.0).sum::<f32>() + 18.0;
-    let sid = Ui::scroll_id("review", false);
-    let mut y = view.y - ui.scroll(sid, view, tall);
-    for (n, d) in all.iter().enumerate() {
-        let h = high(d);
-        let b = rect(view.x + 20.0, y, view.w - 44.0, h);
-        y += h + 10.0;
-        if !ui.sees(&b) {
-            continue;
-        }
-        ui.plate(b, 16.0, p.card);
-        screens::song_cover(app, ui, &d.song, rect(b.x + 14.0, b.y + 9.0, 44.0, 44.0), 8.0);
-        ui.g.text(&d.song.title, rect(b.x + 72.0, b.y + 12.0, b.w - 72.0 - 380.0, 20.0), &Font::new(14.0, 700), p.text);
-        let line = [d.song.artist.clone(), d.song.duration_text()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-        ui.g.text(&line, rect(b.x + 72.0, b.y + 33.0, b.w - 72.0 - 380.0, 18.0), &Font::new(12.0, 500), p.subtle);
-        if d.settled {
-            ui.g.icon(&icons::CHECK, rect(b.right() - 44.0, b.y, 24.0, b.h), 14.0, p.accent);
-            continue;
-        }
-        ui.g.text(&d.why, rect(b.right() - 378.0, b.y + 22.0, 360.0, 18.0), &Font::new(12.5, 600).right(), p.warn);
-        ui.slide(id(("match list", n)), (b.x, b.y), p.raised, false);
-        for (i, c) in d.choices.iter().enumerate() {
-            let k = id(("match", n, i));
-            let row = rect(b.x + 8.0, b.y + 66.0 + i as f32 * 54.0, b.w - 16.0, 52.0);
-            let got = ui.press(k, row);
-            let on = d.pick.as_ref() == Some(&c.id);
-            let lit = ui.glide(k, if on { 1.0 } else { 0.0 }, 160.0);
-            ui.g.fill(row, 10.0, p.selected.fade(lit));
-            ui.light(k, row, 10.0, got.hover && !on);
-            screens::cover(app, ui, c.image.as_deref(), rect(row.x + 8.0, row.y + 6.0, 40.0, 40.0), 6.0);
-            ui.g.text(&c.title, rect(row.x + 60.0, row.y + 8.0, row.w - 120.0, 19.0), &Font::new(13.0, 700), p.text);
-            let apart = (c.duration - d.song.duration).round();
-            let mut long = clock(c.duration);
-            if d.song.duration > 0.0 && c.duration > 0.0 && apart.abs() >= 2.0 {
-                long += " ";
-                long += &if apart > 0.0 { tf("({0} s longer)", &[&apart]) } else { tf("({0} s shorter)", &[&-apart]) };
-            }
-            let words = [c.artists.clone(), long, if c.explicit == Some(true) { t("explicit").into() } else { String::new() }, if c.music { String::new() } else { t("video").into() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-            ui.g.text(&words, rect(row.x + 60.0, row.y + 27.0, row.w - 120.0, 18.0), &Font::new(12.0, 500), p.subtle);
-            if on {
-                ui.g.icon(&icons::CHECK, rect(row.right() - 36.0, row.y, 24.0, row.h), 13.0, p.accent);
-            }
-            if got.clicked {
-                app.pick_match(n, Some(c.id.clone()));
-            }
-        }
-        let words = t(if d.pick.is_some() { "It's right" } else { "Leave it" });
-        let w = ui.small_width(words, true);
-        if ui.small(id(("match keep", n)), words, Some(&icons::CHECK), rect(b.x + 14.0, b.bottom() - 48.0, w, 36.0), d.pick.is_some(), false) {
-            let keep = d.pick.clone();
-            app.pick_match(n, keep);
+    ui.g.text(&app.review_note, rect(r.x + 28.0, r.y + 56.0, w - 56.0, 60.0), &f, p.subtle);
+    // How many are done.
+    let done = app.doubtful.iter().filter(|d| d.settled).count();
+    let bar = rect(r.x + 28.0, r.y + 58.0 + nh + 10.0, w - 56.0, 3.0);
+    if all > 1 {
+        ui.g.text_mid(&tf("{0} of {1}", &[&(done + 1), &all]), rect(r.right() - 160.0, r.y + 20.0, 100.0, 30.0), &Font::new(13.0, 600).right(), p.subtle);
+        ui.g.fill(bar, 1.5, p.chip);
+        let part = ui.glide(id("review part"), done as f32 / all as f32, 420.0);
+        ui.g.fill(Rect { w: bar.w * part, ..bar }, 1.5, p.accent);
+    }
+    // Decided, it goes off to the left; then the next one comes in from the right.
+    let gone = ui.glide(id("review out"), if app.review_out.is_some() { 1.0 } else { 0.0 }, 190.0);
+    let come = ui.glide(id("review in"), 0.0, 420.0);
+    let body = rect(r.x + 1.0, r.y + head, r.w - 2.0, r.h - head);
+    ui.clip(body);
+    ui.g.push_opacity(body, (1.0 - gone) * (1.0 - come));
+    ui.g.push_move(moved(56.0 * come - 56.0 * gone, 0.0));
+    let was = std::mem::replace(&mut ui.off, app.review_out.is_some());
+    asked(app, ui, &d.song, &d.why, rect(r.x + 28.0, body.y, r.w - 56.0, 92.0));
+    let list = rect(r.x + 8.0, body.y + 106.0, r.w - 16.0, (body.h - 106.0 - 74.0).max(0.0));
+    if d.choices.is_empty() {
+        ui.g.text_mid(t("Nothing found"), list, &Font::new(13.0, 500).center(), p.subtle);
+    }
+    if let Some(c) = candidates(app, ui, d.song.key().len() as u64 ^ id(d.song.key()), list, &d.choices, &d.song, d.pick.as_deref()) {
+        app.doubtful[n].pick = Some(c);
+    }
+    ui.off = was;
+    ui.g.pop_move();
+    ui.g.pop_layer();
+    ui.unclip();
+    let was = std::mem::replace(&mut ui.off, app.review_out.is_some());
+    if let Some(yes) = decide(ui, "review", r, d.pick.is_some()).filter(|_| app.review_out.is_none()) {
+        app.review_out = Some(yes);
+        app.stop_sample();
+        ui.busy = true;
+    }
+    ui.off = was;
+    if gone > 0.995 {
+        if let Some(yes) = app.review_out.take() {
+            ui.launch(id("review out"), 0.0, 0.0, 1.0);
+            ui.launch(id("review in"), 1.0, 0.0, 420.0);
+            app.pick_match(n, d.pick.filter(|_| yes));
         }
     }
-    ui.unclip();
-    ui.scrollbar(sid, view);
 }
 
+/// Another upload for a song that plays the wrong one.
 fn wrong(app: &mut App, ui: &mut Ui) {
-    let r = rect(0.0, 0.0, ui.w, ui.h).center(620.0, 480f32.min(ui.h - 100.0));
-    card(ui, r);
-    let p = ui.p;
     let Some(s) = app.wrong.song.clone() else { return };
-    ui.g.text(t("Wrong song?"), rect(r.x + 24.0, r.y + 18.0, 400.0, 30.0), &Font::heading(20.0), p.text);
-    ui.g.text(&tf("Pick what “{0}” should play", &[&s.title]), rect(r.x + 24.0, r.y + 50.0, r.w - 48.0, 20.0), &Font::new(13.0, 500), p.subtle);
-    let view = rect(r.x, r.y + 82.0, r.w, r.h - 92.0);
-    if app.wrong.busy {
-        return ui.spinner(view.mid().0, view.mid().1, 11.0, p.text);
+    let p = ui.p;
+    let w = 640.0f32.min(ui.w - 40.0);
+    let rows = if app.wrong.busy { 3 } else { app.wrong.choices.len().clamp(1, 6) };
+    let high = ui.glide(id("wrong high"), (62.0 + 76.0 + 14.0 + rows as f32 * PICK_H + 74.0).min(ui.h - 60.0), 340.0);
+    let r = rect(0.0, 0.0, ui.w, ui.h).center(w, high);
+    card(ui, r);
+    ui.g.text(t("Wrong song?"), rect(r.x + 28.0, r.y + 20.0, w - 100.0, 32.0), &Font { display: true, ..Font::new(22.0, 700) }, p.text);
+    if ui.icon_button(id("wrong close"), &icons::CLOSE, rect(r.right() - 48.0, r.y + 20.0, 30.0, 30.0), 11.0, "", false) {
+        app.overlay = Overlay::None;
     }
-    ui.clip(view);
+    asked(app, ui, &s, "", rect(r.x + 28.0, r.y + 62.0, r.w - 56.0, 76.0));
+    let list = rect(r.x + 8.0, r.y + 152.0, r.w - 16.0, (r.h - 152.0 - 74.0).max(0.0));
     let all = app.wrong.choices.clone();
-    let sid = Ui::scroll_id("wrong", false);
-    let off = ui.scroll(sid, view, all.len() as f32 * 58.0);
-    ui.slide(id("wrong list"), (view.x, view.y - off), p.raised, false);
-    for (n, c) in all.iter().enumerate() {
-        let b = rect(r.x + 14.0, view.y + n as f32 * 58.0 - off, r.w - 28.0, 56.0);
-        if !ui.sees(&b) {
-            continue;
-        }
-        let got = ui.press(id(("choice", n)), b);
-        ui.light(id(("choice", n)), b, 11.0, got.hover);
-        screens::cover(app, ui, c.image.as_deref(), rect(b.x + 8.0, b.y + 7.0, 42.0, 42.0), 8.0);
-        ui.g.text(&c.title, rect(b.x + 62.0, b.y + 10.0, b.w - 180.0, 20.0), &Font::new(14.0, 700), p.text);
-        ui.g.text(&c.artists, rect(b.x + 62.0, b.y + 30.0, b.w - 180.0, 18.0), &Font::new(12.0, 500), p.subtle);
-        let apart = c.duration - s.duration;
-        let odd = s.duration > 0.0 && c.duration > 0.0 && apart.abs() > 6.0;
-        ui.g.text_mid(&format!("{}{}", if c.music { "" } else { "video · " }, clock(c.duration)), rect(b.right() - 112.0, b.y, 100.0, b.h), &Font::new(12.5, 500).right(), if odd { p.warn } else { p.subtle });
-        if got.clicked {
-            let id = c.id.clone();
-            app.choose_other(&id);
-            break;
-        }
+    if app.wrong.busy {
+        ui.spinner(list.mid().0, list.mid().1, 11.0, p.text);
+    } else if all.is_empty() {
+        ui.g.text_mid(t("Nothing found"), list, &Font::new(13.0, 500).center(), p.subtle);
     }
-    ui.unclip();
-    ui.scrollbar(sid, view);
+    let pick = app.wrong.pick.clone();
+    if let Some(c) = candidates(app, ui, id(s.key()), list, &all, &s, pick.as_deref()) {
+        app.wrong.pick = Some(c);
+    }
+    let ready = pick.as_ref().is_some_and(|p| all.iter().any(|c| c.id == *p));
+    match (decide(ui, "wrong", r, ready), pick) {
+        (Some(true), Some(v)) => app.choose_other(&v),
+        (Some(false), _) => app.overlay = Overlay::None,
+        _ => {}
+    }
 }
+

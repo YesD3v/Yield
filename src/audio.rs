@@ -1,24 +1,18 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
-//! Plays songs through WASAPI. One thread decodes a little ahead; another hands the sound to Windows and knows
-//! exactly which moment of the song is coming out of the speakers.
+//! Plays songs. One thread decodes a little ahead; another hands the sound to the system (speakers.rs) and knows exactly
+//! which moment of the song is coming out of the speakers.
 
 use crate::decode::Decoder;
 use crate::dsp::{Chain, Fx, Stretch};
+use crate::speakers::{self as system, Output};
+pub use crate::speakers::outputs;
 use crate::yt::Source;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::Media::Audio::*;
-use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
-use windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
-use windows::Win32::System::Com::*;
-use windows::Win32::System::Threading::*;
-use windows::core::{HSTRING, Result as WinResult, w};
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -44,7 +38,7 @@ struct Deck {
     eof: bool,
     playing: bool,
     loaded: bool,
-    /// What's queued at Windows is from the old spot.
+    /// What's queued at the system is from the old spot.
     flush: bool,
     closed: Arc<AtomicBool>,
     lufs: Option<f64>,
@@ -189,7 +183,7 @@ impl Player {
         self.with(|d| d.pause_on_unplug = on);
     }
 
-    /// Which speakers to play on; None follows Windows.
+    /// Which speakers to play on; None follows the system.
     pub fn set_device(&self, id: Option<String>) {
         self.with(|d| {
             if d.device != id {
@@ -274,114 +268,9 @@ fn ahead(deck: &Shared, tell: &(dyn Fn(Event) + Send + Sync), mut decoder: Decod
     }
 }
 
-struct Output {
-    client: IAudioClient,
-    render: IAudioRenderClient,
-    volume: IAudioStreamVolume,
-    event: HANDLE,
-    frames: u32,
-    rate: u32,
-    id: String,
-    delay: f64,
-    running: bool,
-    set_volume: f32,
-}
-
-impl Drop for Output {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = self.client.Stop();
-            let _ = windows::Win32::Foundation::CloseHandle(self.event);
-        }
-    }
-}
-
-fn devices() -> WinResult<IMMDeviceEnumerator> {
-    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-}
-
-fn id_of(d: &IMMDevice) -> String {
-    unsafe {
-        d.GetId().map_or(String::new(), |p| {
-            let s = p.to_string().unwrap_or_default();
-            CoTaskMemFree(Some(p.0 as _));
-            s
-        })
-    }
-}
-
-/// The speakers and headphones there are: (id, name).
-pub fn outputs() -> Vec<(String, String)> {
-    let list = || -> WinResult<Vec<(String, String)>> {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let all = devices()?.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
-            let mut out = Vec::new();
-            for i in 0..all.GetCount()? {
-                let d = all.Item(i)?;
-                let name = d.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?.to_string();
-                out.push((id_of(&d), name));
-            }
-            Ok(out)
-        }
-    };
-    list().unwrap_or_default()
-}
-
-fn open(device: Option<&str>, rate: u32) -> WinResult<Output> {
-    unsafe {
-        let all = devices()?;
-        let picked = device.and_then(|id| all.GetDevice(&HSTRING::from(id)).ok()).filter(|d| d.GetState().is_ok_and(|s| s == DEVICE_STATE_ACTIVE));
-        let device = match picked {
-            Some(d) => d,
-            None => all.GetDefaultAudioEndpoint(eRender, eMultimedia)?,
-        };
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-        let format = WAVEFORMATEXTENSIBLE {
-            Format: WAVEFORMATEX {
-                wFormatTag: WAVE_FORMAT_EXTENSIBLE as u16,
-                nChannels: 2,
-                nSamplesPerSec: rate,
-                nAvgBytesPerSec: rate * 8,
-                nBlockAlign: 8,
-                wBitsPerSample: 32,
-                cbSize: 22,
-            },
-            Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: 32 },
-            dwChannelMask: 3,
-            SubFormat: KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
-        };
-        // Windows converts to what the speakers want, in good quality.
-        let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &format.Format, None)?;
-        let event = CreateEventW(None, false, false, None)?;
-        client.SetEventHandle(event)?;
-        Ok(Output {
-            frames: client.GetBufferSize()?,
-            render: client.GetService()?,
-            volume: client.GetService()?,
-            delay: client.GetStreamLatency().unwrap_or(0) as f64 / 1e7,
-            id: id_of(&device),
-            client,
-            event,
-            rate,
-            running: false,
-            set_volume: -1.0,
-        })
-    }
-}
-
-fn default_id() -> Option<String> {
-    unsafe { devices().ok()?.GetDefaultAudioEndpoint(eRender, eMultimedia).ok().map(|d| id_of(&d)) }
-}
-
-/// Hands the sound to Windows.
+/// Hands the sound to the system.
 fn speakers(deck: &Shared, tell: &(dyn Fn(Event) + Send + Sync)) {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let mut task = 0;
-        let _ = AvSetMmThreadCharacteristicsW(w!("Audio"), &mut task);
-    }
+    system::ready_thread();
     let mut out: Option<Output> = None;
     let (mut stretch, mut chain) = (Stretch::new(44100), Chain::new(44100));
     let mut song = 0;
@@ -393,11 +282,11 @@ fn speakers(deck: &Shared, tell: &(dyn Fn(Event) + Send + Sync)) {
             while !(d.playing && d.loaded) {
                 if let Some(o) = &mut out {
                     if o.running {
-                        unsafe { let _ = o.client.Stop(); }
+                        o.stop();
                         o.running = false;
                     }
                     if d.flush {
-                        unsafe { let _ = o.client.Reset(); }
+                        o.reset();
                         stretch.reset();
                         d.flush = false;
                     }
@@ -432,7 +321,7 @@ fn speakers(deck: &Shared, tell: &(dyn Fn(Event) + Send + Sync)) {
                 let (device, rate) = (d.device.clone(), d.rate);
                 drop(d);
                 out = None;
-                match open(device.as_deref(), rate) {
+                match Output::open(device.as_deref(), rate) {
                     Ok(o) => out = Some(o),
                     Err(e) => {
                         crate::store::log(&format!("audio: no output: {e}"));
@@ -465,87 +354,83 @@ fn speakers(deck: &Shared, tell: &(dyn Fn(Event) + Send + Sync)) {
             }
             continue;
         }
-        // Windows' own choice of speakers may have changed.
+        // The system's own choice of speakers may have changed.
         if checked.elapsed() > Duration::from_secs(1) {
             checked = Instant::now();
             let mut d = deck.0.lock().unwrap();
-            if d.device.is_none() && default_id().is_some_and(|id| id != o.id) {
+            if d.device.is_none() && system::default_id().is_some_and(|id| id != o.id) {
                 d.reopen = true;
             }
         }
     }
 }
 
-fn feed(deck: &Shared, o: &mut Output, stretch: &mut Stretch, chain: &mut Chain, tell: &(dyn Fn(Event) + Send + Sync)) -> WinResult<()> {
-    unsafe {
-        let mut d = deck.0.lock().unwrap();
-        if d.flush {
-            let _ = o.client.Stop();
-            let _ = o.client.Reset();
-            o.running = false;
-            stretch.reset();
-            d.flush = false;
-            d.heard_at = None;
-        }
-        if d.volume != o.set_volume {
-            o.volume.SetAllVolumes(&[d.volume, d.volume])?;
-            o.set_volume = d.volume;
-        }
-        let waiting = o.client.GetCurrentPadding()?;
-        let room = (o.frames - waiting) as usize;
-        let mut made = 0;
-        if room > 0 && d.seek.is_none() {
-            let mut block = vec![0f32; room * 2];
-            let fx = d.fx.clone();
-            let deck_ref = &mut *d;
-            let mut taken = 0;
-            let n = stretch.read(&mut block, &fx, &mut |to| {
-                let n = to.len().min(deck_ref.ring.len()) & !1;
-                for (t, s) in to.iter_mut().zip(deck_ref.ring.drain(..n)) {
-                    *t = s;
-                }
-                taken += n / 2;
-                n
-            });
-            made = n / 2;
-            d.front += taken as f64 / o.rate as f64;
-            if made > 0 {
-                chain.run(&mut block[..n], &fx, d.lufs);
-                for f in block[..n].chunks_exact(2) {
-                    let at = d.written as usize & (TAP - 1);
-                    d.tap[at] = (f[0] + f[1]) * 0.5;
-                    d.written += 1;
-                }
-                let to = o.render.GetBuffer(made as u32)?;
-                std::ptr::copy_nonoverlapping(block.as_ptr(), to as *mut f32, n);
-                o.render.ReleaseBuffer(made as u32, 0)?;
-            }
-            deck.1.notify_all(); // there's room to decode more
-        }
-        // Which moment is heard: what was handed over, less what's still waiting.
-        let queued = waiting + made as u32;
-        d.audible = d.written.saturating_sub(queued as u64);
-        if d.seek.is_none() && queued > 0 {
-            d.limit = d.front - stretch.held(&d.fx) / o.rate as f64;
-            let raw = (d.limit - (queued as f64 / o.rate as f64 + o.delay) * d.fx.speed).max(0.0);
-            let guess = now_heard(&d);
-            // Follow the measurement closely, smoothing out its small steps.
-            d.heard = if d.heard_at.is_none() || (raw - guess).abs() > 0.25 { raw.max(if d.heard_at.is_none() { d.heard.min(d.limit) } else { 0.0 }) } else { guess + (raw - guess) * 0.08 };
-            d.heard_at = Some(Instant::now());
-        }
-        let number = d.number;
-        if d.eof && d.ring.is_empty() && made == 0 && waiting == 0 {
-            (d.heard, d.heard_at, d.playing, d.loaded) = (d.seconds, None, false, false);
-            drop(d);
-            tell(Event::Ended(number));
-            return Ok(());
-        }
-        drop(d);
-        if !o.running {
-            o.client.Start()?;
-            o.running = true;
-        }
-        WaitForSingleObject(o.event, 60);
-        Ok(())
+fn feed(deck: &Shared, o: &mut Output, stretch: &mut Stretch, chain: &mut Chain, tell: &(dyn Fn(Event) + Send + Sync)) -> Result<(), String> {
+    let mut d = deck.0.lock().unwrap();
+    if d.flush {
+        o.stop();
+        o.reset();
+        o.running = false;
+        stretch.reset();
+        d.flush = false;
+        d.heard_at = None;
     }
+    if d.volume != o.set_volume {
+        o.volume(d.volume)?;
+        o.set_volume = d.volume;
+    }
+    let waiting = o.waiting()?;
+    let room = o.room(waiting);
+    let mut made = 0;
+    if room > 0 && d.seek.is_none() {
+        let mut block = vec![0f32; room * 2];
+        let fx = d.fx.clone();
+        let deck_ref = &mut *d;
+        let mut taken = 0;
+        let n = stretch.read(&mut block, &fx, &mut |to| {
+            let n = to.len().min(deck_ref.ring.len()) & !1;
+            for (t, s) in to.iter_mut().zip(deck_ref.ring.drain(..n)) {
+                *t = s;
+            }
+            taken += n / 2;
+            n
+        });
+        made = n / 2;
+        d.front += taken as f64 / o.rate as f64;
+        if made > 0 {
+            chain.run(&mut block[..n], &fx, d.lufs);
+            for f in block[..n].chunks_exact(2) {
+                let at = d.written as usize & (TAP - 1);
+                d.tap[at] = (f[0] + f[1]) * 0.5;
+                d.written += 1;
+            }
+            o.write(&block[..n])?;
+        }
+        deck.1.notify_all(); // there's room to decode more
+    }
+    // Which moment is heard: what was handed over, less what's still waiting.
+    let queued = waiting + made as u32;
+    d.audible = d.written.saturating_sub(queued as u64);
+    if d.seek.is_none() && queued > 0 {
+        d.limit = d.front - stretch.held(&d.fx) / o.rate as f64;
+        let raw = (d.limit - (queued as f64 / o.rate as f64 + o.delay) * d.fx.speed).max(0.0);
+        let guess = now_heard(&d);
+        // Follow the measurement closely, smoothing out its small steps.
+        d.heard = if d.heard_at.is_none() || (raw - guess).abs() > 0.25 { raw.max(if d.heard_at.is_none() { d.heard.min(d.limit) } else { 0.0 }) } else { guess + (raw - guess) * 0.08 };
+        d.heard_at = Some(Instant::now());
+    }
+    let number = d.number;
+    if d.eof && d.ring.is_empty() && made == 0 && waiting == 0 {
+        (d.heard, d.heard_at, d.playing, d.loaded) = (d.seconds, None, false, false);
+        drop(d);
+        tell(Event::Ended(number));
+        return Ok(());
+    }
+    drop(d);
+    if !o.running {
+        o.start()?;
+        o.running = true;
+    }
+    o.wait();
+    Ok(())
 }

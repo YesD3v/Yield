@@ -20,117 +20,24 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::core::{Interface, Result, w};
-use windows_numerics::{Matrix3x2, Vector2};
+use windows_numerics::Vector2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct Color {
-    pub r: f32,
-    pub g: f32,
-    pub b: f32,
-    pub a: f32,
+pub use crate::basics::*;
+
+/// The same, as Direct2D has it.
+trait D2d<T> {
+    fn d2d(&self) -> T;
 }
 
-impl Color {
-    /// From 0xAARRGGBB.
-    pub const fn hex(v: u32) -> Color {
-        Color { a: (v >> 24) as f32 / 255.0, r: (v >> 16 & 255) as f32 / 255.0, g: (v >> 8 & 255) as f32 / 255.0, b: (v & 255) as f32 / 255.0 }
-    }
-    pub const fn rgb(r: f32, g: f32, b: f32) -> Color {
-        Color { r, g, b, a: 1.0 }
-    }
-    pub fn alpha(self, a: f32) -> Color {
-        Color { a, ..self }
-    }
-    pub fn fade(self, by: f32) -> Color {
-        Color { a: self.a * by, ..self }
-    }
-    pub fn mix(self, to: Color, t: f32) -> Color {
-        let m = |a: f32, b: f32| a + (b - a) * t;
-        Color { r: m(self.r, to.r), g: m(self.g, to.g), b: m(self.b, to.b), a: m(self.a, to.a) }
-    }
-    fn d2d(self) -> D2D1_COLOR_F {
+impl D2d<D2D1_COLOR_F> for Color {
+    fn d2d(&self) -> D2D1_COLOR_F {
         D2D1_COLOR_F { r: self.r, g: self.g, b: self.b, a: self.a }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct Rect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-pub const fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect { x, y, w, h }
-}
-
-impl Rect {
-    pub fn right(&self) -> f32 {
-        self.x + self.w
-    }
-    pub fn bottom(&self) -> f32 {
-        self.y + self.h
-    }
-    pub fn mid(&self) -> (f32, f32) {
-        (self.x + self.w / 2.0, self.y + self.h / 2.0)
-    }
-    pub fn has(&self, x: f32, y: f32) -> bool {
-        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
-    }
-    /// Smaller by this much on every side (larger if it's negative).
-    pub fn inset(&self, d: f32) -> Rect {
-        rect(self.x + d, self.y + d, self.w - 2.0 * d, self.h - 2.0 * d)
-    }
-    pub fn meet(&self, o: &Rect) -> Rect {
-        let (x, y) = (self.x.max(o.x), self.y.max(o.y));
-        rect(x, y, (self.right().min(o.right()) - x).max(0.0), (self.bottom().min(o.bottom()) - y).max(0.0))
-    }
-    pub fn center(&self, w: f32, h: f32) -> Rect {
-        rect(self.x + (self.w - w) / 2.0, self.y + (self.h - h) / 2.0, w, h)
-    }
-    pub fn shift(&self, dx: f32, dy: f32) -> Rect {
-        rect(self.x + dx, self.y + dy, self.w, self.h)
-    }
+impl D2d<D2D_RECT_F> for Rect {
     fn d2d(&self) -> D2D_RECT_F {
         D2D_RECT_F { left: self.x, top: self.y, right: self.right(), bottom: self.bottom() }
-    }
-}
-
-/// How words look.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Font {
-    pub size: f32,
-    pub weight: u16,
-    /// The display face, for big words.
-    pub display: bool,
-    /// Wider letters, for headings.
-    pub stretch: f32,
-    pub wrap: bool,
-    /// The most lines, when it wraps (0: as many as it takes).
-    pub lines: u8,
-    pub line: f32,
-    /// 0 left, 1 in the middle, 2 right.
-    pub align: u8,
-    /// Windows' icon font.
-    pub icons: bool,
-}
-
-impl Font {
-    pub const fn new(size: f32, weight: u16) -> Font {
-        Font { size, weight, display: false, stretch: 1.0, wrap: false, lines: 0, line: 0.0, align: 0, icons: false }
-    }
-    pub const fn heading(size: f32) -> Font {
-        Font { size, weight: 700, display: true, stretch: 1.16, wrap: false, lines: 0, line: 0.0, align: 0, icons: false }
-    }
-    pub const fn center(self) -> Font {
-        Font { align: 1, ..self }
-    }
-    pub const fn right(self) -> Font {
-        Font { align: 2, ..self }
-    }
-    pub const fn wrap(self, lines: u8) -> Font {
-        Font { wrap: true, lines, ..self }
     }
 }
 
@@ -149,13 +56,6 @@ pub struct Image {
     pub h: f32,
 }
 
-/// Pixels on their way there (blue, green, red, alpha; alpha multiplied in).
-pub struct Pixels {
-    pub data: Vec<u8>,
-    pub w: u32,
-    pub h: u32,
-}
-
 /// A shape made of closed lines.
 pub struct Outline(ID2D1PathGeometry);
 
@@ -167,13 +67,41 @@ pub struct Surface {
     clear: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
 }
 
-/// Words that are too long for their place, while they're pointed at: they travel right to left until all of them have been
-/// seen, come round again, and rest for a moment.
-struct Ticker {
-    since: f64,
-    live: bool,
-    off: f32,
-    used: u64,
+/// The graphics, or nothing while there's nothing to draw on: the graphics card's driver takes more memory than all the
+/// rest of Yield.
+pub struct Card(Option<Gfx>);
+
+impl Card {
+    /// False if the graphics card can't be reached right now.
+    pub fn wake(&mut self) -> bool {
+        if self.0.is_none() {
+            self.0 = Gfx::new().ok();
+        }
+        self.0.is_some()
+    }
+
+    pub fn put_away(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl From<Gfx> for Card {
+    fn from(g: Gfx) -> Card {
+        Card(Some(g))
+    }
+}
+
+impl std::ops::Deref for Card {
+    type Target = Gfx;
+    fn deref(&self) -> &Gfx {
+        self.0.as_ref().expect("graphics")
+    }
+}
+
+impl std::ops::DerefMut for Card {
+    fn deref_mut(&mut self) -> &mut Gfx {
+        self.0.as_mut().expect("graphics")
+    }
 }
 
 pub struct Gfx {
@@ -193,48 +121,15 @@ pub struct Gfx {
     scene: Option<ID2D1Bitmap1>,
     frosted: Option<ID2D1Bitmap1>,
     back: Option<ID2D1Image>,
-    tickers: HashMap<u64, Ticker>,
+    pub tickers: Tickers,
     /// What's under the pointer, or picked: long words in there travel.
     pub live: Vec<Rect>,
     /// Where drawing started from: `live` is told from there.
     base: (f32, f32),
-    now: f64,
-    dt: f32,
-    /// Words are on the move, or will be after this many seconds.
-    pub moving: bool,
-    pub wake: Option<f64>,
 }
 
 fn pt(x: f32, y: f32) -> Vector2 {
     Vector2 { x, y }
-}
-
-pub const IDENTITY: Matrix3x2 = Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: 0.0, m32: 0.0 };
-
-fn times(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
-    Matrix3x2 {
-        m11: a.m11 * b.m11 + a.m12 * b.m21,
-        m12: a.m11 * b.m12 + a.m12 * b.m22,
-        m21: a.m21 * b.m11 + a.m22 * b.m21,
-        m22: a.m21 * b.m12 + a.m22 * b.m22,
-        m31: a.m31 * b.m11 + a.m32 * b.m21 + b.m31,
-        m32: a.m31 * b.m12 + a.m32 * b.m22 + b.m32,
-    }
-}
-
-/// Grows or shrinks around a point.
-pub fn scaled(s: f32, x: f32, y: f32) -> Matrix3x2 {
-    Matrix3x2 { m11: s, m12: 0.0, m21: 0.0, m22: s, m31: x - s * x, m32: y - s * y }
-}
-
-/// Turned by some degrees around a point.
-pub fn turned(deg: f32, x: f32, y: f32) -> Matrix3x2 {
-    let (s, c) = deg.to_radians().sin_cos();
-    Matrix3x2 { m11: c, m12: s, m21: -s, m22: c, m31: x - c * x + s * y, m32: y - s * x - c * y }
-}
-
-pub fn moved(x: f32, y: f32) -> Matrix3x2 {
-    Matrix3x2 { m31: x, m32: y, ..IDENTITY }
 }
 
 impl Gfx {
@@ -250,12 +145,18 @@ impl Gfx {
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let ctx = factory.CreateDevice(&device.cast::<IDXGIDevice>()?)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            // Smooth letters at any size, not ones bent onto the pixels: natural shapes, both ways, with a little more
+            // contrast so small words stay crisp.
+            if let Ok(params) = write.cast::<IDWriteFactory1>().and_then(|w| w.CreateCustomRenderingParams(1.8, 0.75, 1.0, 0.0, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC)) {
+                ctx.SetTextRenderingParams(&params);
+            }
             let solid = ctx.CreateSolidColorBrush(&Color::default().d2d(), None)?;
             let style = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 10.0, ..Default::default() };
             let round = factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&style, None)?;
             let blur = ctx.CreateEffect(&CLSID_D2D1GaussianBlur)?;
             Ok(Gfx {
-                write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+                write,
                 device,
                 factory,
                 solid,
@@ -271,15 +172,16 @@ impl Gfx {
                 scene: None,
                 frosted: None,
                 back: None,
-                tickers: HashMap::new(),
+                tickers: Tickers::default(),
                 live: vec![],
                 base: (0.0, 0.0),
-                now: 0.0,
-                dt: 0.0,
-                moving: false,
-                wake: None,
             })
         }
+    }
+
+    /// Which graphics device it draws with: pictures only show on their own.
+    pub fn device_key(&self) -> usize {
+        self.ctx.as_raw() as usize
     }
 
     /// For another window: the same graphics device, with its own laid out words.
@@ -301,13 +203,9 @@ impl Gfx {
             scene: None,
             frosted: None,
             back: None,
-            tickers: HashMap::new(),
+            tickers: Tickers::default(),
             live: vec![],
             base: (0.0, 0.0),
-            now: 0.0,
-            dt: 0.0,
-            moving: false,
-            wake: None,
         }
     }
 
@@ -793,8 +691,8 @@ impl Gfx {
                 format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, f.line, f.line * 0.8)?;
             }
             let chars: Vec<u16> = text.encode_utf16().collect();
-            // Words in the text face stand on whole pixels, as in Yesify; big ones are laid out as they are.
-            let layout = if f.display || f.icons { self.write.CreateTextLayout(&chars, &format, width, 100_000.0)? } else { self.write.CreateGdiCompatibleTextLayout(&chars, &format, width, 100_000.0, self.scale, None, false)? };
+            // Laid out as the letters really are, not bent onto whole pixels: that's what made small words look rough.
+            let layout = self.write.CreateTextLayout(&chars, &format, width, 100_000.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m)?;
             if f.lines > 0 && m.lineCount > f.lines as u32 {
@@ -819,56 +717,8 @@ impl Gfx {
     /// A new frame: `live` is what's under the pointer.
     pub fn tick(&mut self, now: f64, dt: f32, live: Vec<Rect>) {
         let m = self.moves.last().unwrap();
-        (self.base, self.now, self.dt, self.live, self.moving, self.wake) = ((m.m31, m.m32), now, dt, live, false, None);
-        let frame = self.frame;
-        self.tickers.retain(|_, t| t.used + 1 >= frame);
-    }
-
-    /// How far these words have travelled, of the way `long` after which they're back where they were.
-    fn travelled(&mut self, key: u64, live: bool, long: f32) -> f32 {
-        const SPEED: f32 = 42.0; // points a second
-        const SOFT: f32 = 0.5; // seconds to get going, and to stop
-        const WAIT: f64 = 0.45;
-        const REST: f64 = 1.2;
-        if !live && !self.tickers.contains_key(&key) {
-            return 0.0;
-        }
-        let (now, dt, frame) = (self.now, self.dt, self.frame);
-        let t = self.tickers.entry(key).or_insert(Ticker { since: now, live: false, off: 0.0, used: frame });
-        t.used = frame;
-        if live != t.live {
-            (t.live, t.since) = (live, now);
-        }
-        let at = now - t.since - WAIT;
-        if !live || at <= 0.0 {
-            // Back to the start, whichever way is shorter.
-            let left = if t.off > long / 2.0 { t.off - long } else { t.off } * (-dt * 11.0).exp();
-            if left.abs() < 0.4 {
-                t.off = 0.0;
-                if live {
-                    self.wake = Some(self.wake.map_or(-at, |w| w.min(-at)));
-                } else {
-                    self.tickers.remove(&key);
-                }
-                return 0.0;
-            }
-            t.off = if left < 0.0 { long + left } else { left };
-            self.moving = true;
-            return t.off;
-        }
-        let whole = (long / SPEED + SOFT) as f64;
-        let p = at % (whole + REST);
-        if p >= whole {
-            t.off = 0.0;
-            let w = whole + REST - p;
-            self.wake = Some(self.wake.map_or(w, |v| v.min(w)));
-            return 0.0;
-        }
-        let (p, end) = (p as f32, whole as f32);
-        let soft = |s: f32| SPEED * s * s / (2.0 * SOFT);
-        t.off = if p < SOFT { soft(p) } else if p > end - SOFT { long - soft(end - p) } else { SPEED * (p - SOFT / 2.0) };
-        self.moving = true;
-        t.off
+        (self.base, self.live) = ((m.m31, m.m32), live);
+        self.tickers.tick(now, dt, self.frame);
     }
 
     /// Words from the top left corner of `r`. Ones that don't fit fade out at the end, and travel while they're pointed at.
@@ -891,7 +741,7 @@ impl Gfx {
             (text, f.size.to_bits(), f.weight, x.round() as i32, y.round() as i32).hash(&mut h);
             let key = h.finish();
             let long = wide + 40.0;
-            let off = self.travelled(key, live, long);
+            let off = self.tickers.travelled(key, live, long);
             if off > 0.0 {
                 // Drawn once as a picture: that can move by less than a pixel, so it glides.
                 let (high, left) = (l.h, Font { align: 0, ..*f });
@@ -966,7 +816,9 @@ impl Gfx {
         let key = path.as_ptr();
         if !self.shapes.contains_key(&key) {
             let g = unsafe { self.factory.cast::<ID2D1Factory>().ok()?.CreatePathGeometry().ok()? };
-            parse(path, &unsafe { g.Open().ok()? });
+            let mut pen = Drawn(unsafe { g.Open().ok()? });
+            parse(path, &mut pen);
+            let _ = unsafe { pen.0.Close() };
             self.shapes.insert(key, g);
         }
         self.shapes.get(&key).cloned()
@@ -1102,7 +954,7 @@ impl Gfx {
     }
 }
 
-/// Yesify's weights as they come out there: Windows draws its semibold as this one.
+/// The weights as they come out: Windows draws its semibold as this one.
 fn weight(w: u16) -> i32 {
     if matches!(w, 500 | 600) { 500 } else { w as i32 }
 }
@@ -1112,81 +964,32 @@ fn rounded(r: Rect, radius: f32) -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius }
 }
 
-/// Reads a path: M, L, H, V, C, A and Z, with absolute places.
-fn parse(path: &str, sink: &ID2D1GeometrySink) {
-    let mut tokens: Vec<String> = Vec::new();
-    for c in path.chars() {
-        match c {
-            'A'..='Z' => tokens.extend([c.to_string(), String::new()]),
-            ' ' | ',' => tokens.push(String::new()),
-            '-' if tokens.last().is_some_and(|t| !t.is_empty()) => tokens.push("-".into()),
-            c => match tokens.last_mut() {
-                Some(t) => t.push(c),
-                None => tokens.push(c.into()),
-            },
+/// A path on its way to being a shape.
+struct Drawn(ID2D1GeometrySink);
+
+impl Pen for Drawn {
+    fn begin(&mut self, at: (f32, f32)) {
+        unsafe { self.0.BeginFigure(pt(at.0, at.1), D2D1_FIGURE_BEGIN_FILLED) };
+    }
+    fn line(&mut self, to: (f32, f32)) {
+        unsafe { self.0.AddLine(pt(to.0, to.1)) };
+    }
+    fn curve(&mut self, a: (f32, f32), b: (f32, f32), to: (f32, f32)) {
+        unsafe { self.0.AddBezier(&D2D1_BEZIER_SEGMENT { point1: pt(a.0, a.1), point2: pt(b.0, b.1), point3: pt(to.0, to.1) }) };
+    }
+    fn arc(&mut self, radii: (f32, f32), turn: f32, large: bool, clockwise: bool, to: (f32, f32)) {
+        unsafe {
+            self.0.AddArc(&D2D1_ARC_SEGMENT {
+                point: pt(to.0, to.1),
+                size: D2D_SIZE_F { width: radii.0, height: radii.1 },
+                rotationAngle: turn,
+                sweepDirection: if clockwise { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
+                arcSize: if large { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+            });
         }
     }
-    tokens.retain(|t| !t.is_empty());
-    let mut it = tokens.into_iter().peekable();
-    let (mut at, mut start, mut open, mut command) = ((0f32, 0f32), (0f32, 0f32), false, 'M');
-    unsafe {
-        while let Some(t) = it.peek() {
-            if let Some(c) = t.chars().next().filter(|c| c.is_ascii_uppercase()) {
-                command = c;
-                it.next();
-            }
-            let mut n = || it.next().and_then(|t| t.parse::<f32>().ok()).unwrap_or(0.0);
-            match command {
-                'M' => {
-                    if open {
-                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                    }
-                    at = (n(), n());
-                    start = at;
-                    sink.BeginFigure(pt(at.0, at.1), D2D1_FIGURE_BEGIN_FILLED);
-                    open = true;
-                    command = 'L';
-                    continue;
-                }
-                'L' => at = (n(), n()),
-                'H' => at.0 = n(),
-                'V' => at.1 = n(),
-                'C' => {
-                    let (a, b) = (pt(n(), n()), pt(n(), n()));
-                    at = (n(), n());
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: a, point2: b, point3: pt(at.0, at.1) });
-                    continue;
-                }
-                'A' => {
-                    let (rx, ry, turn, large, sweep) = (n(), n(), n(), n(), n());
-                    at = (n(), n());
-                    sink.AddArc(&D2D1_ARC_SEGMENT {
-                        point: pt(at.0, at.1),
-                        size: D2D_SIZE_F { width: rx, height: ry },
-                        rotationAngle: turn,
-                        sweepDirection: if sweep > 0.5 { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
-                        arcSize: if large > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
-                    });
-                    continue;
-                }
-                'Z' => {
-                    if open {
-                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    }
-                    (open, at) = (false, start);
-                    if it.peek().is_none_or(|t| !t.starts_with(|c: char| c.is_ascii_uppercase())) {
-                        break;
-                    }
-                    continue;
-                }
-                _ => break,
-            }
-            sink.AddLine(pt(at.0, at.1));
-        }
-        if open {
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-        }
-        let _ = sink.Close();
+    fn end(&mut self, closed: bool) {
+        unsafe { self.0.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN }) };
     }
 }
 

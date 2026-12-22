@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Name=Yield
+GenericName=Music Player
+GenericName[de]=Musikplayer
+GenericName[es]=Reproductor de música
+GenericName[fr]=Lecteur de musique
+GenericName[it]=Lettore musicale
+GenericName[pt]=Reprodutor de música
+Comment=All your music in one small app
+Comment[de]=All deine Musik in einer kleinen App
+Comment[es]=Toda tu música en una app pequeña
+Comment[fr]=Toute votre musique dans une petite app
+Comment[it]=Tutta la tua musica in una piccola app
+Comment[pt]=Todas as suas músicas em um app pequeno
+Exec=yield
+Icon=yield
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=music;player;songs;lyrics;playlist;
+StartupNotify=true
+StartupWMClass=Yield
+X-GNOME-SingleWindow=true

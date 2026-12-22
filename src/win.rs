@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
-//! The window, the tray icon, the keyboard, Windows' media controls, and pictures of the screens for tests.
+//! The window, the tray icon, the keyboard and Windows' media controls.
 
-use crate::app::{self, App, Overlay, Repeat, View, WindowAction};
+use crate::app::{self, App, Overlay, Repeat, WindowAction};
 use crate::gfx::{self, Gfx, Surface};
 use crate::lang::t;
 use crate::images;
-use crate::keys::{self, Chord};
+use crate::keys::{self, Chord, key_of, shortcut};
 use crate::links;
 use crate::mini::{self, Mini};
 use crate::screens::{self, Stage};
@@ -57,6 +57,8 @@ struct Window {
     taskbar: Taskbar,
     mini: Option<MiniWindow>,
     tray: Option<TrayWindow>,
+    /// The pointer was over the tray icon: the graphics are ready, should Yield be opened.
+    ready: Option<Instant>,
 }
 
 /// The tray icon's menu, while it's open.
@@ -77,13 +79,13 @@ struct MiniWindow {
     surface: Option<Surface>,
     state: Mini,
     dirty: bool,
-    /// How solid it is now, of 255.
-    solid: f32,
-    layered: bool,
     passing: bool,
     held: bool,
-    ghost: bool,
+    /// It's being dragged or made larger.
+    busy: bool,
     moved: bool,
+    /// The player's size now, on its way to what's set.
+    size: Option<(f64, f64)>,
     /// When it wants to be drawn again by itself.
     wake: Option<Instant>,
 }
@@ -122,6 +124,11 @@ pub fn region() -> String {
 }
 
 pub fn open(what: &str) {
+    // (A test doesn't open anything in front of whoever is at the PC; it reads what would have been.)
+    if std::env::var_os("YIELD_OFFSCREEN").is_some() {
+        let _ = std::fs::write(crate::store::DATA.join("opened.txt"), what);
+        return;
+    }
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(what), None, None, SW_SHOWNORMAL) };
 }
 
@@ -197,175 +204,6 @@ fn pick_picture(owner: HWND) -> Option<String> {
         ..Default::default()
     };
     unsafe { GetOpenFileNameW(&mut o).as_bool().then(|| PCWSTR(file.as_ptr()).to_string().ok()).flatten() }
-}
-
-// ---------------------------------------------------------------- pictures for tests
-
-/// Draws a screen without a window and saves it. `steps` is what to do first, one after the other.
-pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
-    let mut app = App::new();
-    let mut ui = Ui::new(Gfx::new().expect("graphics"));
-    let mut stage = Stage::default();
-    let mut frames = |app: &mut App, ui: &mut Ui, stage: &mut Stage, most: Duration| {
-        let since = Instant::now();
-        let mut quiet = 0;
-        let mut last = None;
-        while since.elapsed() < most && quiet < 45 {
-            app.run_tasks();
-            app.tick();
-            ui.begin(w as f32 / scale, h as f32 / scale);
-            last = Some(render(app, ui, stage, w, h, scale));
-            let waits = app::RUNNING.load(Ordering::SeqCst) > 0 || app.images.pending > 0;
-            quiet = if waits { 0 } else { quiet + 1 };
-            std::thread::sleep(Duration::from_millis(12));
-        }
-        last
-    };
-    let mut last = frames(&mut app, &mut ui, &mut stage, Duration::from_secs(25));
-    for s in steps {
-        let (what, with) = s.split_once('=').unwrap_or((s, ""));
-        match what {
-            // In the middle of a movement, this many milliseconds after the step before.
-            "soon" => {
-                last = frames(&mut app, &mut ui, &mut stage, Duration::from_millis(with.parse().unwrap_or(60))).or(last);
-                break;
-            }
-            "library" => app.go(View::Library),
-            "explore" => app.go(View::Explore),
-            "liked" => app.go(View::Liked),
-            "artist" => app.go(View::NamedArtist(with.into())),
-            "album" => {
-                let (a, b) = with.split_once('|').unwrap_or((with, ""));
-                app.go(View::Named(a.into(), b.into()));
-            }
-            "link" => {
-                app.import.set(with);
-                app.import();
-            }
-            "playlist" => {
-                if let Some(p) = app.playlists.iter().find(|p| p.name.contains(with)).map(|p| p.id.clone()) {
-                    app.go(View::Mine(p));
-                }
-            }
-            "search" => {
-                app.open_search();
-                app.search.edit.set(with);
-                app.search_changed();
-            }
-            "settings" => {
-                app.overlay = Overlay::Settings;
-                app.settings_page = if with.is_empty() { "playback".into() } else { with.into() };
-            }
-            "cinema" => app.cinema = true,
-            "queue" => (app.set.show_queue, app.set.show_lyrics) = (true, false),
-            "lyrics" => (app.set.show_queue, app.set.show_lyrics) = (false, true),
-            "at" => app.seek(with.parse().unwrap_or(0.0)),
-            "look" => {
-                app.set.look = with.into();
-                app.reload_look();
-            }
-            "light" => app.set.light_mode = "light".into(),
-            "releases" => app.go(View::Releases),
-            "scroll" => {
-                // How far down the topmost thing under the mouse goes, at once.
-                ui.turn_wheel(0.0, with.parse().unwrap_or(0.0));
-            }
-            "not" => {
-                if let Some(i) = app.home.sections.iter().flat_map(|s| &s.items).find(|i| i.title == with).cloned() {
-                    if let Some(app::Item::More(_, _, f)) = app.not_tile(&i) {
-                        if let Some(app::Item::Do(_, _, act)) = f(&mut app).into_iter().next() {
-                            act(&mut app);
-                        }
-                    }
-                }
-            }
-            "review" => {
-                let name = with.to_string();
-                let songs = app.every_song().into_iter().filter(|s| s.spotify_id.is_some()).take(6).collect();
-                app.check_songs(name, songs, false);
-            }
-            "overlay" => app.overlay = if with == "review" { Overlay::Review } else { Overlay::Wrong },
-            "move" => app.move_storage((with != "back").then(|| with.into())),
-            "theme" => app.theme_edit = Some(app::ThemeEdit { main: [210.0, 0.7, 0.9], second: [280.0, 0.5, 0.3], ..Default::default() }),
-            "sort" => app.library_filter = with.parse().unwrap_or(0),
-            "pretend" => app.pretend = true,
-            "busy" => { app.working(with); }
-            "done" => app.done(with),
-            "bad" => app.fail(with, "a test"),
-            "update" => app.pretend_update(with),
-            "panel" => (app.cinema_look, app.cinema_sound) = (true, with == "sound"),
-            "sound" => app.sound_open = with != "off",
-            "style" => {
-                crate::sound::set_style(&mut app.set, with);
-                app.apply_sound();
-            }
-            "orbit" => app.set.orbit = true,
-            "closed" => (app.set.show_queue, app.set.show_lyrics) = (false, false),
-            "words" => (app.lyrics, app.lyrics_busy) = (vec![], with == "late"),
-            "mix" => app.go(View::Mix(with.into())),
-            "stats" => app.set.show_stats = true,
-            "menu" => {
-                if let Some(s) = app.current.clone() {
-                    let items = app.song_menu(&s, None);
-                    app.show_menu((300.0, 300.0), items);
-                }
-            }
-            "wide" => app.set.sidebar_collapsed = false,
-            "mouse" => {
-                let (x, y) = with.split_once(',').unwrap_or(("0", "0"));
-                ui.mouse_move(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
-            }
-            "click" => {
-                ui.mouse_down(false);
-                ui.mouse_up();
-            }
-            "right" => ui.right_click(),
-            "wheel" => ui.turn_wheel(0.0, with.parse().unwrap_or(0.0)),
-            _ => eprintln!("what's {what}?"),
-        }
-        if steps.last().is_some_and(|l| l.starts_with("soon=")) && std::ptr::eq(s, &steps[steps.len() - 2]) {
-            continue;
-        }
-        last = frames(&mut app, &mut ui, &mut stage, Duration::from_secs(25)).or(last);
-    }
-    if let Some(p) = last {
-        gfx::save_png(&p, path).expect("a picture");
-    }
-}
-
-/// The miniplayer, as a picture.
-pub fn shot_mini(path: &str, w: u32, h: u32, steps: &[String]) {
-    let mut app = App::new();
-    app.mini = true;
-    app.set.mini_lyrics = steps.iter().any(|s| s == "lyrics");
-    if let Some(b) = steps.iter().find_map(|s| s.strip_prefix("back=")) {
-        app.set.mini_back = b.into();
-    }
-    let mut ui = Ui::new(Gfx::new().expect("graphics"));
-    let mut m = Mini { over: steps.iter().any(|s| s == "over"), ..Default::default() };
-    let since = Instant::now();
-    let mut quiet = 0;
-    let mut last = None;
-    while since.elapsed() < Duration::from_secs(20) && quiet < 45 {
-        app.run_tasks();
-        ui.begin(w as f32, h as f32);
-        let target = ui.g.shot_begin(w, h, 1.0);
-        mini::draw(&mut app, &mut ui, &mut m);
-        ui.end();
-        last = Some(ui.g.shot_end(target, w, h));
-        quiet = if app::RUNNING.load(Ordering::SeqCst) > 0 || app.images.pending > 0 { 0 } else { quiet + 1 };
-        std::thread::sleep(Duration::from_millis(12));
-    }
-    if let Some(p) = last {
-        gfx::save_png(&p, path).expect("a picture");
-    }
-}
-
-fn render(app: &mut App, ui: &mut Ui, stage: &mut Stage, w: u32, h: u32, scale: f32) -> gfx::Pixels {
-    let target = ui.g.shot_begin(w, h, scale);
-    screens::draw(app, ui, stage);
-    ui.end();
-    ui.g.shot_end(target, w, h)
 }
 
 // ---------------------------------------------------------------- the window
@@ -444,7 +282,10 @@ pub fn run(tray: bool) {
         if std::env::args().any(|a| a == "--play-on") {
             app.toggle_play(); // it was playing when the update went in
         }
-        let win = Window { app, ui: Ui::new(Gfx::new().expect("graphics")), stage: Stage::default(), surface: None, media, hidden: tray, last_click: None, dirty: true, before_full: None, taskbar: Taskbar::default(), mini: None, tray: None };
+        let mut win = Window { app, ui: Ui::new(Gfx::new().expect("graphics")), stage: Stage::default(), surface: None, media, hidden: tray, last_click: None, dirty: true, before_full: None, taskbar: Taskbar::default(), mini: None, tray: None, ready: None };
+        if tray {
+            win.ui.g.put_away();
+        }
         WINDOW.with(|s| *s.borrow_mut() = Some(win));
         listen_for_keys(hwnd);
         if !test {
@@ -510,7 +351,7 @@ fn tray_icon(hwnd: HWND, icon: HICON, add: bool) {
 fn tell_running(hwnd: HWND) {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastFailedEventArgs, ToastNotification, ToastNotificationManager};
-    let (title, text) = (t("Yesify is still running"), t("It's in the system tray, by the clock. To close it, right-click its icon there and choose Quit."));
+    let (title, text) = (t("Yield is still running"), t("It's in the system tray, by the clock. To close it, right-click its icon there and choose Quit."));
     let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     // (Windows keeps a "reminder" up until it's dealt with, if it has a button. This one's is Windows' own, in its words.)
     let xml = format!(r#"<toast scenario="reminder"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual><actions><action activationType="system" arguments="dismiss" content=""/></actions><audio silent="true"/></toast>"#, safe(title), safe(text));
@@ -580,6 +421,10 @@ fn frame(hwnd: HWND) -> bool {
             act(win, hwnd);
             return false;
         }
+        if !win.ui.g.wake() {
+            unsafe { SetTimer(Some(hwnd), SOON, 500, None) };
+            return false;
+        }
         win.dirty = false;
         unsafe { let _ = KillTimer(Some(hwnd), SOON); }
         let mut r = RECT::default();
@@ -599,7 +444,7 @@ fn frame(hwnd: HWND) -> bool {
             crate::store::log("graphics: lost, starting over");
             win.surface = None;
             if let Ok(g) = Gfx::new() {
-                win.ui.g = g;
+                win.ui.g = g.into();
                 win.stage = Stage::default();
                 win.app.images.clear();
             }
@@ -639,8 +484,10 @@ impl MiniWindow {
         unsafe {
             let set = &app.set;
             let me = GetModuleHandleW(None).ok()?;
+            let test = std::env::var_os("YIELD_OFFSCREEN").is_some();
             let k = GetDpiForSystem() as f64 / 96.0;
-            let (w, h) = (set.mini_width.clamp(220.0, 1000.0) * k, set.mini_height.clamp(96.0, 1000.0) * k);
+            let least = mini::least(set.mini_style == "small");
+            let (w, h) = (set.mini_width.clamp(least.0, mini::MOST.0) * k, set.mini_height.clamp(least.1, mini::MOST.1) * k);
             let mut area = RECT::default();
             let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut area as *mut _ as _), Default::default());
             let mut at = (area.right as f64 - w - 14.0 * k, area.bottom as f64 - h - 14.0 * k);
@@ -650,28 +497,78 @@ impl MiniWindow {
                     at = (x * k, y * k);
                 }
             }
-            let layered = set.mini_opacity < 100.0 || set.mini_clicks != "never";
-            let mut ex = if set.mini_taskbar { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW };
+            if test {
+                at = (-30000.0, -26000.0);
+            }
+            // Its shape is its own: what isn't drawn on can be seen through. (Layered, so clicks can go through it.)
+            let mut ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | if set.mini_taskbar { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW };
             if set.mini_on_top {
                 ex |= WS_EX_TOPMOST;
             }
-            if layered {
-                ex |= WS_EX_LAYERED;
-            }
-            let hwnd = CreateWindowExW(ex, w!("YieldMini"), w!("Yield miniplayer"), WS_POPUP | WS_THICKFRAME, at.0 as i32, at.1 as i32, w as i32, h as i32, None, None, Some(me.into()), None).ok()?;
-            if layered {
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-            }
-            let round = DWMWCP_ROUND;
+            let hwnd = CreateWindowExW(ex, w!("YieldMini"), w!("Yield miniplayer"), WS_POPUP, at.0 as i32, at.1 as i32, w as i32, h as i32, None, None, Some(me.into()), None).ok()?;
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            let round = DWMWCP_DONOTROUND; // (it has its own corners)
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
-            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetTimer(Some(hwnd), TICK, 120, None);
-            Some(MiniWindow { hwnd, ui: Ui::new(g.twin()), surface: None, state: Mini::default(), dirty: true, solid: 255.0, layered, passing: false, held: false, ghost: false, moved: false, wake: None })
+            Some(MiniWindow { hwnd, ui: Ui::new(g.twin()), surface: None, state: Mini::default(), dirty: true, passing: false, held: false, busy: false, moved: false, size: None, wake: None })
         }
     }
 
-    /// A few times a second: how solid it should be, and whether clicks go through it.
+    /// What was changed in Settings, without opening it again.
+    fn restyle(&mut self, app: &App) {
+        unsafe {
+            let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
+            let (bar, tool) = (WS_EX_APPWINDOW.0 as i32, WS_EX_TOOLWINDOW.0 as i32);
+            let want = if app.set.mini_taskbar { style & !tool | bar } else { style & !bar | tool };
+            if want != style {
+                // The taskbar only looks when a window appears.
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+                SetWindowLongW(self.hwnd, GWL_EXSTYLE, want);
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+            let over = if app.set.mini_on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            let _ = SetWindowPos(self.hwnd, Some(over), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        self.dirty = true;
+    }
+
+    /// Makes the window as large as what's in it, a little more each frame. It grows away from the edges of the screen
+    /// it's near.
+    fn fit(&mut self, app: &App, k: f64) {
+        let least = mini::least(app.set.mini_style == "small");
+        let want = (app.set.mini_width.clamp(least.0, mini::MOST.0), app.set.mini_height.clamp(least.1, mini::MOST.1));
+        if self.busy {
+            return;
+        }
+        let (w, h) = self.size.unwrap_or(want);
+        let by = 1.0 - (-(self.ui.dt as f64).clamp(0.004, 0.05) * 13.0).exp();
+        let near = |a: f64, b: f64| if (b - a).abs() < 0.6 { b } else { a + (b - a) * by };
+        let size = (near(w, want.0), near(h, want.1));
+        self.dirty |= size != want;
+        self.size = Some(size);
+        self.state.room = self.state.want;
+        let (w, h) = ((size.0 * k).round() as i32, ((size.1 + self.state.room as f64) * k).round() as i32);
+        unsafe {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(self.hwnd, &mut r);
+            if (r.right - r.left, r.bottom - r.top) == (w, h) {
+                return;
+            }
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
+            let a = aside(info.rcWork);
+            let place = |from: i32, to: i32, long: i32, start: i32, end: i32| {
+                let at = if from + to > start + end { to - long } else { from };
+                // On the screen, if it fits there.
+                if end - start > long { at.clamp(start, end - long) } else { at }
+            };
+            let (x, y) = (place(r.left, r.right, w, a.left, a.right), place(r.top, r.bottom, h, a.top, a.bottom));
+            let _ = SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
+    /// A few times a second: whether the pointer is on it, and whether clicks go through it.
     fn look(&mut self, app: &App) {
         unsafe {
             let (mut p, mut r) = (POINT::default(), RECT::default());
@@ -688,7 +585,7 @@ impl MiniWindow {
             } else if pass && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 {
                 self.held = true;
             }
-            let passing = pass && !self.held && self.layered;
+            let passing = pass && !self.held;
             if passing != self.passing {
                 self.passing = passing;
                 let style = GetWindowLongW(self.hwnd, GWL_EXSTYLE);
@@ -696,9 +593,8 @@ impl MiniWindow {
                 SetWindowLongW(self.hwnd, GWL_EXSTYLE, if passing { style | bit } else { style & !bit });
             }
             let ghost = passing && over;
-            if ghost != self.ghost {
-                self.ghost = ghost;
-                self.state.note = ghost.then(|| (t("Hold Ctrl to use it").to_string(), f64::MAX));
+            if ghost != self.state.ghost {
+                self.state.ghost = ghost;
                 self.dirty = true;
             }
             let here = over && !passing && WindowFromPoint(p) == self.hwnd;
@@ -709,21 +605,6 @@ impl MiniWindow {
                 }
                 self.dirty = true;
             }
-        }
-    }
-
-    fn solidity(&mut self, app: &App) {
-        if !self.layered {
-            return;
-        }
-        let want = 255.0 * if self.ghost { 0.28 } else if self.state.over { 1.0 } else { (app.set.mini_opacity as f32 / 100.0).clamp(0.2, 1.0) };
-        if (want - self.solid).abs() > 0.5 {
-            self.solid += (want - self.solid) * (1.0 - (-self.ui.dt.max(0.008) * 14.0).exp());
-            if (want - self.solid).abs() < 1.5 {
-                self.solid = want;
-            }
-            let _ = unsafe { SetLayeredWindowAttributes(self.hwnd, COLORREF(0), self.solid as u8, LWA_ALPHA) };
-            self.dirty = true;
         }
     }
 
@@ -746,7 +627,8 @@ impl MiniWindow {
             }
             self.moved = false;
             (app.set.mini_left, app.set.mini_top) = (Some(r.left as f64 / k), Some(r.top as f64 / k));
-            (app.set.mini_width, app.set.mini_height) = ((r.right - r.left) as f64 / k, (r.bottom - r.top) as f64 / k);
+            (app.set.mini_width, app.set.mini_height) = ((r.right - r.left) as f64 / k, (r.bottom - r.top) as f64 / k - self.state.room as f64);
+            self.size = Some((app.set.mini_width, app.set.mini_height));
             app.save_settings();
         }
     }
@@ -782,28 +664,37 @@ fn frame_mini() -> bool {
     let more = WINDOW.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else { return false };
         let Some(win) = s.as_mut() else { return false };
-        if std::mem::take(&mut win.app.mini_changed) && win.mini.is_some() || !win.app.mini {
+        if !win.app.mini {
+            win.app.mini_by_itself = false;
             gone = win.mini.take().map(|m| m.hwnd);
         }
+        if std::mem::take(&mut win.app.mini_changed) {
+            if let Some(m) = &mut win.mini {
+                m.restyle(&win.app);
+            }
+        }
         if win.app.mini && win.mini.is_none() && gone.is_none() {
-            win.mini = MiniWindow::open(&mut win.app, &win.ui.g);
+            if win.ui.g.wake() {
+                win.mini = MiniWindow::open(&mut win.app, &win.ui.g);
+            }
             win.app.mini = win.mini.is_some();
         }
         let Window { app, mini: Some(m), .. } = win else { return false };
-        m.solidity(app);
         if !m.dirty {
             return false;
         }
         m.dirty = false;
+        let scale = unsafe { GetDpiForWindow(m.hwnd) }.max(96) as f32 / 96.0;
+        m.fit(app, scale as f64);
         let mut r = RECT::default();
         let _ = unsafe { GetClientRect(m.hwnd, &mut r) };
         let (w, h) = ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32);
-        let scale = unsafe { GetDpiForWindow(m.hwnd) }.max(96) as f32 / 96.0;
         if m.surface.is_none() {
-            m.surface = m.ui.g.surface(m.hwnd, w, h).ok();
+            m.surface = m.ui.g.clear_surface(m.hwnd, w, h).ok();
         }
         let Some(surface) = m.surface.as_mut() else { return false };
         let ok = m.ui.g.begin(surface, w, h, scale).is_ok();
+        m.ui.g.clear(gfx::Color::default());
         m.ui.begin(w as f32 / scale, h as f32 / scale);
         mini::draw(app, &mut m.ui, &mut m.state);
         m.ui.end();
@@ -817,7 +708,6 @@ fn frame_mini() -> bool {
         }
         m.dirty |= m.ui.busy;
         m.wake = m.ui.soon.map(|s| Instant::now() + Duration::from_secs_f64(s.clamp(0.0, 60.0)));
-        win.dirty |= m.ui.busy && !win.hidden && false;
         m.dirty
     });
     if let Some(h) = gone {
@@ -842,7 +732,6 @@ extern "system" fn on_mini(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     let at = (((lp.0 & 0xFFFF) as i16) as f32 / scale, (((lp.0 >> 16) & 0xFFFF) as i16) as f32 / scale);
     let zero = Some(LRESULT(0));
     let done = match msg {
-        WM_NCCALCSIZE if wp.0 != 0 => zero,
         WM_NCACTIVATE => Some(LRESULT(1)),
         WM_NCHITTEST => {
             let (mut p, mut r) = (POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 }, RECT::default());
@@ -899,43 +788,8 @@ extern "system" fn on_mini(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             zero
         }),
         WM_RBUTTONUP => with(&mut |app, m| {
-            let song = app.current.clone();
-            let liked = song.as_ref().is_some_and(|s| app.is_liked(s));
-            let picked = pop_up(hwnd, &[
-                (1, t("Open full player")),
-                (0, ""),
-                (2, if app.playing() { t("Pause") } else { t("Play") }),
-                (3, t("Next")),
-                (4, t("Previous")),
-                (5, t(if liked { "Remove from Liked Songs" } else { "Add to Liked Songs" })),
-                (0, ""),
-                (7, t(if app.set.mini_on_top { "Don't stay on top" } else { "Stay on top" })),
-                (8, t(if app.set.mini_lyrics { "Hide lyrics" } else { "Show lyrics" })),
-                (9, t(if app.set.mini_clicks == "never" { "Let clicks pass through" } else { "Stop letting clicks through" })),
-                (10, t("Miniplayer settings")),
-                (0, ""),
-                (6, t("Close miniplayer (music keeps playing)")),
-            ]);
-            match (picked, song) {
-                (1, _) => (app.mini, _) = (false, app.actions.push(WindowAction::Show)),
-                (2, _) => app.toggle_play(),
-                (3, _) => app.skip(true),
-                (4, _) => app.previous(),
-                (5, Some(s)) => app.toggle_like(&s),
-                (6, _) => app.mini = false,
-                (7, _) => app.set.mini_on_top = !app.set.mini_on_top,
-                (8, _) => app.set.mini_lyrics = !app.set.mini_lyrics,
-                (9, _) => app.set.mini_clicks = if app.set.mini_clicks == "never" { "always".into() } else { "never".into() },
-                (10, _) => {
-                    app.overlay = Overlay::Settings;
-                    app.settings_page = "mini".into();
-                    app.actions.push(WindowAction::Show);
-                }
-                _ => {}
-            }
-            if picked >= 7 {
-                app.save_settings();
-            }
+            let picked = pop_up(hwnd, &mini::menu(app));
+            mini::picked(app, picked);
             m.dirty = true;
             zero
         }),
@@ -955,8 +809,13 @@ extern "system" fn on_mini(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             m.moved |= msg == WM_MOVING;
             None
         }),
+        WM_ENTERSIZEMOVE => with(&mut |_, m| {
+            m.busy = true;
+            zero
+        }),
         WM_EXITSIZEMOVE => with(&mut |app, m| {
             m.settle(app);
+            (m.busy, m.dirty) = (false, true);
             zero
         }),
         WM_SIZE => {
@@ -968,9 +827,14 @@ extern "system" fn on_mini(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             zero
         }
         WM_GETMINMAXINFO => {
-            let m = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
-            m.ptMinTrackSize = POINT { x: (220.0 * scale) as i32, y: (96.0 * scale) as i32 };
-            m.ptMaxTrackSize = POINT { x: (1000.0 * scale) as i32, y: (1000.0 * scale) as i32 };
+            let (mut least, mut room) = ((0.0, 0.0), 0.0);
+            with(&mut |app, m| {
+                (least, room) = (mini::least(app.set.mini_style == "small"), m.state.room as f64);
+                zero
+            });
+            let (m, k) = (unsafe { &mut *(lp.0 as *mut MINMAXINFO) }, scale as f64);
+            m.ptMinTrackSize = POINT { x: (least.0 * k) as i32, y: ((least.1 + room) * k) as i32 };
+            m.ptMaxTrackSize = POINT { x: (mini::MOST.0 * k) as i32, y: ((mini::MOST.1 + 600.0) * k) as i32 };
             zero
         }
         WM_PAINT => {
@@ -1158,11 +1022,11 @@ extern "system" fn on_tray(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 }
 
 /// Windows' own menu at the pointer. Returns the number picked, 0 for none.
-fn pop_up(hwnd: HWND, items: &[(usize, &str)]) -> u32 {
+fn pop_up(hwnd: HWND, items: &[(u32, &'static str)]) -> u32 {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         for (n, text) in items {
-            let _ = if *n == 0 { AppendMenuW(m, MF_SEPARATOR, 0, None) } else { AppendMenuW(m, MF_STRING, *n, &HSTRING::from(*text)) };
+            let _ = if *n == 0 { AppendMenuW(m, MF_SEPARATOR, 0, None) } else { AppendMenuW(m, MF_STRING, *n as usize, &HSTRING::from(*text)) };
         }
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
@@ -1200,7 +1064,7 @@ fn act(win: &mut Window, hwnd: HWND) {
                 WindowAction::FullScreen => full_screen(win, hwnd),
                 WindowAction::PickCover => {
                     if let Some(f) = pick_picture(hwnd) {
-                        win.app.editor.cover = Some(f);
+                        win.app.editor.pages.picked(f);
                     }
                 }
                 WindowAction::PickMix => {
@@ -1216,7 +1080,7 @@ fn act(win: &mut Window, hwnd: HWND) {
                 }
                 WindowAction::Restart => {
                     win.app.shut_down();
-                    if let Ok(me) = std::env::current_exe() {
+                    if let Some(me) = crate::update::program() {
                         let _ = std::process::Command::new(me).arg("--again").spawn();
                     }
                     tray_icon(hwnd, HICON::default(), false);
@@ -1232,7 +1096,7 @@ fn act(win: &mut Window, hwnd: HWND) {
                         let mut args = vec![];
                         if win.hidden { args.push("--tray") }
                         if on { args.push("--play-on") }
-                        if let Some(exe) = exe.or_else(|| std::env::current_exe().ok()) {
+                        if let Some(exe) = exe.or_else(crate::update::program) {
                             crate::update::start(&exe, &args);
                         }
                         tray_icon(hwnd, HICON::default(), false);
@@ -1487,82 +1351,38 @@ fn listen_for_keys(hwnd: HWND) {
     });
 }
 
-/// What a key does. True if it was for the app, and not to be typed.
-fn shortcut(app: &mut App, ui: &mut Ui, c: Chord) -> bool {
-    if matches!(c.vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C) {
-        return false;
-    }
-    if app.recording.is_some() {
-        if c.vk == VK_ESCAPE.0 { app.recording = None } else { app.record_keys(c) }
-        return true;
-    }
-    if c.vk == VK_ESCAPE.0 {
-        if app.menu.is_some() {
-            app.menu = None;
-        } else if app.overlay != Overlay::None {
-            app.overlay = Overlay::None;
-            ui.focus = None;
-        } else if ui.focus.is_some() {
-            ui.focus = None;
-        } else if app.cinema_look {
-            app.cinema_look = false;
-        } else if app.sound_open {
-            app.sound_open = false;
-        } else if app.full_screen {
-            app.actions.push(WindowAction::FullScreen);
-        } else if app.cinema {
-            app.cinema = false;
-        }
-        return true;
-    }
-    if c.alt && !c.ctrl && matches!(c.vk, 0x25 | 0x27) {
-        app.step_view(if c.vk == 0x25 { -1 } else { 1 });
-        return true;
-    }
-    if ui.focus.is_some() && c.is_for_typing() {
-        return false;
-    }
-    match keys::find(&app.set, c) {
-        Some(a) => {
-            app.run_action(a.id);
-            true
-        }
-        None => false,
-    }
-}
-
 fn down(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(k.0 as i32) < 0 }
-}
-
-fn key_of(vk: u16) -> Option<Key> {
-    Some(match VIRTUAL_KEY(vk) {
-        VK_BACK => Key::Backspace,
-        VK_DELETE => Key::Delete,
-        VK_LEFT => Key::Left,
-        VK_RIGHT => Key::Right,
-        VK_UP => Key::Up,
-        VK_DOWN => Key::Down,
-        VK_HOME => Key::Home,
-        VK_END => Key::End,
-        VK_RETURN => Key::Enter,
-        VK_ESCAPE => Key::Escape,
-        VK_TAB => Key::Tab,
-        VK_F11 => Key::F(11),
-        VK_OEM_COMMA => Key::Char(','),
-        _ if (0x41..=0x5A).contains(&vk) => Key::Char((vk as u8 + 32) as char),
-        _ => return None,
-    })
 }
 
 // ---------------------------------------------------------------- messages
 
 fn show(hwnd: HWND, win: &mut Window) {
+    win.ui.g.wake();
     win.hidden = false;
     win.dirty = true;
+    back(win); // (Windows tells of its new size in the middle of this, when nobody can listen)
     unsafe {
+        if std::env::var_os("YIELD_OFFSCREEN").is_some() {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE); // a test never takes the keyboard from anyone
+            return;
+        }
         let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
         let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// The window went away: the miniplayer takes over, if that's set.
+fn away(win: &mut Window) {
+    if win.app.set.mini_auto && !win.app.mini {
+        (win.app.mini, win.app.mini_by_itself) = (true, true);
+    }
+}
+
+/// The window is back: a miniplayer that opened by itself goes by itself.
+fn back(win: &mut Window) {
+    if std::mem::take(&mut win.app.mini_by_itself) {
+        win.app.mini = false;
     }
 }
 
@@ -1573,10 +1393,17 @@ fn rest(win: &mut Window) {
     win.app.images.clear();
     win.app.moods.clear();
     win.app.mood_url = None;
-    if let Ok(g) = Gfx::new() {
-        win.ui.g = g;
+    win.ui.g.put_away();
+    if let Some(m) = &mut win.mini {
+        // Pictures belong to the graphics device they were made with, and that's a new one now.
+        if win.ui.g.wake() {
+            (m.surface, m.state.back) = (None, None);
+            m.ui.g = win.ui.g.twin().into();
+            m.dirty = true;
+        }
     }
     crate::memory::give_back(!win.app.playing());
+    crate::memory::tidy();
 }
 
 extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1759,18 +1586,22 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         }),
         WM_TIMER => with(&mut |w| {
             w.app.tick();
+            if w.ready.is_some_and(|t| t.elapsed() > Duration::from_secs(8)) {
+                w.ready = None;
+                if w.hidden && w.mini.is_none() && w.tray.is_none() {
+                    rest(w); // nobody opened it after all
+                }
+            }
             // The line under the song moves on.
             w.dirty |= !w.hidden && (w.app.playing() || w.app.notice.is_some());
             zero
         }),
         WM_SIZE => with(&mut |w| {
             if wp.0 as u32 == SIZE_MINIMIZED {
-                w.app.mini |= w.app.set.mini_auto;
+                away(w);
                 return zero;
             }
-            if w.app.set.mini_auto && unsafe { !IsIconic(hwnd).as_bool() } && w.ui.w == 0.0 {
-                w.app.mini = false;
-            }
+            back(w);
             w.app.set.window_maximized = wp.0 as u32 == SIZE_MAXIMIZED;
             w.dirty = true;
             zero
@@ -1815,7 +1646,8 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         }
         WM_CLOSE => with(&mut |w| {
             place(hwnd, w);
-            if !w.app.set.close_to_tray {
+            // (The shortcut that shows and hides only ever hides.)
+            if !w.app.set.close_to_tray && wp.0 == 0 {
                 unsafe { let _ = PostMessageW(Some(hwnd), WM_DESTROY, WPARAM(0), LPARAM(0)); }
                 return zero;
             }
@@ -1825,6 +1657,7 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 w.app.save_settings();
             }
             unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
+            away(w);
             rest(w);
             zero
         }),
@@ -1835,9 +1668,16 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     show(hwnd, w);
                     zero
                 })
+            } else if what == WM_MOUSEMOVE {
+                with(&mut |w| {
+                    if w.hidden && w.ui.g.wake() {
+                        w.ready = Some(Instant::now());
+                    }
+                    zero
+                })
             } else if what == WM_RBUTTONUP {
                 with(&mut |w| {
-                    if w.tray.is_none() {
+                    if w.tray.is_none() && w.ui.g.wake() {
                         w.tray = TrayWindow::open(&w.app, &w.ui.g);
                     }
                     zero

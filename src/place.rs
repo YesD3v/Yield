@@ -67,20 +67,33 @@ fn partial(p: &Path) -> bool {
 /// Why a folder can't be used.
 pub fn problem(dir: &Path) -> Option<String> {
     for here in [&*OFFLINE, &*MUSIC, &*CACHE, &*DATA, &*LOCAL] {
-        let low = |p: &Path| PathBuf::from(p.to_string_lossy().replace('/', "\\").to_lowercase());
+        let low = |p: &Path| if cfg!(windows) { PathBuf::from(p.to_string_lossy().replace('/', "\\").to_lowercase()) } else { p.to_path_buf() };
         if low(dir).starts_with(low(here)) {
-            return Some(t("That's inside Yesify's own folder").into());
+            return Some(t("That's inside Yield's own folder").into());
         }
     }
     let test = dir.join(".yield");
     if fs::create_dir_all(dir).and_then(|_| fs::write(&test, "")).is_err() {
-        return Some(t("Windows doesn't allow Yesify to write there").into());
+        return Some(t(crate::lang::here("Windows doesn't allow Yield to write there", "Yield isn't allowed to write there")).into());
     }
     let _ = fs::remove_file(test);
     let need = size(&OFFLINE) + size(&MUSIC) + size(&CACHE);
-    let mut free = 0;
-    let ok = unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&windows::core::HSTRING::from(dir), Some(&mut free), None, None) };
-    (ok.is_ok() && free < need + (200 << 20)).then(|| tf("There isn't enough room: it needs {0} GB", &[&format!("{:.1}", need as f64 / (1u64 << 30) as f64)]))
+    free(dir).is_some_and(|f| f < need + (200 << 20)).then(|| tf("There isn't enough room: it needs {0} GB", &[&format!("{:.1}", need as f64 / (1u64 << 30) as f64)]))
+}
+
+/// How much room is left there.
+fn free(dir: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        let mut free = 0;
+        unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&windows::core::HSTRING::from(dir), Some(&mut free), None, None) }.ok().map(|()| free)
+    }
+    #[cfg(unix)]
+    {
+        let path = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())).ok()?;
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        (unsafe { libc::statvfs(path.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+    }
 }
 
 /// Copies everything to its new place (None: the usual ones). Yield has to start again afterwards.
@@ -125,12 +138,19 @@ pub fn copy(dir: Option<&Path>, stop: &std::sync::atomic::AtomicBool, progress: 
 
 /// As a path is written inside a JSON file.
 fn json(path: &str) -> String {
-    let s = serde_json::to_string(&format!("{}\\", path.trim_end_matches('\\'))).unwrap_or_default();
+    const END: char = std::path::MAIN_SEPARATOR;
+    let s = serde_json::to_string(&format!("{}{END}", path.trim_end_matches(END))).unwrap_or_default();
     s[1..s.len() - 1].to_string()
 }
 
-/// The text with one folder's name in place of the other's, whatever its capitals; keys ("file:…") stay small.
+/// The text with one folder's name in place of the other's, whatever its capitals (where they don't matter); keys
+/// ("file:…") stay small.
 fn point(text: &str, from: &str, to: &str) -> String {
+    if !cfg!(windows) {
+        // (The keys first: they're the same path, in small letters.)
+        let (from, to) = (json(from), json(to));
+        return text.replace(&format!("file:{}", from.to_lowercase()), &format!("file:{}", to.to_lowercase())).replace(&from, &to);
+    }
     let (low, from) = (text.to_lowercase(), json(from).to_lowercase());
     if low.len() != text.len() || from.len() < 4 {
         return text.replace(&from, &json(to));
@@ -255,12 +275,40 @@ pub fn wants(bytes: u64) -> bool {
     LIMIT.load(Ordering::Relaxed) >= bytes
 }
 
-pub fn keep(video: &str, extension: &str, bytes: &[u8]) {
+/// Returns the file it's in now.
+pub fn keep(video: &str, extension: &str, bytes: &[u8]) -> Option<PathBuf> {
     let (tmp, to) = (CACHE.join(format!("{video}.part")), CACHE.join(format!("{video}.{extension}")));
     if fs::create_dir_all(&*CACHE).and_then(|_| fs::write(&tmp, bytes)).and_then(|_| fs::rename(&tmp, &to)).is_ok() {
         *PLAYS.lock().unwrap().entry(video.into()).or_default() += 1;
         trim(Some(video));
+        return Some(to);
     }
+    None
+}
+
+/// A file that's gone as soon as nobody has it open any more.
+pub fn aside(bytes: &[u8]) -> Option<fs::File> {
+    let _ = fs::create_dir_all(&*LOCAL);
+    let path = LOCAL.join(format!("now-{:016x}", crate::app::dice()));
+    let mut how = fs::File::options();
+    how.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        how.custom_flags(0x0400_0000); // FILE_FLAG_DELETE_ON_CLOSE
+    }
+    let mut f = how.open(&path).ok()?;
+    #[cfg(unix)]
+    let _ = fs::remove_file(&path);
+    std::io::Write::write_all(&mut f, bytes).ok()?;
+    Some(f)
+}
+
+pub fn read_at(f: &fs::File, to: &mut [u8], at: u64) -> std::io::Result<usize> {
+    #[cfg(windows)]
+    return std::os::windows::fs::FileExt::seek_read(f, to, at);
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::read_at(f, to, at);
 }
 
 /// The ones played least go first, and of those the ones not heard for the longest.
@@ -295,10 +343,80 @@ pub fn clear_cache() {
     store::save("song-cache.json", &HashMap::<String, u32>::new());
 }
 
+// ---------------------------------------------------------------- secrets
+
+#[cfg(windows)]
+pub use of_windows::{lock, random, unlock};
+#[cfg(unix)]
+pub use of_linux::{lock, random, unlock};
+
+#[cfg(windows)]
+mod of_windows {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::*;
+
+    /// Bytes nobody can guess.
+    pub fn random(out: &mut [u8]) {
+        let ok = unsafe { BCryptGenRandom(None, out, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok();
+        assert!(ok, "Windows gave no random numbers");
+    }
+
+    fn blob(data: &[u8]) -> CRYPT_INTEGER_BLOB {
+        CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as _ }
+    }
+
+    /// Locked with a key Windows keeps for this account on this PC: elsewhere it's only noise.
+    pub fn lock(data: &[u8]) -> Vec<u8> {
+        let (from, mut to) = (blob(data), CRYPT_INTEGER_BLOB::default());
+        match unsafe { CryptProtectData(&from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to) } {
+            Ok(()) => take(to),
+            Err(_) => vec![],
+        }
+    }
+
+    pub fn unlock(data: &[u8]) -> Option<Vec<u8>> {
+        let (from, mut to) = (blob(data), CRYPT_INTEGER_BLOB::default());
+        unsafe { CryptUnprotectData(&from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to) }.ok().map(|()| take(to))
+    }
+
+    fn take(b: CRYPT_INTEGER_BLOB) -> Vec<u8> {
+        let out = unsafe { std::slice::from_raw_parts(b.pbData, b.cbData as usize) }.to_vec();
+        unsafe { LocalFree(Some(HLOCAL(b.pbData as _))) };
+        out
+    }
+}
+
+/// (On Linux nothing holds a key for a program by itself. What's kept is in a folder only this account can open.)
+#[cfg(unix)]
+mod of_linux {
+    /// Bytes nobody can guess.
+    pub fn random(out: &mut [u8]) {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(out)).expect("random numbers");
+    }
+
+    pub fn lock(data: &[u8]) -> Vec<u8> {
+        data.to_vec()
+    }
+
+    pub fn unlock(data: &[u8]) -> Option<Vec<u8>> {
+        Some(data.to_vec())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn lists_are_pointed_at_the_new_folder_on_linux() {
+        let text = r#"{"LocalPath":"/home/Me/Yield/Music/a.mp3","k":"file:/home/me/yield/music/a.mp3","x":"/home/me/yield/music/b.mp3"}"#;
+        let now = point(text, "/home/Me/Yield/Music", "/mnt/Songs/Music");
+        assert_eq!(now, r#"{"LocalPath":"/mnt/Songs/Music/a.mp3","k":"file:/mnt/songs/music/a.mp3","x":"/home/me/yield/music/b.mp3"}"#);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn lists_are_pointed_at_the_new_folder() {
         let text = r#"{"LocalPath":"C:\\Users\\Me\\Yield\\Music\\a.mp3","k":"file:c:\\users\\me\\yield\\music\\a.mp3","x":"C:\\Other\\b.mp3"}"#;

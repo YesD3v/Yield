@@ -1,15 +1,21 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
-//! Small JSON files in %APPDATA%\Yield, written to a temporary file and swapped in, so a crash can't break them.
+//! Small JSON files in %APPDATA%\Yield (on Linux ~/.local/share/Yield), written to a temporary file and swapped in, so a crash can't break them.
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-fn env(name: &str) -> PathBuf {
-    std::env::var_os(name).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+/// The folder every program's own data goes to: what can't be made again (or, with `local`, what can).
+fn home(local: bool) -> PathBuf {
+    let of = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        return of(if local { "LOCALAPPDATA" } else { "APPDATA" }).unwrap_or_else(|| ".".into());
+    }
+    let (name, usual) = if local { ("XDG_CACHE_HOME", ".cache") } else { ("XDG_DATA_HOME", ".local/share") };
+    of(name).filter(|p| p.is_absolute()).unwrap_or_else(|| of("HOME").unwrap_or_else(|| ".".into()).join(usual))
 }
 
 /// Tests point YIELD_DATA_DIR at a scratch folder, so they never touch a real library.
@@ -17,10 +23,10 @@ fn scratch() -> Option<PathBuf> {
     std::env::var_os("YIELD_DATA_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
 }
 
-pub static DATA: LazyLock<PathBuf> = LazyLock::new(|| scratch().unwrap_or_else(|| env("APPDATA").join("Yield")));
+pub static DATA: LazyLock<PathBuf> = LazyLock::new(|| scratch().unwrap_or_else(|| home(false).join("Yield")));
 
 /// What can always be downloaded again (covers), and the log.
-pub static LOCAL: LazyLock<PathBuf> = LazyLock::new(|| scratch().map(|d| d.join("local")).unwrap_or_else(|| env("LOCALAPPDATA").join("Yield")));
+pub static LOCAL: LazyLock<PathBuf> = LazyLock::new(|| scratch().map(|d| d.join("local")).unwrap_or_else(|| home(true).join("Yield")));
 
 pub fn load<T: DeserializeOwned + Default>(name: &str) -> T {
     let path = DATA.join(name);

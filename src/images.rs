@@ -65,6 +65,9 @@ fn make(url: &str, size: u32) -> Option<Pixels> {
         let (style, hue, name) = (p.next()?, p.next()?, p.next()?);
         return covers::genre(name, size * 8 / 5, style.starts_with('1'), style.ends_with('1'), hue.parse().ok());
     }
+    if let Some(what) = url.strip_prefix("wave:") {
+        return crate::presets::make(what, size);
+    }
     if let Some((id, _)) = url.strip_prefix("list:").and_then(|r| r.split_once('|')) {
         return Some(covers::list(id, false, size));
     }
@@ -76,7 +79,7 @@ fn make(url: &str, size: u32) -> Option<Pixels> {
 
 /// One of those, whose colors don't say anything about the music.
 pub fn is_drawn(url: &str) -> bool {
-    ["dots:", "genre:", "list:", "chart:"].iter().any(|p| url.starts_with(p))
+    ["dots:", "genre:", "list:", "chart:", "wave:"].iter().any(|p| url.starts_with(p))
 }
 
 fn place(url: &str) -> PathBuf {
@@ -99,8 +102,25 @@ pub fn bytes(url: &str) -> Option<Vec<u8>> {
     Some(b)
 }
 
+/// The middle color of the bottom right fifth.
+fn corner(p: &Pixels) -> [f32; 3] {
+    let (w, h) = (p.w as usize, p.h as usize);
+    let (mut sum, mut n) = ([0u64; 3], 0u64);
+    for y in (h * 4 / 5..h).step_by((h / 60).max(1)) {
+        for x in (w * 4 / 5..w).step_by((w / 60).max(1)) {
+            if let Some(c) = p.data.get((y * w + x) * 4..(y * w + x) * 4 + 3) {
+                sum = [sum[0] + c[2] as u64, sum[1] + c[1] as u64, sum[2] + c[0] as u64];
+                n += 1;
+            }
+        }
+    }
+    sum.map(|s| s as f32 / n.max(1) as f32 / 255.0)
+}
+
 struct Entry {
     image: Option<Image>,
+    /// The color in its bottom right corner.
+    corner: Option<[f32; 3]>,
     waiting: Option<Pixels>,
     used: u64,
     since: f64,
@@ -111,6 +131,7 @@ struct Entry {
 pub struct Images {
     all: HashMap<(String, u32), Entry>,
     frame: u64,
+    device: usize,
     pub bytes: usize,
     pub pending: usize,
 }
@@ -118,11 +139,17 @@ pub struct Images {
 impl Images {
     /// The picture at this address, about `size` points big, and how far it has faded in. None while it's coming.
     pub fn get(&mut self, g: &Gfx, url: &str, size: f32, now: f64) -> Option<(Image, f32)> {
+        if self.device != g.device_key() {
+            // A graphics device of its own: the pictures made for the last one can't be shown on it.
+            self.device = g.device_key();
+            self.all.retain(|_, e| e.image.is_none());
+            self.bytes = 0;
+        }
         // A few sizes only, so one picture isn't kept five times.
         let want = (size * g.scale) as u32;
         let size = [64, 112, 224, 360, 600, 1200, 2600].into_iter().find(|s| *s >= want * 9 / 10).unwrap_or(2600);
         let frame = self.frame;
-        let e = self.all.entry((url.to_string(), size)).or_insert(Entry { image: None, waiting: None, used: frame, since: 0.0, asked: false });
+        let e = self.all.entry((url.to_string(), size)).or_insert(Entry { image: None, corner: None, waiting: None, used: frame, since: 0.0, asked: false });
         e.used = frame;
         if !e.asked {
             e.asked = true;
@@ -132,11 +159,17 @@ impl Images {
         }
         if let Some(p) = e.waiting.take() {
             e.image = g.upload(&p);
+            e.corner = Some(corner(&p));
             e.since = now;
             self.bytes += p.data.len();
         }
         let shown = ((now - e.since) / 0.22).clamp(0.0, 1.0) as f32;
         e.image.clone().map(|i| (i, shown))
+    }
+
+    /// What's in the bottom right corner of a picture that's here.
+    pub fn corner(&self, url: &str) -> Option<[f32; 3]> {
+        self.all.iter().filter(|(k, _)| k.0 == url).find_map(|(_, e)| e.corner)
     }
 
     fn arrived(&mut self, url: String, size: u32, p: Option<Pixels>) {

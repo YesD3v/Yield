@@ -80,7 +80,7 @@ impl Default for LyricsLook {
     }
 }
 
-/// The names are Yesify's, so its settings carry over.
+/// (The names are written like this in the file.)
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
@@ -100,6 +100,8 @@ pub struct Settings {
     pub backdrop_tint: f64,
     pub backdrop_brightness: f64,
     pub home_visual: String,
+    /// What stands next to the playing song in lists: "wave", "bars" or "speaker".
+    pub playing_mark: String,
     // the sound
     pub audio_quality: String,
     pub speed: f64,
@@ -119,6 +121,11 @@ pub struct Settings {
     // lyrics
     pub side_lyrics: LyricsLook,
     pub cinema_lyrics: LyricsLook,
+    /// Cinema's bar: whether it goes when the mouse rests, and after how many seconds.
+    pub cinema_bar_hides: bool,
+    /// How big the cover is there, in percent of the most there's room for.
+    pub cinema_cover: f64,
+    pub cinema_bar_seconds: f64,
     pub translate_lyrics: bool,
     pub translate_to: String,
     // the rest
@@ -133,10 +140,16 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Said once, the first time the window is closed: it's still running.
     pub told_running: bool,
+    /// The welcome tour was seen, or left.
+    pub welcomed: bool,
     // covers
     pub mix_dots: bool,
     pub mix_dynamic: bool,
     pub mix_names: bool,
+    /// The covers of playlists without a picture.
+    pub list_dots: bool,
+    pub list_dynamic: bool,
+    pub list_names: bool,
     pub mix_own: bool,
     pub mix_image: Option<String>,
     pub genre_dots: bool,
@@ -163,6 +176,8 @@ pub struct Settings {
     pub updates_auto: bool,
     pub skipped_update: Option<String>,
     pub import_check: bool,
+    /// The service's logo in the corner of what came from it.
+    pub service_corner: bool,
     /// The song cache, in MB. 0 keeps none.
     pub cache_limit_mb: i64,
     pub shortcuts: HashMap<String, Shortcut>,
@@ -176,6 +191,7 @@ pub struct Settings {
     pub discord_while_paused: bool,
     pub discord_buttons: bool,
     pub discord_status: String,
+    pub discord_show_artist: bool,
     // the miniplayer
     pub mini_left: Option<f64>,
     pub mini_top: Option<f64>,
@@ -183,7 +199,19 @@ pub struct Settings {
     pub mini_height: f64,
     pub mini_on_top: bool,
     pub mini_opacity: f64,
+    /// "full", or "small": just the song.
+    pub mini_style: String,
+    /// How solid its background is.
+    pub mini_fill: f64,
+    /// The lyrics under it, and what they're on.
     pub mini_lyrics: bool,
+    pub mini_lyric_lines: u32,
+    pub mini_lyric_size: f64,
+    pub mini_lyric_back: String,
+    pub mini_lyric_fill: f64,
+    /// "pill" or "attached".
+    pub mini_lyric_shape: String,
+    pub mini_lyric_bleed: bool,
     pub mini_quiet: bool,
     pub mini_snap: bool,
     pub mini_taskbar: bool,
@@ -243,6 +271,7 @@ impl Default for Settings {
             backdrop_tint: 50.0,
             backdrop_brightness: 50.0,
             home_visual: s("circle"),
+            playing_mark: s("wave"),
             audio_quality: s("normal"),
             speed: 1.0,
             semitones: 0.0,
@@ -260,6 +289,9 @@ impl Default for Settings {
             pause_on_unplug: true,
             side_lyrics: Default::default(),
             cinema_lyrics: Default::default(),
+            cinema_bar_hides: true,
+            cinema_cover: 75.0,
+            cinema_bar_seconds: 2.5,
             translate_lyrics: false,
             translate_to: s("en"),
             recent_searches: vec![],
@@ -271,9 +303,13 @@ impl Default for Settings {
             hot_list: None,
             close_to_tray: true,
             told_running: false,
+            welcomed: false,
             mix_dots: true,
             mix_dynamic: false,
             mix_names: true,
+            list_dots: false,
+            list_dynamic: false,
+            list_names: true,
             mix_own: false,
             mix_image: None,
             genre_dots: true,
@@ -307,13 +343,23 @@ impl Default for Settings {
             discord_while_paused: false,
             discord_buttons: true,
             discord_status: s("app"),
+            discord_show_artist: true,
             mini_left: None,
             mini_top: None,
             mini_width: 320.0,
             mini_height: 320.0,
             mini_on_top: true,
             mini_opacity: 100.0,
+            mini_style: s("full"),
+            mini_fill: 100.0,
             mini_lyrics: false,
+            mini_lyric_lines: 3,
+            mini_lyric_size: 18.0,
+            mini_lyric_back: s("darker"),
+            mini_lyric_fill: 100.0,
+            mini_lyric_shape: s("attached"),
+            mini_lyric_bleed: false,
+            service_corner: true,
             mini_quiet: false,
             mini_snap: true,
             mini_taskbar: false,
@@ -526,6 +572,8 @@ pub enum Overlay {
     /// Songs of an import that may be the wrong ones.
     Review,
     Update,
+    /// The tour a first start opens with.
+    Welcome,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -598,7 +646,7 @@ pub struct Editor {
     pub id: Option<String>,
     pub name: Edit,
     pub about: Edit,
-    pub cover: Option<String>,
+    pub pages: crate::presets::Pages,
     /// Songs that go in when it's made.
     pub songs: Vec<Song>,
 }
@@ -641,6 +689,22 @@ pub struct Wrong {
     pub song: Option<Song>,
     pub choices: Vec<Candidate>,
     pub busy: bool,
+    /// The one that's marked, until it's confirmed.
+    pub pick: Option<String>,
+}
+
+/// Listening to a song before it's picked. It has a player of its own: the queue, Discord and what's counted never notice.
+#[derive(Default)]
+pub struct Sample {
+    player: Option<Arc<Player>>,
+    /// Which video.
+    pub id: Option<String>,
+    /// It's still being fetched.
+    pub busy: bool,
+    number: u64,
+    length: f64,
+    /// The music was on before, and goes on after.
+    resume: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -660,6 +724,13 @@ pub struct App {
     liked_keys: HashSet<String>,
     pub playlists: Vec<UserPlaylist>,
     pub imported: HashMap<String, Vec<Song>>,
+    /// The accounts at other services, and the one that's being linked.
+    pub linked: Vec<crate::account::Linked>,
+    pub linking: Option<crate::account::Going>,
+    pub linked_look: Option<Instant>,
+    /// The service whose field for a profile's link is open in Settings.
+    pub link_open: Option<crate::services::Service>,
+    pub link_edit: Edit,
     pub locals: Vec<Song>,
     pub listening: Vec<Listen>,
     pub stats: Stats,
@@ -680,6 +751,16 @@ pub struct App {
     pub hold: bool,
     /// For pictures of the app: the visualizer moves as if something played.
     pub pretend: bool,
+    /// Nothing that moves with the sound is drawn: for the website's pictures, which move their own.
+    pub bare: bool,
+    /// How strong the sound is now, for the small marks that move with it.
+    /// Playlist names as they're broken into lines on their covers.
+    pub broken: HashMap<String, String>,
+    /// The welcome tour, while it's on.
+    pub tour: Option<crate::welcome::Tour>,
+    pub pulse: crate::waves::Pulse,
+    /// Whose Discord it is, once it has said so.
+    pub discord_account: Option<crate::discord::Account>,
     pub length: f64,
     play_number: u64,
     resume_at: f64,
@@ -687,6 +768,10 @@ pub struct App {
     failures: u32,
     picked_up: bool,
     exhausted: bool,
+    /// Songs like the playing one are being found, as nothing comes after it: for which start, and whether they were
+    /// asked for yet. `wanted`: it's already over, so the first one plays once they're there.
+    pub finding: Option<(u64, bool)>,
+    wanted: bool,
     pub sleep_at: Option<Instant>,
     // pages
     pub views: Vec<View>,
@@ -702,6 +787,7 @@ pub struct App {
     pub library_search: Edit,
     pub overlay: Overlay,
     pub settings_page: String,
+    pub you: crate::you::You,
     pub settings_find: Edit,
     pub eq_name: Option<Edit>,
     pub import: Edit,
@@ -756,6 +842,9 @@ pub struct App {
     /// The sound for every song, while one with its own plays (the settings hold that one's, then).
     pub missing: Vec<Missing>,
     pub doubtful: Vec<Doubtful>,
+    /// The one that's shown is on its way out: whether what's marked was confirmed.
+    pub review_out: Option<bool>,
+    pub sample: Sample,
     pub review_note: String,
     pub theme_edit: Option<ThemeEdit>,
     /// The storage is being moved.
@@ -778,6 +867,8 @@ pub struct App {
     pub recording: Option<usize>,
     pub key_problem: Option<(usize, String)>,
     pub mini_changed: bool,
+    /// It opened because the window went away, and closes when the window is back.
+    pub mini_by_itself: bool,
     pub taste_changed: Option<Instant>,
     /// Downloads, your files, covers: how much they take.
     pub storage: [u64; 4],
@@ -813,8 +904,11 @@ pub enum WindowAction {
 
 impl App {
     pub fn new() -> App {
+        // (simulate/first-time.py plays a first start.)
+        let used = store::DATA.join("settings.json").exists() && std::env::var_os("YIELD_FIRST_TIME").is_none();
         let carried = carry_over();
-        let set: Settings = store::load("settings.json");
+        let mut set: Settings = store::load("settings.json");
+        set.welcomed |= used; // (whoever had Yield before there was a tour knows it already)
         crate::lang::set(&set.language);
         let player = Arc::new(Player::new(|e| post(move |app| app.on_audio(e))));
         let liked: Vec<Song> = store::load("liked.json");
@@ -825,6 +919,11 @@ impl App {
             liked,
             playlists: store::load("playlists.json"),
             imported: store::load("library-tracks.json"),
+            linked: store::load("linked.json"),
+            linking: None,
+            linked_look: None,
+            link_open: None,
+            link_edit: Default::default(),
             locals: vec![],
             listening: store::load("listening.json"),
             stats: store::load("listening-stats.json"),
@@ -842,6 +941,11 @@ impl App {
             resolving: false,
             hold: false,
             pretend: false,
+            bare: false,
+            broken: HashMap::new(),
+            tour: None,
+            pulse: Default::default(),
+            discord_account: None,
             length: 0.0,
             play_number: 0,
             resume_at: 0.0,
@@ -849,6 +953,8 @@ impl App {
             failures: 0,
             picked_up: false,
             exhausted: false,
+            finding: None,
+            wanted: false,
             sleep_at: None,
             views: vec![View::Home],
             view_at: 0,
@@ -861,7 +967,8 @@ impl App {
             library_filter: 0,
             library_search: Edit::default(),
             overlay: Overlay::None,
-            settings_page: "playback".into(),
+            settings_page: "you".into(),
+            you: Default::default(),
             settings_find: Edit::default(),
             eq_name: None,
             import: Edit::default(),
@@ -905,6 +1012,8 @@ impl App {
             drag_queue: None,
             missing: store::load("missing-songs.json"),
             doubtful: vec![],
+            review_out: None,
+            sample: Sample::default(),
             review_note: String::new(),
             theme_edit: None,
             moving: false,
@@ -922,6 +1031,7 @@ impl App {
             recording: None,
             key_problem: None,
             mini_changed: false,
+            mini_by_itself: false,
             taste_changed: None,
             storage: [0; 4],
             storage_at: None,
@@ -940,7 +1050,10 @@ impl App {
             app.build_home();
         }
         if carried > 0 {
-            app.done(&tf("Brought your library over from {1}: {0} files. {1} keeps its own.", &[&carried, &"Yesify"]));
+            app.done(t("Your library was on this PC already, so it's here too"));
+        }
+        if !app.set.welcomed {
+            crate::welcome::open(&mut app);
         }
         app
     }
@@ -968,7 +1081,13 @@ impl App {
             self.dirty_settings = None;
             self.write_settings();
         }
+        if self.sample.id.is_some() && (!matches!(self.overlay, Overlay::Review | Overlay::Wrong) || self.player.playing()) {
+            self.stop_sample();
+        }
         self.watch_releases();
+        if self.started.elapsed() > Duration::from_secs(20) {
+            self.look_at_linked();
+        }
         // (Not while Settings is open: more may change.)
         if old(&self.taste_changed, 1500) && self.overlay != Overlay::Settings {
             self.taste_changed = None;
@@ -1310,12 +1429,18 @@ impl App {
     }
 
     pub fn edit_playlist(&mut self, id: Option<String>, songs: Vec<Song>) {
+        let number = dice() >> 8;
         let mut e = Editor { songs, ..Default::default() };
         if let Some(p) = id.as_ref().and_then(|i| self.playlists.iter().find(|p| p.id == *i)) {
             e.name.set(&p.name);
             e.about.set(&p.description);
-            e.cover = p.cover();
+            let own = p.cover_path.clone().or_else(|| p.cover_url.clone());
+            let song = p.tracks.iter().find_map(|t| t.image_url.clone());
+            // Without either, it has had one of Yield's all along.
+            e.pages = crate::presets::Pages::open(own.or_else(|| if song.is_none() { p.cover() } else { None }), song, number);
         } else {
+            e.pages = crate::presets::Pages::open(None, e.songs.iter().find_map(|s| links::cover(s)), number);
+            e.pages.draw_one();
             e.name.set(&tf("My playlist {0}", &[&(self.playlists.len() + 1)]));
             e.name.select_all();
         }
@@ -1331,14 +1456,15 @@ impl App {
         if let Some(p) = e.id.as_ref().and_then(|i| self.playlists.iter_mut().find(|p| p.id == *i)) {
             p.name = name;
             p.description = e.about.text.trim().into();
-            if e.cover != p.cover() {
-                p.cover_path = e.cover;
+            let cover = e.pages.chosen();
+            if cover != p.cover_url || cover.is_none() {
+                (p.cover_path, p.cover_url) = (cover, None);
             }
             self.save_playlists();
             return self.load_view(false);
         }
         let tracks = e.songs.iter().map(|s| self.own_copy(s)).collect();
-        let p = UserPlaylist { id: format!("{:016x}", dice()), name, description: e.about.text.trim().into(), cover_path: e.cover, tracks, created: Some(store::now_iso()), ..Default::default() };
+        let p = UserPlaylist { id: format!("{:016x}", dice()), name, description: e.about.text.trim().into(), cover_path: e.pages.chosen(), tracks, created: Some(store::now_iso()), ..Default::default() };
         let id = p.id.clone();
         self.playlists.insert(0, p);
         self.save_playlists();
@@ -1354,6 +1480,7 @@ impl App {
         if self.is_kept(&c.id) {
             self.set.saved_collections.retain(|k| k.id != c.id);
             self.imported.remove(&c.id);
+            self.forget_linked(&c.id);
             self.done(&tf("Removed “{0}” from your library", &[&c.name]));
         } else {
             self.set.saved_collections.insert(0, Collection { added: Some(store::now_iso()), ..c.clone() });
@@ -1496,7 +1623,9 @@ impl App {
                     // What was there last time, at once; and what's there now, when it comes.
                     self.open.page = Page { title: c.name.clone(), subtitle: c.owner.clone(), image: c.image_url.clone(), songs: songs.clone(), collection: Some(c.clone()), ..Default::default() };
                 }
-                if let Some(l) = links::of(&c) {
+                if let Some(l) = self.linked_by(&id) {
+                    self.fetch(move || crate::account::page(&l, &c));
+                } else if let Some(l) = links::of(&c) {
                     self.fetch(move || links::open(&l, &progress(number)));
                 }
             }
@@ -1644,6 +1773,11 @@ impl App {
         });
     }
 
+    /// How many songs are in the library, counted the quick way: it changes when songs come or go.
+    pub fn every_count(&self) -> u64 {
+        (self.liked.len() + self.playlists.iter().map(|p| p.tracks.len()).sum::<usize>() + self.imported.values().map(Vec::len).sum::<usize>() + self.locals.len()) as u64
+    }
+
     pub fn every_song(&self) -> Vec<Song> {
         let mut seen = HashSet::new();
         self.liked.iter().chain(self.playlists.iter().flat_map(|p| &p.tracks)).chain(self.imported.values().flatten()).chain(&self.locals).filter(|s| seen.insert(s.key())).cloned().collect()
@@ -1686,6 +1820,7 @@ impl App {
                 if let Some(f) = found {
                     app.faces.insert(name, f);
                     store::save("artist-photos.json", &app.faces);
+                    app.show_discord(); // (the picture may be the playing song's)
                 }
             });
         }
@@ -1725,6 +1860,18 @@ impl App {
                 self.open.name = s.primary_artist().into();
             }
             None if !s.primary_artist().is_empty() => self.go(View::NamedArtist(s.primary_artist().into())),
+            None => {}
+        }
+    }
+
+    /// One of a song's artists.
+    pub fn open_credit(&mut self, a: &Credit) {
+        match &a.id {
+            Some(id) => {
+                self.go(View::Artist(id.clone()));
+                self.open.name = a.name.clone();
+            }
+            None if !a.name.is_empty() => self.go(View::NamedArtist(a.name.clone())),
             None => {}
         }
     }
@@ -1859,6 +2006,7 @@ impl App {
 
     /// This is the one: from now on it plays for the song, in every playlist.
     pub fn pick_match(&mut self, at: usize, video: Option<String>) {
+        self.stop_sample();
         let Some(d) = self.doubtful.get_mut(at) else { return };
         d.settled = true;
         if let Some(v) = video {
@@ -2021,6 +2169,23 @@ impl App {
             self.shuffle = true;
         }
         self.play_list(songs, if self.shuffle { None } else { Some(0) }, false);
+    }
+
+    /// Whether nothing comes after the playing song, so songs like it are wanted.
+    fn ends_here(&self) -> bool {
+        self.set.taste.keep_playing && !self.exhausted && self.repeat == Repeat::Off && self.coming_count() == 0 && !self.cut_off()
+    }
+
+    /// For pictures: nothing comes after the playing song, and what's like it is still being looked for.
+    pub fn pretend_alone(&mut self) {
+        let Some(s) = self.current.clone() else { return };
+        (self.context, self.order, self.order_pos, self.finding) = (vec![s], vec![0], 0, Some((self.play_number, true)));
+        self.up_next.clear();
+    }
+
+    /// Whether what comes next was found for you, rather than in a list you played.
+    pub fn comes_picked(&self) -> bool {
+        self.up_next.is_empty() && self.order.get((self.order_pos + 1) as usize).is_some_and(|i| *i >= self.picked_from)
     }
 
     fn build_order(&mut self, current: usize) {
@@ -2257,6 +2422,11 @@ impl App {
     // ---------------------------------------------------------------- playing
 
     pub fn playing(&self) -> bool {
+        self.bare || self.player.playing() // (a picture for the website shows it playing)
+    }
+
+    /// The music itself, not a picture of it.
+    pub fn player_on(&self) -> bool {
         self.player.playing()
     }
 
@@ -2269,6 +2439,7 @@ impl App {
         self.drag_queue = None; // (the list moves on under it)
         let number = self.player.stop();
         self.play_number = number;
+        (self.finding, self.wanted) = (None, false);
         if let Some(c) = self.current.take().filter(|c| !Arc::ptr_eq(c, &s)) {
             self.history.retain(|h| h.key() != c.key());
             self.history.insert(0, c);
@@ -2282,6 +2453,9 @@ impl App {
         (self.resolving, self.resume_at, self.length) = (true, from, s.duration);
         self.actions.push(WindowAction::Song);
         self.dirty_session.get_or_insert(Instant::now());
+        if self.ends_here() {
+            self.finding = Some((number, false));
+        }
         if s.duration > 0.0 || self.lyrics_for.as_ref().is_none_or(|l| l.0 != s.key()) {
             self.load_lyrics(s.duration);
         }
@@ -2319,9 +2493,13 @@ impl App {
                     }
                     app.actions.push(WindowAction::State);
                     app.prepare_next();
+                    app.find_more();
                     crate::memory::tidy();
                 }
-                Err(e) => app.broken(e),
+                Err(e) => {
+                    app.finding = None;
+                    app.broken(e);
+                }
             }
         });
     }
@@ -2454,22 +2632,29 @@ impl App {
         self.start(s, 0.0, false);
     }
 
-    /// The list is over: on with songs like the last one.
+    /// The list is over: on with songs like the last one, once they're there.
     fn carry_on(&mut self) {
+        self.wanted = true;
+        self.finding.get_or_insert((self.play_number, false));
+        self.find_more();
+    }
+
+    /// Finds songs like the playing one, for after it.
+    fn find_more(&mut self) {
+        let Some((number, false)) = self.finding else { return };
         let Some(s) = self.current.clone() else { return };
-        let n = self.working(t("Finding more like this"));
-        let number = self.play_number;
-        let known: HashSet<String> = self.context.iter().chain(&self.history).map(|s| squash(&clean_title(&s.title))).collect();
+        self.finding = Some((number, true));
+        let known: HashSet<String> = self.context.iter().chain(&self.history).chain([&s]).map(|s| squash(&clean_title(&s.title))).collect();
         let rules = self.set.taste.clone();
         let work = move || {
             let found = ytm::radio(Some(&YT.video_id(&s)?), None, 60)?;
             Ok::<_, Error>(found.into_iter().skip(1).filter(|s| rules.allows(s) && !known.contains(&squash(&clean_title(&s.title)))).collect::<Vec<_>>())
         };
         spawn(work, move |app, found| {
-            app.drop_notice(n);
             if app.play_number != number {
                 return;
             }
+            app.finding = None;
             let found = found.unwrap_or_default();
             app.exhausted = found.is_empty();
             app.picked_from = app.picked_from.min(app.context.len());
@@ -2477,10 +2662,12 @@ impl App {
                 app.context.push(s);
                 app.order.push(app.context.len() - 1);
             }
-            if !app.exhausted {
-                app.tell(t("That was all. Playing songs picked for you"));
+            app.dirty_session.get_or_insert(Instant::now());
+            if std::mem::take(&mut app.wanted) {
+                app.skip(false);
+            } else {
+                app.prepare_next();
             }
-            app.skip(false);
         });
     }
 
@@ -2494,6 +2681,10 @@ impl App {
     }
 
     pub fn toggle_play(&mut self) {
+        if self.sample.id.is_some() {
+            self.sample.resume = false; // it's the music's turn again
+            self.stop_sample();
+        }
         if self.resolving {
             self.hold = !self.hold;
             return self.actions.push(WindowAction::State);
@@ -2607,9 +2798,71 @@ impl App {
         });
     }
 
+    // ---------------------------------------------------------------- listening before picking
+
+    /// Plays one of the songs to pick from, from where it's well under way; or stops it.
+    pub fn try_song(&mut self, c: &Candidate) {
+        if self.sample.id.as_deref() == Some(&c.id) {
+            return self.stop_sample();
+        }
+        if self.player.playing() || self.resolving && !self.hold {
+            self.toggle_play();
+            self.sample.resume = true;
+        }
+        let tell = |e| post(move |app: &mut App| match e {
+            Event::Ended(n) | Event::Failed(n, _) if n == app.sample.number => app.stop_sample(),
+            Event::Unplugged | Event::NoOutput => app.stop_sample(),
+            _ => {}
+        });
+        let player = self.sample.player.get_or_insert_with(|| Arc::new(Player::new(tell))).clone();
+        player.set_volume(self.set.volume);
+        player.set_device(self.set.output_device.clone());
+        let number = player.stop();
+        (self.sample.id, self.sample.busy, self.sample.number, self.sample.length) = (Some(c.id.clone()), true, number, c.duration);
+        let song = Track { youtube_id: Some(c.id.clone()), title: c.title.clone(), artist: c.artists.clone(), duration: c.duration, ..Default::default() };
+        let work = move || {
+            let source = YT.audio(&song)?;
+            let lufs = song.youtube_id.as_deref().and_then(|v| YT.loudness_of(v));
+            player.play(number, &source, (song.duration * 0.25).min(45.0), lufs, false).map_err(Error::Other)
+        };
+        spawn(work, move |app, result: net::Result<f64>| {
+            if app.sample.number != number || app.sample.id.is_none() {
+                return;
+            }
+            app.sample.busy = false;
+            match result {
+                Ok(long) if long > 1.0 => app.sample.length = long,
+                Ok(_) => {}
+                Err(e) => {
+                    app.stop_sample();
+                    app.fail_by(t("Couldn't play that one"), &e);
+                }
+            }
+        });
+    }
+
+    /// The music goes on, if it was on before.
+    pub fn stop_sample(&mut self) {
+        if self.sample.id.take().is_none() {
+            return;
+        }
+        self.sample.busy = false;
+        if let Some(p) = &self.sample.player {
+            self.sample.number = p.stop();
+        }
+        if std::mem::take(&mut self.sample.resume) && !self.player.playing() {
+            self.toggle_play();
+        }
+    }
+
+    /// How far it is in the song (0..1).
+    pub fn sample_at(&self) -> f32 {
+        self.sample.player.as_ref().filter(|_| !self.sample.busy).map_or(0.0, |p| (p.position() / self.sample.length.max(1.0)).clamp(0.0, 1.0) as f32)
+    }
+
     /// Other uploads for a song that plays the wrong one.
     pub fn find_others(&mut self, s: &Song) {
-        self.wrong = Wrong { song: Some(s.clone()), busy: true, choices: vec![] };
+        self.wrong = Wrong { song: Some(s.clone()), busy: true, choices: vec![], pick: YT.known(s) };
         self.overlay = Overlay::Wrong;
         let (s, key) = (s.clone(), s.key());
         spawn(move || YT.choices(&s), move |app, found| {
@@ -2621,6 +2874,7 @@ impl App {
     }
 
     pub fn choose_other(&mut self, video: &str) {
+        self.stop_sample();
         let Some(s) = self.wrong.song.take() else { return };
         YT.choose(&s.key(), video);
         self.overlay = Overlay::None;
@@ -2911,7 +3165,7 @@ impl App {
         }
         add("Speed", format!("{:.2}×", self.set.speed));
         add("Buffer", tf("{0} s decoded ahead", &[&format!("{:.1}", n.ahead)]));
-        add("Plays on", self.set.output_name.clone().filter(|_| self.set.output_device.is_some()).unwrap_or_else(|| t("whatever Windows uses").into()));
+        add("Plays on", self.set.output_name.clone().filter(|_| self.set.output_device.is_some()).unwrap_or_else(|| t(crate::lang::here("whatever Windows uses", "whatever the system uses")).into()));
         add("Position", format!("{} / {}", clock(self.position()), clock(self.length)));
         add("Lyrics", self.lyrics.get(self.lyrics_pick).map_or(t("none").into(), |l| format!("{}, {}", l.from, [t("word by word"), t("line by line"), t("not timed")][l.kind as usize])));
         add("Memory", format!("{:.1} MB", crate::memory::private() as f64 / 1_048_576.0));
@@ -2920,8 +3174,13 @@ impl App {
     }
 
     /// Where a tile's picture is, drawn the way Settings, Covers says.
+    /// The background's color, for covers that go along with it.
+    pub fn mood_hue(&mut self) -> f32 {
+        look::to_hsl(self.mood().and_then(|m| m.main).unwrap_or_default().0).0.round()
+    }
+
     pub fn tile_picture(&mut self, url: &str) -> String {
-        let hue = |app: &mut App| look::to_hsl(app.mood().and_then(|m| m.main).unwrap_or_default().0).0.round();
+        let hue = |app: &mut App| app.mood_hue();
         if let Some((own, from)) = url.strip_prefix("dots:").and_then(|r| r.split_once('|')) {
             let from = self.set.mix_image.clone().filter(|_| self.set.mix_own).unwrap_or(from.into());
             if !self.set.mix_dots && !from.is_empty() {
@@ -2962,7 +3221,17 @@ impl App {
             let s = s.clone();
             out.push(Item::Do(icon, t(text).into(), Box::new(move |app| f(app, s))));
         };
-        add(&icons::ARTIST, "Go to artist", |a, s| a.open_artist(&s));
+        let who = s.everyone();
+        if who.len() > 1 {
+            // Several: whose page is asked.
+            out.push(Item::More(&icons::ARTIST, t("Go to artist").into(), Box::new(move |_| who.iter().cloned().map(|a| Item::Do(&icons::ARTIST, a.name.clone(), Box::new(move |app: &mut App| app.open_credit(&a)))).collect())));
+        } else {
+            add(&icons::ARTIST, "Go to artist", |a, s| a.open_artist(&s));
+        }
+        let mut add = |icon: &'static Icon, text: &str, f: fn(&mut App, Song)| {
+            let s = s.clone();
+            out.push(Item::Do(icon, t(text).into(), Box::new(move |app| f(app, s))));
+        };
         if !s.album.is_empty() && s.album != "YouTube" {
             add(&icons::ALBUM, "Go to album", |a, s| a.open_album(&s));
         }
@@ -3081,6 +3350,7 @@ impl App {
             return m;
         }
         let mut out = Vec::new();
+        let news = matches!(self.view(), View::Home | View::Releases) && self.releases.found.iter().any(|f| Some(&f.id) == tile.id.as_ref());
         for (icon, text, what) in [(&icons::PLAY, "Play", 0u8), (&icons::SHUFFLE, "Shuffle play", 1), (&icons::PLAY, "Play next", 4), (&icons::QUEUE, "Add to queue", 2), (&icons::DOWNLOAD, "Download", 3)] {
             let tile = tile.clone();
             if tile.kind == TileKind::Category {
@@ -3123,8 +3393,13 @@ impl App {
         if let Some(link) = link {
             out.push(Item::Do(&icons::LINK, t("Copy link").into(), Box::new(move |a| a.copy_link(&link))));
         }
+        if news {
+            let id = tile.id.clone().unwrap_or_default();
+            out.push(Item::Line);
+            out.push(Item::Do(&icons::REMOVE, t("Ignore").into(), Box::new(move |a| a.ignore_release(&id))));
+        }
         if let Some(not) = self.not_tile(tile) {
-            if !out.is_empty() {
+            if !out.is_empty() && !news {
                 out.push(Item::Line);
             }
             out.push(not);
@@ -3167,7 +3442,7 @@ fn progress(number: u64) -> impl Fn(usize, usize) {
     }
 }
 
-/// The first time: a copy of Yesify's library, if there is one. Yesify's own files aren't touched.
+/// The first time: a copy of the library the app before Yield left on this PC, if there is one. Its files aren't touched.
 fn carry_over() -> usize {
     if store::DATA.join("settings.json").exists() || std::env::var_os("YIELD_DATA_DIR").is_some() {
         return 0;

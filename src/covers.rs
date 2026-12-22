@@ -8,19 +8,18 @@
 use crate::gfx::{Color, Pixels, decode};
 use crate::look;
 use std::f32::consts::PI;
-use windows::Win32::Graphics::Direct2D::Common::*;
-use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::System::Com::*;
-use windows::core::{Result, w};
-use windows_numerics::{Matrix3x2, Vector2};
+#[cfg(all(windows, not(feature = "skia")))]
+use windows::core::Result;
+
+#[cfg(any(not(windows), feature = "skia"))]
+type Result<T> = std::result::Result<T, String>;
 
 /// Dots per side of a cover.
 const DOTS: usize = 36;
 const COLUMNS: usize = 48;
 const ROWS: usize = 30;
+/// How much finer a genre's picture is drawn than its dots.
+const FINE: usize = 8;
 
 /// A picture boiled down to one brightness per dot, and its main hue.
 pub struct Picture {
@@ -163,6 +162,11 @@ pub fn mix(picture: Option<&Picture>, hue: f32, size: u32) -> Pixels {
     dots(&p.light, DOTS, DOTS, size.max(252) as usize, hue, |_, v| 1.0 - 0.62 * ((v - 0.6) / 0.25).clamp(0.0, 1.0), |_, v| 0.55 * ((v - 0.5) / 0.5).clamp(0.0, 1.0))
 }
 
+/// Any picture as dots in one color: `f` is how bright it is where.
+pub fn dotted(f: impl Fn(f32, f32) -> f32, hue: f32, size: u32) -> Pixels {
+    mix(Some(&Picture::made(f)), hue, size)
+}
+
 /// A cover for a playlist made by YouTube itself: a pattern of its own, always the same one.
 pub fn list(id: &str, chart: bool, size: u32) -> Pixels {
     let seed = sha1(id.as_bytes());
@@ -240,8 +244,8 @@ const GENRES: &[(&[&str], &str, f32)] = &[
     (&["podcast"], "\u{1F399}", 150.0),
 ];
 
-/// `cards`: drawn in dots. `icons`: with a picture of the genre. `own`: this hue instead of the genre's.
-pub fn genre(title: &str, width: u32, _cards: bool, icons: bool, own: Option<f32>) -> Option<Pixels> {
+/// `dotted`: drawn in dots, else in plain colors. `icons`: with a picture of the genre. `own`: this hue instead of the genre's.
+pub fn genre(title: &str, width: u32, dotted: bool, icons: bool, own: Option<f32>) -> Option<Pixels> {
     let name = title.to_lowercase();
     let (picture, hue) = GENRES.iter().find(|g| g.0.iter().any(|w| name.contains(w))).map_or_else(
         // One it doesn't know: a record, in a color of its own.
@@ -249,19 +253,91 @@ pub fn genre(title: &str, width: u32, _cards: bool, icons: bool, own: Option<f32
         |g| (g.1, g.2),
     );
     let hue = own.unwrap_or(hue);
+    if !dotted {
+        return plain(if icons { Some(picture_lines(picture).ok()?) } else { None }, width.max(336) as usize, hue);
+    }
     let light = if icons { picture_light(picture).ok()? } else { vec![0.0; COLUMNS * ROWS] };
     let part = |v: f32, from: f32, over: f32| ((v - from) / over).clamp(0.0, 1.0);
     // The dots step back behind the letters, less so under the picture on the right.
     Some(dots(&light, COLUMNS, ROWS, width.max(336) as usize, hue, |u, v| 1.0 - 0.5 * part(v, 0.5, 0.3) * (1.0 - 0.65 * part(u, 0.5, 0.3)), |u, v| 0.6 * part(v, 0.4, 0.6) * (1.0 - 0.45 * part(u, 0.45, 0.4))))
 }
 
+/// A card in plain colors: its picture as bright lines over a softer inside.
+fn plain(picture: Option<(Vec<f32>, Vec<bool>)>, width: usize, hue: f32) -> Option<Pixels> {
+    const W: usize = COLUMNS * FINE;
+    const H: usize = ROWS * FINE;
+    let grey = hue < 0.0;
+    let tone = |s: f32, l: f32| look::from_hsl(hue.max(0.0), if grey { 0.0 } else { s }, l);
+    let (top, bottom, ink) = (tone(0.58, 0.34), tone(0.64, 0.17), tone(0.72, 0.84));
+    let height = width * ROWS / COLUMNS;
+    let mut data = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let (u, v) = ((x as f32 + 0.5) / width as f32, (y as f32 + 0.5) / height as f32);
+            let mut c = top.mix(bottom, (0.35 * u + 0.65 * v).clamp(0.0, 1.0));
+            if let Some((line, outside)) = &picture {
+                // Between the four points around it, so it's smooth at any size.
+                let (fx, fy) = ((u * W as f32 - 0.5).max(0.0), (v * H as f32 - 0.5).max(0.0));
+                let (x0, y0) = ((fx as usize).min(W - 2), (fy as usize).min(H - 2));
+                let (dx, dy) = ((fx - x0 as f32).min(1.0), (fy - y0 as f32).min(1.0));
+                let at = |x: usize, y: usize| { let i = y * W + x; line[i].max(if outside[i] { 0.0 } else { 0.30 }) };
+                let l = (at(x0, y0) * (1.0 - dx) + at(x0 + 1, y0) * dx) * (1.0 - dy) + (at(x0, y0 + 1) * (1.0 - dx) + at(x0 + 1, y0 + 1) * dx) * dy;
+                let far = ((u - 0.71).powi(2) + ((v - 0.44) * 0.62).powi(2)) / 0.06;
+                c = c.mix(ink, 0.10 * (-far).exp());
+                // It steps back behind the name.
+                c = c.mix(ink, 0.62 * l * (1.0 - 0.55 * ((v - 0.55) / 0.4).clamp(0.0, 1.0)));
+            }
+            data.extend([c.b, c.g, c.r, 1.0].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
+        }
+    }
+    Some(Pixels { data, w: width as u32, h: height as u32 })
+}
+
 /// How bright each dot of a card is: the picture's lines bright, its inside half bright, with a soft glow behind it.
 /// Drawn by the processor, on whichever thread asks: no second graphics device for a few small pictures.
 fn picture_light(picture: &str) -> Result<Vec<f32>> {
-    const FINE: usize = 8;
+    const W: usize = COLUMNS * FINE;
+    let (at_x, at_y) = (0.71f32, 0.44f32);
+    let (line, outside) = picture_lines(picture)?;
+    Ok((0..ROWS * COLUMNS).map(|i| {
+        let (x, y) = (i % COLUMNS, i / COLUMNS);
+        let sum: f32 = (0..FINE * FINE).map(|k| (y * FINE + k / FINE) * W + x * FINE + k % FINE).map(|k| line[k].max(if outside[k] { 0.0 } else { 0.384 })).sum();
+        let (dx, dy) = ((x as f32 + 0.5) / COLUMNS as f32 - at_x, ((y as f32 + 0.5) / ROWS as f32 - at_y) * 0.62);
+        (0.03 + 0.17 * (-(dx * dx + dy * dy) / 0.09).exp() + sum / (FINE * FINE) as f32).clamp(0.0, 1.0)
+    }).collect())
+}
+
+/// A genre's picture, small: how bright its lines are, and what lies outside of it.
+fn picture_lines(picture: &str) -> Result<(Vec<f32>, Vec<bool>)> {
     const W: usize = COLUMNS * FINE;
     const H: usize = ROWS * FINE;
-    let (at_x, at_y) = (0.71f32, 0.44f32);
+    let line = drawn(picture, W, H, (0.71, 0.44))?;
+    // What can't be reached from the edge is inside the picture.
+    let mut outside = vec![false; W * H];
+    let mut next: Vec<usize> = (0..W).flat_map(|x| [x, (H - 1) * W + x]).chain((0..H).flat_map(|y| [y * W, y * W + W - 1])).collect();
+    while let Some(i) = next.pop() {
+        if outside[i] || line[i] > 0.5 {
+            continue;
+        }
+        outside[i] = true;
+        let (x, y) = (i % W, i / W);
+        next.extend([(x > 0).then(|| i - 1), (x + 1 < W).then_some(i + 1), (y > 0).then(|| i - W), (y + 1 < H).then_some(i + W)].into_iter().flatten());
+    }
+    Ok((line, outside))
+}
+
+/// A genre's picture in white on black, turned a little, in its corner: how bright each of the `W` by `H` points is.
+#[cfg(all(windows, not(feature = "skia")))]
+#[allow(non_snake_case)]
+fn drawn(picture: &str, W: usize, H: usize, (at_x, at_y): (f32, f32)) -> Result<Vec<f32>> {
+    use windows::Win32::Graphics::Direct2D::Common::*;
+    use windows::Win32::Graphics::Direct2D::*;
+    use windows::Win32::Graphics::DirectWrite::*;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    use windows::core::w;
+    use windows_numerics::{Matrix3x2, Vector2};
     let mut px = vec![0u8; W * H * 4];
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -313,24 +389,12 @@ fn picture_light(picture: &str) -> Result<Vec<f32>> {
         target.EndDraw(None, None)?;
         bitmap.CopyPixels(std::ptr::null(), (W * 4) as u32, &mut px)?;
     }
-    let line: Vec<f32> = (0..W * H).map(|i| px[i * 4] as f32 / 255.0).collect();
-    // What can't be reached from the edge is inside the picture.
-    let mut outside = vec![false; W * H];
-    let mut next: Vec<usize> = (0..W).flat_map(|x| [x, (H - 1) * W + x]).chain((0..H).flat_map(|y| [y * W, y * W + W - 1])).collect();
-    while let Some(i) = next.pop() {
-        if outside[i] || line[i] > 0.5 {
-            continue;
-        }
-        outside[i] = true;
-        let (x, y) = (i % W, i / W);
-        next.extend([(x > 0).then(|| i - 1), (x + 1 < W).then_some(i + 1), (y > 0).then(|| i - W), (y + 1 < H).then_some(i + W)].into_iter().flatten());
-    }
-    Ok((0..ROWS * COLUMNS).map(|i| {
-        let (x, y) = (i % COLUMNS, i / COLUMNS);
-        let sum: f32 = (0..FINE * FINE).map(|k| (y * FINE + k / FINE) * W + x * FINE + k % FINE).map(|k| line[k].max(if outside[k] { 0.0 } else { 0.384 })).sum();
-        let (dx, dy) = ((x as f32 + 0.5) / COLUMNS as f32 - at_x, ((y as f32 + 0.5) / ROWS as f32 - at_y) * 0.62);
-        (0.03 + 0.17 * (-(dx * dx + dy * dy) / 0.09).exp() + sum / (FINE * FINE) as f32).clamp(0.0, 1.0)
-    }).collect())
+    Ok(px.chunks_exact(4).map(|p| p[0] as f32 / 255.0).collect())
+}
+
+#[cfg(any(not(windows), feature = "skia"))]
+fn drawn(picture: &str, w: usize, h: usize, at: (f32, f32)) -> Result<Vec<f32>> {
+    crate::gfx::genre_picture(picture, w, h, at).ok_or_else(|| "no picture".into())
 }
 
 /// Breaks a title into lines, whichever way lets the letters be biggest.

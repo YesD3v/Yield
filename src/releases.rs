@@ -219,6 +219,18 @@ impl App {
         self.balloon = Some((t("New music").into(), line));
     }
 
+    /// Takes something out of the news. It stays known, so it doesn't come back.
+    pub fn ignore_release(&mut self, id: &str) {
+        let Some(at) = self.releases.found.iter().position(|f| f.id == id) else { return };
+        let gone = self.releases.found.remove(at);
+        store::save("releases.json", &self.releases);
+        self.offer(&tf("“{0}” won't be shown here. Click to undo", &[&gone.title]), move |a| {
+            let at = at.min(a.releases.found.len());
+            a.releases.found.insert(at, gone);
+            store::save("releases.json", &a.releases);
+        });
+    }
+
     /// Home's row of what came out in the last month.
     pub fn release_row(&self) -> Option<Section> {
         let items: Vec<Tile> = self.releases.found.iter().filter(|f| crate::home::days_since(&f.found_utc) < 30.0).map(tile).collect();

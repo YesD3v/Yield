@@ -395,7 +395,7 @@ fn name_key(s: &Track) -> String {
     title_key(&s.title, &s.artist)
 }
 
-fn song_of(l: &Listen) -> Song {
+pub fn song_of(l: &Listen) -> Song {
     let video = l.key.strip_prefix("yt:").map(str::to_string);
     Arc::new(Track {
         title: l.title.clone(),
@@ -783,7 +783,7 @@ pub fn build(heard: &[Listen], liked: &[Song], library: &[Song], rules: &Taste, 
     row("Your Mixes", "Built from what you play, new every day", mixes);
     let picks: Vec<Song> = discover.iter().take(16).cloned().collect();
     row("Songs you might like", "Based on the artists you listen to", tiles(&picks));
-    row("More mixes for you", "Made by Yesify around your favourites", more);
+    row("More mixes for you", "Made by Yield around your favourites", more);
 
     // ---- New releases from your artists (this year and last): albums before singles, two from each
     let year = store::civil(home.day).0;

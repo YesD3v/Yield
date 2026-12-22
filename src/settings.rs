@@ -6,32 +6,40 @@
 use crate::app::{App, ColorTheme, EqCurve, Item, Overlay, Settings};
 use crate::gfx::*;
 use crate::icons::{self, Icon};
-use crate::lang::{LANGUAGES, t, tf};
+use crate::lang::{SAME, LANGUAGES, t, tf};
 use crate::look;
 use crate::ui::{Edit, Id, Ui, id};
 use crate::{explore, links, local, lyric_view, offline, store, taste as tastes};
 
 type Page = (&'static str, &'static str, &'static str, &'static Icon, u8);
 
-const PAGES: [Page; 13] = [
+#[cfg(windows)]
+const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
+#[cfg(not(windows))]
+const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES-LINUX.txt");
+
+const PAGES: [Page; 15] = [
+    ("you", "You", "", &icons::ARTIST, 9),
     ("playback", "Playback", "How songs sound and how fast they go.", &icons::PLAY, 0),
     ("equalizer", "Equalizer", "Shape the sound, or pick a curve that's ready.", &icons::EQUALIZER, 0),
     ("lyrics", "Lyrics", "How lyrics look, and in which language.", &icons::LYRICS, 0),
     ("shortcuts", "Shortcuts", "Click the keys to change them. With the globe on, they also work while another app or a game is in front.", &icons::KEYBOARD, 0),
     ("mini", "Miniplayer", "The small player that floats over your other windows.", &icons::MINI, 0),
     ("appearance", "Appearance", "Choose the overall appearance of the app.", &icons::PALETTE, 1),
-    ("covers", "Covers", "How your mixes and the genres are drawn.", &icons::PICTURE, 1),
-    ("taste", "Recommendations", "How Yesify picks music for you: Home, Explore, mixes, radio and what plays next.", &icons::SPARK, 2),
+    ("covers", "Covers", "How mixes, playlists and genres are drawn.", &icons::PICTURE, 1),
+    ("taste", "Recommendations", "How Yield picks music for you: Home, Explore, mixes, radio and what plays next.", &icons::SPARK, 2),
     ("local", "Your files", "Play music you already have on this PC.", &icons::FOLDER, 2),
+    ("linked", "Music services", "Link your accounts, and the playlists you have there are in your library.", &icons::LAYERS, 2),
     ("import", "Import", "Bring in a playlist, album or song: copy its share link in another app and paste it here.", &icons::LINK, 2),
     ("discord", "Discord", "Let friends see what you're listening to.", &icons::DISCORD, 2),
-    ("storage", "Storage", "What Yesify keeps on this PC.", &icons::STORAGE, 3),
-    ("about", "About", "Your version, updates, and what Yesify is made of.", &icons::ABOUT, 3),
+    ("storage", "Storage", "What Yield keeps on this PC.", &icons::STORAGE, 3),
+    ("about", "About", "Your version, updates, and what Yield is made of.", &icons::ABOUT, 3),
 ];
 const GROUPS: [&str; 4] = ["Player", "Interface", "Music", "Application"];
 
 /// What the search finds: (page, name, other words for it).
-const FINDS: [(&str, &str, &str); 50] = [
+const FINDS: [(&str, &str, &str); 56] = [
+    ("you", "Your listening", "stats top artists songs hours played wrapped styles favorite album"),
     ("playback", "Speed", "faster slower tempo"),
     ("playback", "Slowed, nightcore", "reverb style edit sped up"),
     ("playback", "Pitch", "higher lower semitones key follows speed record"),
@@ -43,6 +51,8 @@ const FINDS: [(&str, &str, &str); 50] = [
     ("playback", "8D audio", "spatial surround headphones orbit circle"),
     ("playback", "Music quality", "opus aac data saver bitrate kbps"),
     ("playback", "What a double-click does", "click play next queue"),
+    ("linked", "Link an account", "sign in login connect spotify youtube music soundcloud deezer service account sync"),
+    ("linked", "Logo of the service on covers", "corner icon badge where it came from"),
     ("about", "Updates", "update newer version check automatic download"),
     ("equalizer", "Equalizer", "eq bass treble bands presets boost"),
     ("equalizer", "Save a curve", "own preset custom equalizer"),
@@ -54,7 +64,9 @@ const FINDS: [(&str, &str, &str); 50] = [
     ("shortcuts", "Keyboard shortcuts", "keys space change hotkey custom"),
     ("shortcuts", "Shortcuts in games and other apps", "global hotkey system wide everywhere"),
     ("mini", "Miniplayer", "small floating window on top opacity transparent see-through taskbar snap"),
-    ("mini", "Lyrics in the miniplayer", "line words"),
+    ("mini", "Lyrics in the miniplayer", "line words count size background pill attached bleed"),
+    ("mini", "Miniplayer presets", "legacy lyrics basic style look"),
+    ("playback", "Closing the window", "quit exit tray background close button x"),
     ("mini", "Open when minimized", "automatic"),
     ("appearance", "Dark or light", "white bright night day mode theme windows"),
     ("appearance", "Language", "english français español português deutsch italiano translate"),
@@ -62,6 +74,7 @@ const FINDS: [(&str, &str, &str); 50] = [
     ("appearance", "Color theme", "dynamic album cover accent custom preset background"),
     ("appearance", "Tint, brightness and motion", "background fps frame rate darker"),
     ("covers", "Mix covers", "photo full dotted dynamic color background custom own picture name text"),
+    ("covers", "Playlist covers", "presets waves dotted dynamic color name text own library"),
     ("covers", "Genre cards", "dotted dynamic color background icons names text explore"),
     ("taste", "Familiar or new", "algorithm recommendations discover mix known fresh taste"),
     ("taste", "Hits or deep cuts", "algorithm popular underground"),
@@ -98,6 +111,9 @@ pub struct Rows {
     rows: usize,
     n: usize,
     off: bool,
+    /// For how long the page has been open, and whether it came from further up in the list.
+    since: (f64, bool),
+    rising: bool,
 }
 
 const VALUE: f32 = 70.0;
@@ -107,8 +123,46 @@ impl Rows {
         id((self.page, self.n, what))
     }
 
-    fn label(&mut self, ui: &mut Ui, text: &str) -> f32 {
+    pub fn x(&self) -> f32 {
+        self.x
+    }
+
+    pub fn y(&self) -> f32 {
+        self.y
+    }
+
+    pub fn w(&self) -> f32 {
+        self.w
+    }
+
+    pub fn go(&mut self, by: f32) {
+        self.y += by;
+    }
+
+    /// What's drawn next slides into place and fades in, a moment after what's above it, until `settle`. Cards, labels and
+    /// what stands between them (previews, pictures) all do.
+    pub fn rise(&mut self, ui: &mut Ui) {
+        self.settle(ui);
+        let late = (self.n as f64 * 0.045).min(0.3);
+        let v = crate::ui::ease_out(((self.since.0 - late) / 0.46).clamp(0.0, 1.0) as f32);
+        if v < 1.0 {
+            ui.busy = true;
+            ui.g.push_move(moved(0.0, if self.since.1 { 30.0 } else { -30.0 } * (1.0 - v)));
+            ui.g.push_opacity(rect(self.x - 40.0, self.y - 60.0, self.w + 80.0, 1600.0), v);
+            self.rising = true;
+        }
+    }
+
+    pub fn settle(&mut self, ui: &mut Ui) {
+        if std::mem::take(&mut self.rising) {
+            ui.g.pop_layer();
+            ui.g.pop_move();
+        }
+    }
+
+    pub fn label(&mut self, ui: &mut Ui, text: &str) -> f32 {
         self.end(ui);
+        self.rise(ui);
         let c = ui.p.subtle;
         ui.g.text(t(text), rect(self.x + 4.0, self.y + 5.0, self.w, 18.0), &Font::new(13.0, 600), c);
         self.y += 31.0;
@@ -116,9 +170,10 @@ impl Rows {
     }
 
     /// The card the next rows are on. How high it is comes from the last time it was drawn.
-    fn card(&mut self, ui: &mut Ui) {
+    pub fn card(&mut self, ui: &mut Ui) {
         self.end(ui);
         self.n += 1;
+        self.rise(ui);
         let k = self.key("card");
         let h = ui.sizes.get(&k).copied().unwrap_or(0.0);
         if h > 0.0 {
@@ -131,6 +186,12 @@ impl Rows {
     }
 
     fn end(&mut self, ui: &mut Ui) {
+        self.settle(ui);
+        self.close(ui);
+        self.rise(ui);
+    }
+
+    fn close(&mut self, ui: &mut Ui) {
         let Some((k, top)) = self.card.take() else { return };
         self.y += 5.0;
         let h = self.y - top;
@@ -277,7 +338,7 @@ impl Rows {
         self.done(ui, ());
     }
 
-    fn words(&mut self, ui: &mut Ui, text: &str, left: f32, top: f32, c: Color) {
+    pub fn words(&mut self, ui: &mut Ui, text: &str, left: f32, top: f32, c: Color) {
         let f = Font { line: 17.0, ..Font::new(12.5, 500) }.wrap(0);
         self.y += top;
         self.y += ui.g.text(text, rect(self.x + left, self.y, self.w - left - 20.0, 400.0), &f, c).1;
@@ -325,20 +386,56 @@ fn segments(ui: &mut Ui, k: Id, x: f32, y: f32, at: &mut String, all: &[(&str, &
 pub fn draw(app: &mut App, ui: &mut Ui) {
     let r = rect(40.0, 52.0, ui.w - 80.0, ui.h - 92.0);
     let r = rect(0.0, 0.0, ui.w, ui.h).center(r.w.min(960.0), r.h.min(690.0));
-    crate::overlays::card(ui, r);
+    frame(ui, r);
     let p = ui.p;
     pages(app, ui, rect(r.x + 1.0, r.y + 1.0, 232.0, r.h - 2.0));
-    ui.g.fill(rect(r.x + 233.0, r.y + 1.0, 1.0, r.h - 2.0), 0.0, p.divider);
-    let view = rect(r.x + 234.0, r.y + 1.0, r.w - 235.0, r.h - 2.0);
+    // The page lies on the frame, which shows all around it.
+    let view = rect(r.x + 234.0, r.y + 8.0, r.w - 242.0, r.h - 16.0);
+    ui.g.fill(view, 13.0, if p.glass { p.sheet.fade(0.5) } else { p.sheet });
+    ui.pane_edge(view, 13.0);
+    ui.g.push_round(view, 13.0, 1.0);
+    settings_page(app, ui, view);
+    ui.g.pop_layer();
     let c = p.subtle;
-    if ui.icon_button_in(id("settings close"), &icons::CLOSE, rect(r.right() - 51.0, r.y + 25.0, 30.0, 30.0), 11.0, "", c, 9.0) {
+    if ui.icon_button_in(id("settings close"), &icons::CLOSE, rect(view.right() - 45.0, view.y + 15.0, 30.0, 30.0), 11.0, "", c, 9.0) {
         app.overlay = Overlay::None;
     }
-    let page = PAGES.iter().find(|p| p.0 == app.settings_page).unwrap_or(&PAGES[0]);
-    ui.g.text(t(page.1), rect(view.x + 28.0, view.y + 27.0, 500.0, 32.0), &Font { display: true, ..Font::new(22.0, 800) }, p.text);
-    let about = Font { line: 17.0, ..Font::new(13.0, 500) }.wrap(0);
-    let h = ui.g.text(t(page.2), rect(view.x + 28.0, view.y + 61.0, view.w - 100.0, 60.0), &about, p.subtle).1;
-    let top = view.y + 61.0 + h + 16.0;
+}
+
+/// What the settings lie on: black, or a frostier glass.
+pub fn frame(ui: &mut Ui, r: Rect) {
+    let p = ui.p;
+    ui.wall(r);
+    ui.hit(id("settings frame"), r);
+    match (p.glass, p.light) {
+        (false, false) => ui.pane(r, 18.0, Color::hex(0xFF030303), 1.0),
+        (false, true) => ui.pane(r, 18.0, Color::hex(0xFFDEDFDB), 1.0),
+        (true, light) => {
+            ui.pane(r, 18.0, Color::hex(if light { 0xB8E9EAF0 } else { 0xB808080C }), 1.0);
+            // Frost: a milky veil, thicker towards the top.
+            let v = |a: f32| Color::rgb(1.0, 1.0, 1.0).alpha(a * if light { 3.0 } else { 1.0 });
+            ui.g.fill_fade(r.inset(1.0), 17.0, (r.x, r.y), (r.x + r.w * 0.3, r.bottom()), &[(0.0, v(0.13)), (0.5, v(0.07)), (1.0, v(0.1))]);
+        }
+    }
+}
+
+fn settings_page(app: &mut App, ui: &mut Ui, view: Rect) {
+    let p = ui.p;
+    let at = PAGES.iter().position(|p| p.0 == app.settings_page).unwrap_or(0);
+    let page = &PAGES[at];
+    let since = ui.since(id("settings page"), at as u64);
+    let mut top = view.y;
+    if !page.2.is_empty() {
+        let mut head = rows(page.0, view, 0.0, false);
+        head.since = since;
+        head.y = view.y + 20.0;
+        head.rise(ui);
+        ui.g.text(t(page.1), rect(view.x + 28.0, view.y + 20.0, 500.0, 32.0), &Font { display: true, ..Font::new(22.0, 800) }, p.text);
+        let about = Font { line: 17.0, ..Font::new(13.0, 500) }.wrap(0);
+        let h = ui.g.text(t(page.2), rect(view.x + 28.0, view.y + 54.0, view.w - 100.0, 60.0), &about, p.subtle).1;
+        head.settle(ui);
+        top = view.y + 54.0 + h + 12.0;
+    }
     let view = rect(view.x, top, view.w, view.bottom() - top);
     ui.clip(view);
     let sid = Ui::scroll_id(("settings", page.0), false);
@@ -353,19 +450,25 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
     }
     let tall = ui.sizes[&sid];
     let off = ui.scroll(sid, view, tall);
+    ui.fade(sid, view);
     let mut rows = rows(page.0, view, off, tall > view.h);
+    rows.since = since;
     body(app, ui, &mut rows);
+    ui.unfade();
     ui.sizes.insert(sid, rows.y + off - view.y + 14.0);
     ui.unclip();
     ui.scrollbar(sid, view);
 }
 
 fn rows(page: &'static str, view: Rect, off: f32, scrolls: bool) -> Rows {
-    Rows { x: view.x + 28.0, y: view.y - off, w: view.w - 48.0 - if scrolls { 10.0 } else { 0.0 }, page, card: None, rows: 0, n: 0, off: false }
+    let lead = if page == "you" { 26.0 } else { 4.0 };
+    Rows { x: view.x + 28.0, y: view.y - off + lead, w: view.w - 48.0 - if scrolls { 10.0 } else { 0.0 }, page, card: None, rows: 0, n: 0, off: false, since: (100.0, true), rising: false }
 }
 
 fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    r.rise(ui);
     match r.page {
+        "you" => crate::you::draw(app, ui, r),
         "equalizer" => equalizer(app, ui, r),
         "lyrics" => lyrics(app, ui, r),
         "shortcuts" => shortcuts(app, ui, r),
@@ -374,6 +477,7 @@ fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         "covers" => covers(app, ui, r),
         "taste" => taste(app, ui, r),
         "local" => files(app, ui, r),
+        "linked" => linked(app, ui, r),
         "import" => import(app, ui, r),
         "discord" => discord(app, ui, r),
         "storage" => storage(app, ui, r),
@@ -381,6 +485,7 @@ fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         _ => playback(app, ui, r),
     }
     r.end(ui);
+    r.settle(ui);
 }
 
 fn pages(app: &mut App, ui: &mut Ui, r: Rect) {
@@ -397,7 +502,7 @@ fn pages(app: &mut App, ui: &mut Ui, r: Rect) {
         ui.slide(id("settings found"), (list.x, list.y), p.raised, false);
         for (n, (page, name, more)) in FINDS.iter().enumerate() {
             let place = PAGES.iter().find(|p| p.0 == *page).map_or("", |p| p.1);
-            let all = format!("{} {name} {more} {}", t(name), t(place)).to_lowercase();
+            let all = format!("{} {name} {more} {} {}", t(name), t(more), t(place)).to_lowercase();
             if !words.iter().all(|w| all.contains(w)) {
                 continue;
             }
@@ -419,8 +524,9 @@ fn pages(app: &mut App, ui: &mut Ui, r: Rect) {
         return;
     }
     let sid = Ui::scroll_id("settings pages", false);
-    let groups = 5.0 * 38.0 + 15.0 * 30.0;
+    let groups = 5.0 * 38.0 + 15.0 * 30.0 + 44.0;
     let mut y = list.y - ui.scroll(sid, list, groups);
+    ui.fade(sid, list);
     let label = |ui: &mut Ui, text: &str, y: f32| {
         ui.g.text(t(text), rect(x + 10.0, y + 9.0, 190.0, 16.0), &Font::new(11.5, 600), p.faint);
     };
@@ -437,6 +543,23 @@ fn pages(app: &mut App, ui: &mut Ui, r: Rect) {
         ui.g.text_mid(name, rect(b.x + 34.0, b.y, 160.0, b.h), &Font::new(13.0, 600), c);
         got.clicked
     };
+    // Yourself, above everything else.
+    {
+        let b = rect(x, y + 8.0, 208.0, 40.0);
+        let k = id("page you");
+        let got = ui.press(k, b);
+        let on = app.settings_page == "you";
+        let lit = ui.glide(k, if on { 1.0 } else { 0.0 }, 220.0);
+        let h = ui.glide(k ^ 1, if got.hover { 1.0 } else { 0.0 }, 140.0);
+        ui.plate(b, 12.0, p.group.mix(p.tab, lit.max(h * 0.4)));
+        let c = p.subtle.mix(p.text, lit.max(h));
+        ui.g.icon(&icons::ARTIST, rect(b.x + 15.0, b.y, 14.0, b.h), 13.0, c);
+        ui.g.text_mid(t("You"), rect(b.x + 39.0, b.y, 120.0, b.h), &Font::new(13.0, 700), c);
+        if got.clicked {
+            app.settings_page = "you".into();
+        }
+        y += 44.0;
+    }
     let top = y;
     for g in 0..GROUPS.len() {
         let n = PAGES.iter().filter(|p| p.4 as usize == g).count() as f32;
@@ -467,6 +590,7 @@ fn pages(app: &mut App, ui: &mut Ui, r: Rect) {
         crate::win::open("https://github.com/YesD3v/Yield/issues");
     }
     ui.slide_end();
+    ui.unfade();
     ui.unclip();
 }
 
@@ -520,9 +644,9 @@ fn playback(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     sound |= r.only(ui, on).choice(ui, &icons::VOLUME, "How loud", "Quiet keeps the most punch. Loud is closest to how most songs are made", &mut s.loudness_level, &[("quiet", "Quiet"), ("normal", "Normal"), ("loud", "Loud")]);
     r.label(ui, "Speakers and headphones");
     r.card(ui);
-    let name = s.output_name.clone().filter(|_| s.output_device.is_some()).unwrap_or_else(|| t("Same as Windows").into());
+    let name = s.output_name.clone().filter(|_| s.output_device.is_some()).unwrap_or_else(|| t(SAME).into());
     r.pick(app, ui, &icons::SPEAKER, "Play on", "", &name, |_| {
-        let mut all = vec![Item::Do(&icons::SPEAKER, t("Same as Windows").into(), Box::new(|a: &mut App| {
+        let mut all = vec![Item::Do(&icons::SPEAKER, t(SAME).into(), Box::new(|a: &mut App| {
             (a.set.output_device, a.set.output_name) = (None, None);
             a.apply_sound();
         }))];
@@ -541,6 +665,13 @@ fn playback(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.label(ui, "Songs in a list");
     r.card(ui);
     sound |= r.choice(ui, &icons::PLAY, "A double-click", "Play goes on through the list from there", &mut s.double_click, &[("play", "Plays it"), ("only", "Plays only it"), ("next", "Puts it next"), ("queue", "Queues it")]);
+    r.label(ui, "The window");
+    r.card(ui);
+    let mut close = if s.close_to_tray { "stay" } else { "quit" }.to_string();
+    if r.choice(ui, &icons::CLOSE, "Closing it", if s.close_to_tray { crate::lang::here("Yield stays next to the clock, and the music goes on", "Its window goes, and the music goes on") } else { "Yield quits, and the music stops" }, &mut close, &[("stay", "Keeps playing"), ("quit", "Quits Yield")]) {
+        s.close_to_tray = close == "stay";
+        sound = true;
+    }
     r.label(ui, "Streaming");
     r.card(ui);
     let mut quality = if matches!(s.audio_quality.as_str(), "saver" | "high") { s.audio_quality.clone() } else { "normal".to_string() };
@@ -830,25 +961,65 @@ fn shortcuts(app: &mut App, ui: &mut Ui, r: &mut Rows) {
 
 fn mini(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let mut s = app.set.clone();
+    // Three to start from.
     r.card(ui);
-    let mut hit = r.choice(ui, &icons::PICTURE, "Background", "", &mut s.mini_back, &[("colors", "Cover's colors"), ("cover", "Blurred cover"), ("plain", "Plain")]);
-    hit |= r.switch(ui, &icons::LYRICS, "Lyrics", "The line being sung, under the song, when there's room for it", &mut s.mini_lyrics);
-    hit |= r.slide(ui, &icons::SHOW, "Opacity", "While the pointer is somewhere else", &mut s.mini_opacity, (20.0, 100.0, 5.0), |v| format!("{v:.0}%"));
-    hit |= r.switch(ui, &icons::MORE, "Buttons only under the pointer", "Just the cover and the song the rest of the time", &mut s.mini_quiet);
+    let gap = 12.0;
+    let w = (r.w - 42.0 - 2.0 * gap) / 3.0;
+    let mut hit = false;
+    for (n, (key, name, about)) in [("legacy", "Legacy", "The whole player"), ("lyrics", "Lyrics", "No background, three lines"), ("basic", "Basic", "Player, lyrics on black")].into_iter().enumerate() {
+        let c = rect(r.x + 21.0 + n as f32 * (w + gap), r.y + 18.0, w, 118.0);
+        let i = id(("mini preset", key));
+        let got = ui.press(i, rect(c.x, c.y, c.w, c.h + 46.0));
+        let on = ui.glide(i ^ 1, if crate::mini::is_preset(&s, key) { 1.0 } else { 0.0 }, 260.0);
+        let h = ui.glide(i, if got.hover { 1.0 } else { 0.0 }, 200.0);
+        mini_mock(app, ui, c, key, h);
+        ui.g.edge(c.inset(-3.0), 15.0, 2.0, ui.p.accent.fade(on));
+        let p = ui.p;
+        ui.g.text(t(name), rect(c.x + 2.0, c.bottom() + 9.0, c.w, 19.0), &Font::new(13.5, 700), p.text);
+        ui.g.text(t(about), rect(c.x + 2.0, c.bottom() + 28.0, c.w, 17.0), &Font::new(12.0, 500), p.subtle);
+        if got.clicked {
+            crate::mini::preset(&mut s, key);
+            hit = true;
+        }
+    }
+    r.y += 118.0 + 46.0 + 32.0;
+    r.label(ui, "Miniplayer");
+    r.card(ui);
+    hit |= r.choice(ui, &icons::MINI, "Shows", "The buttons, or only the cover, title, artist and album", &mut s.mini_style, &[("full", "Everything"), ("small", "Just the song")]);
+    hit |= r.choice(ui, &icons::PICTURE, "Background", "", &mut s.mini_back, &[("none", "Off"), ("colors", "Cover's colors"), ("cover", "Blurred cover"), ("plain", "Plain")]);
+    let on = s.mini_back != "none";
+    hit |= r.only(ui, on).slide(ui, &icons::PALETTE, "How solid it is", "", &mut s.mini_fill, (10.0, 100.0, 5.0), |v| format!("{v:.0}%"));
+    let on = s.mini_style != "small";
+    hit |= r.only(ui, on).switch(ui, &icons::MORE, "Buttons only under the pointer", "Just the cover and the song the rest of the time", &mut s.mini_quiet);
+    hit |= r.slide(ui, &icons::SHOW, "Opacity", "Of all of it, while the pointer is somewhere else", &mut s.mini_opacity, (20.0, 100.0, 5.0), |v| format!("{v:.0}%"));
+    r.label(ui, "Lyrics under it");
+    r.card(ui);
+    hit |= r.switch(ui, &icons::LYRICS, "Lyrics", "They move along with the song. Songs without timed lyrics don't show any", &mut s.mini_lyrics);
+    let on = s.mini_lyrics;
+    let mut lines = s.mini_lyric_lines as f64;
+    hit |= r.only(ui, on).slide(ui, &icons::LIST, "Lines", "", &mut lines, (1.0, 7.0, 1.0), |v| format!("{v:.0}"));
+    s.mini_lyric_lines = lines as u32;
+    hit |= r.only(ui, on).slide(ui, &icons::LETTERS, "Text size", "", &mut s.mini_lyric_size, (12.0, 34.0, 1.0), |v| format!("{v:.0}"));
+    hit |= r.only(ui, on).choice(ui, &icons::PICTURE, "Lyrics background", "", &mut s.mini_lyric_back, &[("none", "Off"), ("darker", "Darker"), ("black", "Black"), ("colors", "Cover's colors")]);
+    let back = on && s.mini_lyric_back != "none";
+    hit |= r.only(ui, back).slide(ui, &icons::PALETTE, "How solid the lyrics are", "", &mut s.mini_lyric_fill, (10.0, 100.0, 5.0), |v| format!("{v:.0}%"));
+    let floats = s.mini_lyric_shape == "attached" && s.mini_back == "none" && !s.mini_lyric_bleed;
+    hit |= r.only(ui, back).choice(ui, &icons::MINI, "Shape", if floats { "It floats for now: the miniplayer has no background to hang on" } else { "A pill floating under the miniplayer, or hanging on its background" }, &mut s.mini_lyric_shape, &[("pill", "Pill"), ("attached", "Attached")]);
+    hit |= r.only(ui, on).switch(ui, &icons::LAYERS, "One background for both", "The miniplayer's goes on under the lyrics. If it has none, the lyrics' goes up over it", &mut s.mini_lyric_bleed);
     r.label(ui, "Window");
     r.card(ui);
     hit |= r.switch(ui, &icons::PIN, "Stay on top", "Of every other window", &mut s.mini_on_top);
     hit |= r.choice(ui, &icons::MOUSE, "Let clicks pass through", "To the game or app under it, so it never takes you out of a game. Hold Ctrl over it to use it", &mut s.mini_clicks, &[("never", "Never"), ("games", "In full screen"), ("always", "Always")]);
     hit |= r.switch(ui, &icons::FULL_SCREEN, "Snap to the screen's edges", "When you let go of it near one", &mut s.mini_snap);
-    hit |= r.switch(ui, &icons::MINIMIZE, "Open when Yesify is minimized", "And close again when it's back", &mut s.mini_auto);
+    hit |= r.switch(ui, &icons::MINIMIZE, "Open when Yield is minimized", "Or closed, and close again when it's back", &mut s.mini_auto);
     hit |= r.switch(ui, &icons::TASKBAR, "Show in the taskbar", "", &mut s.mini_taskbar);
     r.end(ui);
     let c = ui.p.subtle;
     r.words(ui, t("The mouse wheel over it changes the volume, and a double-click on the cover plays or pauses."), 4.0, -2.0, c);
-    let words = t("Open the miniplayer");
+    let words = t(if app.mini { "Close the miniplayer" } else { "Open the miniplayer" });
     let w = ui.small_width(words, true);
     if ui.small(id("open mini"), words, Some(&icons::MINI), rect(r.x, r.y + 14.0, w, 36.0), false, false) {
-        app.mini = true;
+        app.mini = !app.mini;
     }
     r.y += 66.0;
     if hit {
@@ -856,6 +1027,60 @@ fn mini(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         app.save_settings();
         app.mini_changed = true;
     }
+}
+
+/// A preset, small, over something like a desktop.
+fn mini_mock(app: &mut App, ui: &mut Ui, r: Rect, which: &str, over: f32) {
+    let white = |a: f32| Color::rgb(1.0, 1.0, 1.0).alpha(a);
+    let p = ui.p;
+    let (a, b) = app.mood().map_or((Color::hex(0xFF3A3A44), Color::hex(0xFF17171B)), |m| (m.a, m.b));
+    ui.g.push_round(r, 12.0, 1.0);
+    ui.g.fill_fade(r, 0.0, (r.x, r.y), (r.right(), r.bottom()), &[(0.0, p.accent.mix(Color::hex(0xFF4A5568), 0.72)), (1.0, p.accent.mix(Color::hex(0xFF1B1E26), 0.86))]);
+    let song = app.current.clone();
+    let face = |app: &mut App, ui: &mut Ui, c: Rect| match &song {
+        Some(s) => crate::screens::song_cover(app, ui, s, c, 4.0),
+        None => ui.note(c, 4.0, c.h * 0.4),
+    };
+    let line = |ui: &mut Ui, x: f32, y: f32, w: f32, h: f32, a: f32| ui.g.fill(rect(x, y, w, h), h / 2.0, white(a));
+    let (cx, cy) = r.mid();
+    ui.g.push_move(scaled(1.0 + 0.05 * over, cx, cy));
+    match which {
+        "lyrics" => {
+            let x = cx - 58.0;
+            face(app, ui, rect(x, cy - 36.0, 24.0, 24.0));
+            line(ui, x + 31.0, cy - 32.0, 62.0, 6.0, 0.95);
+            line(ui, x + 31.0, cy - 21.0, 42.0, 4.5, 0.6);
+            for (n, (w, a)) in [(78.0, 0.35), (108.0, 1.0), (64.0, 0.35)].into_iter().enumerate() {
+                line(ui, x, cy + 1.0 + n as f32 * 13.0, w, 7.0, a);
+            }
+        }
+        "basic" => {
+            let low = b;
+            let b = rect(cx - 66.0, cy - 42.0, 132.0, 44.0);
+            ui.g.fill(rect(b.x, b.bottom() - 9.0, b.w, 50.0), 9.0, Color::hex(0xFF000000));
+            ui.g.fill_fade(b, 9.0, (b.x, b.y), (b.right(), b.bottom()), &[(0.0, a), (1.0, low)]);
+            face(app, ui, rect(b.x + 6.0, b.y + 6.0, 32.0, 32.0));
+            line(ui, b.x + 45.0, b.y + 10.0, 58.0, 6.0, 0.95);
+            line(ui, b.x + 45.0, b.y + 20.0, 38.0, 4.5, 0.6);
+            line(ui, b.x + 45.0, b.y + 32.0, 78.0, 2.5, 0.35);
+            for (n, (w, a)) in [(60.0, 0.3), (92.0, 1.0), (50.0, 0.3)].into_iter().enumerate() {
+                line(ui, cx - w / 2.0, b.bottom() + 6.0 + n as f32 * 11.0, w, 5.5, a);
+            }
+        }
+        _ => {
+            let c = rect(cx - 41.0, cy - 49.0, 82.0, 98.0);
+            ui.g.fill_fade(c, 9.0, (c.x, c.y), (c.right(), c.bottom()), &[(0.0, a), (1.0, b)]);
+            face(app, ui, rect(cx - 25.0, c.y + 8.0, 50.0, 50.0));
+            line(ui, cx - 26.0, c.y + 64.0, 52.0, 5.5, 0.95);
+            line(ui, cx - 17.0, c.y + 73.0, 34.0, 4.0, 0.6);
+            line(ui, cx - 31.0, c.y + 82.0, 62.0, 2.5, 0.35);
+            for x in [-12.0, 0.0, 12.0] {
+                ui.g.circle(cx + x, c.y + 91.0, if x == 0.0 { 3.6 } else { 2.2 }, white(0.95));
+            }
+        }
+    }
+    ui.g.pop_move();
+    ui.g.pop_layer();
 }
 
 // ---------------------------------------------------------------- Appearance
@@ -892,7 +1117,7 @@ pub fn use_theme(set: &mut Settings, theme: Option<&ColorTheme>) {
 }
 
 /// A small window in the colors of a look and a theme.
-fn preview(ui: &mut Ui, all: Rect, halftone: bool, light: bool, (main, second): (Color, Color), pick: f32) {
+pub fn preview(ui: &mut Ui, all: Rect, halftone: bool, light: bool, (main, second): (Color, Color), pick: f32) {
     let white = |a: f32| Color::rgb(1.0, 1.0, 1.0).alpha(a);
     let black = |a: f32| Color::rgb(0.0, 0.0, 0.0).alpha(a);
     let dark_ink = Color::hex(0xFF141418);
@@ -1063,13 +1288,17 @@ fn appearance(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let mut s = app.set.clone();
     let mut hit = false;
     r.card(ui);
-    hit |= r.choice(ui, &icons::TUNE, "Visualizer on Home", "Moves with what plays, in your color", &mut s.home_visual, &[("circle", "Circle"), ("bars", "Bars"), ("wave", "Waveform")]);
+    if s.home_visual == "circle" {
+        s.home_visual = "wave".into(); // there was a ring once
+    }
+    hit |= r.choice(ui, &icons::TUNE, "Visualizer on Home", "Moves with what plays, in your color", &mut s.home_visual, &[("wave", "Waves"), ("bars", "Bars"), ("dots", "Dots")]);
+    hit |= r.choice(ui, &icons::VOLUME, "Next to the playing song", "In lists and in the queue", &mut s.playing_mark, &[("wave", "Waveform"), ("bars", "Bars"), ("speaker", "Speaker")]);
     r.card(ui);
-    hit |= r.choice(ui, &icons::SUN, "Dark or light", "Cinema and the miniplayer stay dark", &mut s.light_mode, &[("dark", "Dark"), ("light", "Light"), ("windows", "Same as Windows")]);
+    hit |= r.choice(ui, &icons::SUN, "Dark or light", "Cinema and the miniplayer stay dark", &mut s.light_mode, &[("dark", "Dark"), ("light", "Light"), ("windows", SAME)]);
     r.card(ui);
-    let now = LANGUAGES.iter().find(|l| l.0 == s.language).map_or(t("Same as Windows"), |l| l.1);
+    let now = LANGUAGES.iter().find(|l| l.0 == s.language).map_or(t(SAME), |l| l.1);
     r.pick(app, ui, &icons::GLOBE, "Language", "", now, |_| {
-        std::iter::once(("windows", t("Same as Windows"))).chain(LANGUAGES.iter().map(|l| (l.0, l.1))).map(|(code, name)| Item::Do(&icons::GLOBE, name.to_string(), Box::new(move |a: &mut App| {
+        std::iter::once(("windows", t(SAME))).chain(LANGUAGES.iter().map(|l| (l.0, l.1))).map(|(code, name)| Item::Do(&icons::GLOBE, name.to_string(), Box::new(move |a: &mut App| {
             a.set.language = code.to_string();
             crate::lang::set(code);
             a.save_settings();
@@ -1204,6 +1433,19 @@ fn covers(app: &mut App, ui: &mut Ui, r: &mut Rows) {
             hit = true;
         }
     }
+    r.label(ui, "Playlists without a picture");
+    r.card(ui);
+    // A few of them, as they'd look now.
+    let (n, gap) = (5, 12.0);
+    let side = (r.w - 42.0 - gap * (n - 1) as f32) / n as f32;
+    for (i, (style, hue)) in [(0, 212), (1, 318), (4, 38), (5, 262), (6, 158)].into_iter().enumerate() {
+        let c = rect(r.x + 21.0 + i as f32 * (side + gap), r.y + 18.0, side, side);
+        crate::screens::cover(app, ui, Some(&format!("wave:{style}:{hue}|{}", t(["Late night", "Party", "On the road", "Focus", "Favorites"][i]))), c, 12.0);
+    }
+    r.y += side + 24.0;
+    hit |= r.switch(ui, &icons::DOTS, "Dotted", "Yield's covers as dots, like the mixes", &mut s.list_dots);
+    hit |= r.switch(ui, &icons::PALETTE, "Dynamic Color", "In the background's color, changing along with it", &mut s.list_dynamic);
+    hit |= r.switch(ui, &icons::LETTERS, "Name on the cover", "The playlist's name in big letters", &mut s.list_names);
     r.label(ui, "Genre cards, in Explore");
     r.card(ui);
     hit |= r.switch(ui, &icons::DOTS, "Dotted", "Drawn in dots. Off is a plain color", &mut s.genre_dots);
@@ -1273,9 +1515,9 @@ fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
     r.label(ui, "Explore, and what plays next");
     r.card(ui);
-    let now = if s.charts.len() == 2 { t(explore::country_name(&s.charts)).to_string() } else { t("Same as Windows").into() };
+    let now = if s.charts.len() == 2 { t(explore::country_name(&s.charts)).to_string() } else { t(SAME).into() };
     r.pick(app, ui, &icons::GLOBE, "Charts", "Whose top albums and artists Explore shows", &now, |_| {
-        std::iter::once(("", "Same as Windows")).chain(explore::COUNTRIES).map(|(code, name)| Item::Do(&icons::GLOBE, t(name).into(), Box::new(move |a: &mut App| {
+        std::iter::once(("", SAME)).chain(explore::COUNTRIES).map(|(code, name)| Item::Do(&icons::GLOBE, t(name).into(), Box::new(move |a: &mut App| {
             a.set.taste.charts = code.into();
             a.save_settings();
             a.load_explore();
@@ -1398,7 +1640,7 @@ fn turned_down(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         }
     }
     r.card(ui);
-    let said = if all.is_empty() { t("Nothing yet. Right-click a song, album, artist or mix and open Not Interested").to_string() } else { tf("{0} kept out of everything Yesify picks. Click one to allow it again", &[&all.len()]) };
+    let said = if all.is_empty() { t("Nothing yet. Right-click a song, album, artist or mix and open Not Interested").to_string() } else { tf("{0} kept out of everything Yield picks. Click one to allow it again", &[&all.len()]) };
     r.words(ui, &said, 21.0, 12.0, p.subtle);
     r.y += 11.0;
     // (Types of music have their own place above.)
@@ -1417,7 +1659,7 @@ fn new_music(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.label(ui, "New music");
     r.card(ui);
     let (mut on, mut from) = (app.set.new_music, app.set.new_music_from.clone());
-    let mut hit = r.switch(ui, &icons::BELL, "Say when there's new music", "An album, EP or single by an artist you follow. Yesify looks every few hours", &mut on);
+    let mut hit = r.switch(ui, &icons::BELL, "Say when there's new music", "An album, EP or single by an artist you follow. Yield looks every few hours", &mut on);
     hit |= r.only(ui, on).choice(ui, &icons::ARTIST, "From", "", &mut from, &[("followed", "Artists I follow"), ("played", "Also who I play a lot")]);
     if hit {
         (app.set.new_music, app.set.new_music_from) = (on, from);
@@ -1465,7 +1707,7 @@ fn files(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         }
     }
     let (a, b) = (ui.small_width(t("A folder…"), true), ui.small_width(t("Choose files…"), true));
-    let (right, mid) = r.row(ui, &icons::ADD, "Add songs", "They're copied into the folder. You can also drop files or folders anywhere on Yesify", a + b + 8.0);
+    let (right, mid) = r.row(ui, &icons::ADD, "Add songs", "They're copied into the folder. You can also drop files or folders anywhere on Yield", a + b + 8.0);
     if ui.small(id("add folder"), t("A folder…"), Some(&icons::FOLDER), rect(right - b - 8.0 - a, mid - 18.0, a, 36.0), false, false) {
         app.actions.push(crate::app::WindowAction::PickMusic(true));
     }
@@ -1478,6 +1720,138 @@ fn files(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
 }
 
+/// The accounts at other services.
+fn linked(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    use crate::account;
+    use crate::services::Service;
+    let p = ui.p;
+    r.card(ui);
+    for s in account::ABLE {
+        if r.rows > 0 {
+            r.line(ui, 76.0);
+        }
+        r.rows += 1;
+        let who = app.linked.iter().find(|l| l.service == s.name()).cloned();
+        let going = app.linking.as_ref().filter(|g| g.service == s).map(|g| g.have);
+        let mid = r.y + 34.0;
+        // Its logo: in its own color once it's linked.
+        let on = ui.glide(id(("linked", s)), if who.is_some() { 1.0 } else { 0.0 }, 420.0);
+        let b = rect(r.x + 19.0, mid - 20.0, 40.0, 40.0);
+        ui.g.fill(b, 12.0, p.raised.mix(s.color(), 0.2 * on));
+        ui.g.icon(s.small(), b, 21.0, p.text.mix(s.color(), on));
+        let (words, about) = match (&going, &who) {
+            (Some(None), _) => (s.name().to_string(), t("Press Approve in your browser").to_string()),
+            (Some(Some((_, 0))), _) => (s.name().into(), t("Looking for your playlists").into()),
+            (Some(Some((n, of))), _) => (s.name().into(), tf("Bringing your playlists: {0} of {1}", &[n, of])),
+            (_, Some(l)) => (if l.name.is_empty() { s.name().into() } else { l.name.clone() }, format!("{} · {}", s.name(), if l.lists.len() == 1 { t("1 playlist").to_string() } else { tf("{0} playlists", &[&l.lists.len()]) })),
+            _ => (s.name().into(), t(if account::approves(s) { "One click on Approve in your browser" } else { "With the link to your profile" }).into()),
+        };
+        // The buttons, from the right.
+        let mut right = r.x + r.w - 21.0;
+        let put = |ui: &mut Ui, right: &mut f32, words: &str, icon: Option<&Icon>| {
+            let w = ui.small_width(words, icon.is_some());
+            *right -= w;
+            let b = rect(*right, mid - 18.0, w, 36.0);
+            *right -= 8.0;
+            b
+        };
+        if going.is_some() {
+            let b = put(ui, &mut right, t("Stop"), None);
+            if ui.small(id(("link stop", s)), t("Stop"), None, b, false, false) {
+                app.link_stop();
+            }
+        } else if let Some(l) = &who {
+            let w = put(ui, &mut right, t("Unlink"), None);
+            if ui.small_sure(id(("unlink", s)), t("Unlink"), t("Sure? Its playlists go too"), None, w, true) {
+                app.unlink(&l.who);
+            }
+            right -= 32.0;
+            if ui.icon_button(id(("link look", s)), &icons::AGAIN, rect(right, mid - 16.0, 32.0, 32.0), 13.0, t("Look for changes now"), false) {
+                app.linked_look = None;
+                app.look_at_linked();
+                app.done(&tf("Looking for changes on {0}", &[&s.name()]));
+            }
+            right -= 8.0;
+        } else {
+            let b = put(ui, &mut right, t("Link"), Some(&icons::LINK));
+            if ui.small(id(("link", s)), t("Link"), Some(&icons::LINK), b, account::approves(s), false) {
+                if account::approves(s) {
+                    app.link_ask(s);
+                } else {
+                    app.link_open = if app.link_open == Some(s) { None } else { Some(s) };
+                    app.link_edit.set("");
+                    ui.focus = app.link_open.map(|_| id("link profile"));
+                }
+            }
+        }
+        let x = r.x + 76.0;
+        ui.g.text(&words, rect(x, mid - 20.0, right - x, 20.0), &Font::new(14.5, 700), p.text);
+        ui.g.text(&about, rect(x, mid + 2.0, right - x, 18.0), &Font::new(12.5, 500), if going.is_some() { p.accent } else { p.subtle });
+        if let Some(have) = going {
+            // How far it is, along the bottom of the row.
+            let line = rect(x, mid + 26.0, r.x + r.w - 21.0 - x, 3.0);
+            ui.g.fill(line, 1.5, p.raised);
+            let part = have.filter(|h| h.1 > 0).map(|h| h.0 as f32 / h.1 as f32);
+            let at = ui.glide(id(("link part", s)), part.unwrap_or(0.0), 500.0);
+            match part {
+                Some(_) => ui.g.fill(rect(line.x, line.y, line.w * at, 3.0), 1.5, s.color()),
+                None => {
+                    let sweep = (ui.now * 0.55).fract() as f32;
+                    let (a, b) = ((sweep * 1.4 - 0.4).max(0.0), (sweep * 1.4).min(1.0));
+                    ui.g.fill(rect(line.x + line.w * a, line.y, line.w * (b - a), 3.0), 1.5, s.color());
+                }
+            }
+            ui.busy = true;
+        }
+        r.y += 68.0;
+        // The field for a profile's link unfolds under its service.
+        let open = ui.glide(id(("link field", s)), if app.link_open == Some(s) && who.is_none() && going.is_none() { 1.0 } else { 0.0 }, 340.0);
+        if open > 0.0 {
+            let h = 104.0;
+            ui.clip(rect(r.x, r.y - 4.0, r.w, h * open + 4.0));
+            ui.g.push_opacity(rect(r.x, r.y - 4.0, r.w, h + 8.0), open);
+            let got = account::profile(&app.link_edit.text).filter(|g| g.0 == s);
+            let words = app.link_edit.text.trim().to_string();
+            let mut e = std::mem::take(&mut app.link_edit);
+            let bw = ui.small_width(t("Link"), false);
+            let (_, enter) = ui.input_link(id("link profile"), rect(x, r.y, r.w - 21.0 - 76.0 - bw - 10.0, 38.0), &mut e, t("Paste the link to your profile"), 14.0, (!words.is_empty()).then_some(got.is_some()));
+            app.link_edit = e;
+            ui.off = got.is_none();
+            let go = ui.small(id("link profile go"), t("Link"), None, rect(r.x + r.w - 21.0 - bw, r.y, bw, 38.0), true, false);
+            ui.off = false;
+            let how = match s {
+                Service::Spotify => "In Spotify, open your profile, then ⋯, Share, Copy link to profile. Its page shows Yield your 10 newest public playlists.",
+                Service::YouTube => "On YouTube, open your channel and copy its address. Yield sees the first 30 public playlists there.",
+                Service::SoundCloud => "On SoundCloud, open your profile and copy its address. Yield sees the public playlists there.",
+                _ => "On Deezer, open your profile and copy its address. Yield sees all your public playlists.",
+            };
+            let f = Font { line: 17.0, ..Font::new(12.5, 500) }.wrap(0);
+            ui.g.text(t(how), rect(x + 2.0, r.y + 47.0, r.w - 100.0, 40.0), &f, p.subtle);
+            ui.g.pop_layer();
+            ui.unclip();
+            if let Some((_, url)) = got.filter(|_| go || enter) {
+                app.link_open = None;
+                ui.focus = None;
+                app.link_profile(s, url);
+            }
+            r.y += h * open;
+        }
+    }
+    r.line(ui, 76.0);
+    r.words(ui, t("Yield never sees a password, and it only reads: nothing changes in your account."), 21.0, 13.0, p.subtle);
+    r.y += 12.0;
+    r.label(ui, "In the library");
+    r.card(ui);
+    let mut on = app.set.service_corner;
+    if r.switch(ui, &icons::PICTURE, "Logo of the service on covers", "In the corner of playlists and albums that came from another app", &mut on) {
+        app.set.service_corner = on;
+        app.save_settings();
+    }
+    if r.button(ui, &icons::DOWNLOAD, "Apple Music and Amazon Music", "They don't show other apps your library, but the link of a playlist or album is enough", (None, "Import one")) {
+        app.settings_page = "import".into();
+    }
+}
+
 fn import(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let p = ui.p;
     r.card(ui);
@@ -1485,8 +1859,9 @@ fn import(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let link = links::parse(&e.text);
     let bw = ui.small_width(t("Import"), true);
     let y = r.y + 13.0;
-    let (_, enter) = ui.input(id("import"), rect(r.x + 21.0, y + 1.0, r.w - 53.0 - bw, 38.0), &mut e, t("Paste a link"), 14.0, Some(&icons::LINK));
     let words = e.text.trim().to_string();
+    let good = (!words.is_empty()).then_some(link.is_some());
+    let (_, enter) = ui.input_link(id("import"), rect(r.x + 21.0, y + 1.0, r.w - 53.0 - bw, 38.0), &mut e, t("Paste a link"), 14.0, good);
     app.import = e;
     let b = rect(r.x + r.w - 21.0 - bw, y, bw, 40.0);
     if link.is_none() {
@@ -1502,22 +1877,15 @@ fn import(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let hint = match &link {
         Some(l) => t(l.describe()).to_string(),
         None if words.is_empty() => t("Playlists and albums are added to your library. Songs play right away.").into(),
-        None => t("That isn't a link Yesify can open. Copy the share link of a playlist, album or song.").into(),
+        None => t("That isn't a link Yield can open. Copy the share link of a playlist, album or song.").into(),
     };
-    r.words(ui, &hint, 22.0, 0.0, if link.is_some() { p.accent } else { p.subtle });
-    r.y += 12.0;
-    r.line(ui, 20.0);
-    let mut x = r.x + 21.0;
-    let found = link.as_ref().map(|l| l.service());
-    for (n, name) in ["Spotify", "Apple Music", "YouTube Music", "YouTube", "SoundCloud", "Deezer"].into_iter().enumerate() {
-        let w = ui.g.measure(name, &Font::new(12.5, 600), 0.0).0 + 26.0;
-        let b = rect(x, r.y + 15.0, w, 28.0);
-        let lit = ui.glide(id(("service", n)), if found == Some(name) { 1.0 } else { 0.0 }, 220.0);
-        ui.g.fill(b, 11.0, p.raised.mix(p.accent_hover, lit));
-        ui.g.text_mid(name, b, &Font::new(12.5, 600).center(), p.text.mix(p.on_accent, lit));
-        x += w + 8.0;
+    // (The service's logo stands before what was recognized.)
+    let on = ui.glide(id("import service"), if link.is_some() { 1.0 } else { 0.0 }, 260.0);
+    if let Some(l) = &link {
+        ui.g.icon(l.service().small(), rect(r.x + 21.0, r.y - 1.0, 18.0, 20.0), 14.5, p.accent.fade(on));
     }
-    r.y += 57.0;
+    r.words(ui, &hint, 22.0 + 25.0 * on, 0.0, if link.is_some() { p.accent } else { p.subtle });
+    r.y += 12.0;
     if (go || enter) && link.is_some() {
         app.import();
     }
@@ -1574,16 +1942,32 @@ fn import(app: &mut App, ui: &mut Ui, r: &mut Rows) {
 }
 
 fn discord(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let p = ui.p;
     let mut s = app.set.clone();
     r.card(ui);
-    let mut hit = r.switch(ui, &icons::DISCORD, "Discord status", "Shows what you’re listening to on your Discord profile", &mut s.discord_rpc);
+    // The account it shows on, as soon as Discord has said which that is.
+    app.meet_discord();
+    let who = app.discord_account.clone();
+    let top = r.y;
+    let line = who.as_ref().map(|a| tf("Shows on {0}'s profile what you're listening to", &[&a.name]));
+    let mut hit = r.switch(ui, if who.is_some() { &icons::NOTHING } else { &icons::DISCORD }, "Discord status", line.as_deref().unwrap_or("Shows what you’re listening to on your Discord profile"), &mut s.discord_rpc);
+    if let Some(a) = who {
+        let b = rect(r.x + 19.0, (top + r.y) / 2.0 - 18.0, 36.0, 36.0);
+        crate::screens::cover(app, ui, Some(&a.picture), b, 18.0);
+        // Whether it's on right now.
+        let c = (b.right() - 4.5, b.bottom() - 4.5);
+        let lit = ui.glide(id("discord on"), if s.discord_rpc { 1.0 } else { 0.0 }, 240.0);
+        ui.g.circle(c.0, c.1, 7.5, p.floor);
+        ui.g.circle(c.0, c.1, 5.0, p.faint.mix(Color::hex(0xFF35C46A), lit));
+    }
     let on = s.discord_rpc;
     for (icon, title, about, v) in [
         (&icons::NOTE, "Show the song", "The title and artist", &mut s.discord_show_song),
-        (&icons::PICTURE, "Show the album cover", "Off (or with the song hidden), just Yesify’s icon", &mut s.discord_show_cover),
+        (&icons::PICTURE, "Show the album cover", "Off (or with the song hidden), just Yield’s icon", &mut s.discord_show_cover),
         (&icons::CLOCK, "Show the progress", "How far into the song you are, as a bar with the time", &mut s.discord_show_progress),
         (&icons::ALBUM, "Show the album", "Its name, under the artist", &mut s.discord_show_album),
-        (&icons::LINK, "Buttons", "Links to the song and to Yesify. Discord shows them to others, not to you", &mut s.discord_buttons),
+        (&icons::ARTIST, "Show the artist's picture", "Small, in the corner of the cover. Off, Yield's icon is there", &mut s.discord_show_artist),
+        (&icons::LINK, "Buttons", "Links to the song and to Yield. Discord shows them to others, not to you", &mut s.discord_buttons),
         (&icons::PAUSE, "Stay while paused", "Off, it goes away until the music plays again", &mut s.discord_while_paused),
     ] {
         hit |= r.only(ui, on).switch(ui, icon, title, about, v);
@@ -1658,7 +2042,7 @@ fn storage(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
     let moved = crate::place::moved_to();
     let (a, b) = (if moved.is_some() { ui.small_width(t("Move back"), false) + 8.0 } else { 0.0 }, ui.small_width(t("Choose a folder…"), true));
-    let (right, mid) = r.row(ui, &icons::STORAGE, "Keep it all somewhere else", "Downloads, your files and the song cache move to a folder or drive of your choice, and Yesify starts again", a + b);
+    let (right, mid) = r.row(ui, &icons::STORAGE, "Keep it all somewhere else", "Downloads, your files and the song cache move to a folder or drive of your choice, and Yield starts again", a + b);
     if moved.is_some() && ui.small(id("move back"), t("Move back"), None, rect(right - b - a, mid - 18.0, a - 8.0, 36.0), false, false) {
         app.move_storage(None);
     }
@@ -1700,6 +2084,7 @@ fn legal(name: &str, text: &str) {
 
 fn about(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let p = ui.p;
+    emblem(ui, r);
     r.card(ui);
     crate::update::settings(app, ui, r);
     let mut on = app.set.show_stats;
@@ -1707,31 +2092,78 @@ fn about(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         app.set.show_stats = on;
         app.save_settings();
     }
+    if r.button(ui, &icons::SPARKLE, "The welcome tour", "What Yield can do, in slow previews", (Some(&icons::PLAY), "Watch it")) {
+        crate::welcome::open(app);
+    }
     r.card(ui);
-    ui.g.mark(rect(r.x + 21.0, r.y + 18.0, 44.0, 40.0), p.accent);
-    ui.g.text("Yield", rect(r.x + 81.0, r.y + 12.0, 300.0, 30.0), &Font { display: true, ..Font::new(20.0, 800) }, p.text);
-    ui.g.text(&format!("{} {}", t("Version"), crate::update::VERSION), rect(r.x + 81.0, r.y + 41.0, 300.0, 18.0), &Font::new(12.5, 500), p.subtle);
-    r.y += 72.0;
+    r.y += 9.0;
     for w in [
-        t("A native music player for Windows. No account, no ads, unlimited skips, and nothing you play leaves this PC."),
-        "Music: YouTube Music and YouTube. Imports read Spotify's and Deezer's public pages. Charts: Apple Music.",
+        "Music: YouTube Music. Imports read the public pages of Spotify, Apple Music, YouTube Music, Amazon Music, SoundCloud and Deezer. Charts: Apple Music.",
         "Lyrics: NetEase Cloud Music (word by word), LRCLIB and YouTube Music.",
         "Copyright © 2026 YesD3v. All rights reserved. Under the Yield License 3.0: look at the code and change it for yourself, but don't publish, rebrand or sell it. With absolutely no warranty.",
     ] {
         r.words(ui, w, 21.0, 0.0, p.subtle);
         r.y += 9.0;
     }
-    let mut x = r.x + 21.0;
-    for (n, (icon, words)) in [(&icons::DOCS, "License"), (&icons::DOCS, "Third-party notices"), (&icons::OPEN, "Open the log")].into_iter().enumerate() {
+}
+
+/// Yield's own card: black, with its mark all over, turned by 45 degrees so that each one's arm reaches into the next.
+fn emblem(ui: &mut Ui, r: &mut Rows) {
+    const HIGH: f32 = 276.0;
+    r.rise(ui);
+    let b = rect(r.x, r.y, r.w, HIGH);
+    let white = |a: f32| Color::rgb(1.0, 1.0, 1.0).alpha(a);
+    ui.g.fill(b, 18.0, Color::hex(0xFF060606));
+    ui.g.push_round(b, 18.0, 1.0);
+    // The mark is 172 by 158 in its own size; an arm fits into the hollow of the next one 152 further on.
+    let k = 0.36;
+    let step = 153.0 * k;
+    let turn = std::f32::consts::FRAC_PI_4;
+    let (cx, cy) = b.mid();
+    for i in -16i32..=16 {
+        for j in -16i32..=16 {
+            // Three ways: straight up, and to both sides of straight down.
+            let (gx, gy) = ((i as f32) * step * 0.866, (j as f32) * step + (i as f32) * step * 0.5);
+            let (x, y) = (cx + gx * turn.cos() - gy * turn.sin(), cy + gx * turn.sin() + gy * turn.cos());
+            if x < b.x - 40.0 || x > b.right() + 40.0 || y < b.y - 40.0 || y > b.bottom() + 40.0 {
+                continue;
+            }
+            // Around the pointer they light up.
+            let near = (1.0 - (ui.mouse.0 - x).hypot(ui.mouse.1 - y) / 130.0).max(0.0);
+            let lit = if b.has(ui.mouse.0, ui.mouse.1) { near * near } else { 0.0 };
+            ui.g.push_move(turned(45.0, x, y));
+            // (Its middle, not that of its box, is what it turns round.)
+            ui.g.mark(rect(x - 86.0 * k, y - 94.0 * k, 172.0 * k, 158.0 * k), Color::hex(0xFF1A1A1B).mix(Color::hex(0xFF4A4A4E), lit));
+            ui.g.pop_move();
+        }
+    }
+    // Dark behind the words.
+    let black = |a: f32| Color::rgb(0.02, 0.02, 0.02).alpha(a);
+    ui.g.fill_fade(b, 0.0, (b.x, 0.0), (b.right(), 0.0), &[(0.0, black(0.86)), (0.45, black(0.62)), (0.85, black(0.0)), (1.0, black(0.0))]);
+    ui.g.fill_fade(b, 0.0, (0.0, b.y), (0.0, b.bottom()), &[(0.0, black(0.0)), (0.55, black(0.1)), (1.0, black(0.75))]);
+    ui.g.pop_layer();
+    ui.g.edge(b, 18.0, 1.0, white(0.09));
+    ui.g.mark(rect(b.x + 28.0, b.y + 28.0, 48.0, 44.0), white(1.0));
+    ui.g.text("Yield", rect(b.x + 25.0, b.y + 84.0, 400.0, 60.0), &Font { stretch: 1.24, ..Font::heading(42.0) }, white(1.0));
+    ui.g.text(&format!("{} {}", t("Version"), crate::update::VERSION), rect(b.x + 28.0, b.y + 137.0, 300.0, 18.0), &Font::new(13.0, 600), white(0.75));
+    ui.g.text(t("A native music player. No ads, unlimited skips, and nothing you play leaves this PC."), rect(b.x + 28.0, b.y + 159.0, 440.0, 40.0), &Font::new(13.0, 500).wrap(2), white(0.6));
+    let was = std::mem::replace(&mut ui.p, ui.dark);
+    let mut x = b.x + 28.0;
+    for (n, (icon, words)) in [(&icons::GLOBE, "Website"), (&icons::DOCS, "License"), (&icons::DOCS, "Third-party notices"), (&icons::OPEN, "Open the log")].into_iter().enumerate() {
         let w = ui.small_width(t(words), true);
-        if ui.small(id(("about", n)), t(words), Some(icon), rect(x, r.y + 6.0, w, 36.0), false, false) {
+        let at = rect(x, b.bottom() - 24.0 - 36.0, w, 36.0);
+        ui.g.fill(at, 12.0, Color::hex(0xFF1D1D1F));
+        if ui.small(id(("about", n)), t(words), Some(icon), at, false, false) {
             match n {
-                0 => legal("Yield license.txt", concat!(include_str!("../LICENSE"), "\n\n\n", include_str!("../NOTICE.md"))),
-                1 => legal("Yield third-party notices.txt", include_str!("../THIRD-PARTY-NOTICES.txt")),
+                0 => crate::win::open("https://yesd3v.github.io/yield/"),
+                1 => legal("Yield license.txt", concat!(include_str!("../LICENSE"), "\n\n\n", include_str!("../NOTICE.md"))),
+                2 => legal("Yield third-party notices.txt", NOTICES),
                 _ => crate::win::open(&store::LOCAL.join("logs").join("yield.log").to_string_lossy()),
             }
         }
         x += w + 8.0;
     }
-    r.y += 54.0;
+    ui.p = was;
+    r.settle(ui);
+    r.y += HIGH + 14.0;
 }

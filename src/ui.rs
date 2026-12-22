@@ -165,9 +165,11 @@ impl Edit {
 }
 
 pub struct Ui {
-    pub g: Gfx,
+    pub g: Card,
     pub p: Palette,
     /// The dark palette, for what stays dark in the light theme.
+    /// What small things that float are made of: the look's own color, dark or light enough to read on.
+    pub tint: Color,
     pub dark: Palette,
     pub w: f32,
     pub h: f32,
@@ -200,6 +202,7 @@ pub struct Ui {
     /// Or one after this many seconds.
     pub soon: Option<f64>,
     wheel: (f32, f32),
+    rolled: f32,
     pub keys: Vec<Press>,
     pub focus: Option<Id>,
     pub cursor: Cursor,
@@ -214,16 +217,21 @@ pub struct Ui {
     pub sizes: HashMap<Id, f32>,
     /// Whether something was on, and since when.
     turns: HashMap<Id, (bool, f64, u64)>,
+    opened: HashMap<Id, (u64, f64, u64, bool)>,
     /// The button that was clicked once and asks "Sure?", and since when.
     asking: Option<(Id, f64)>,
+    /// Icons that can turn into others: what each was, what it is, since when, and when it was last drawn.
+    icons: HashMap<Id, (Icon, Icon, f64, u64)>,
+    fades: Vec<bool>,
 }
 
 impl Ui {
-    pub fn new(g: Gfx) -> Ui {
+    pub fn new(g: impl Into<Card>) -> Ui {
         let p = palette(false, false, Color::default());
         Ui {
-            g,
+            g: g.into(),
             p,
+            tint: Color::hex(0xFF1A1A1E),
             dark: p,
             w: 0.0,
             h: 0.0,
@@ -252,6 +260,7 @@ impl Ui {
             busy: false,
             soon: None,
             wheel: (0.0, 0.0),
+            rolled: 0.0,
             keys: vec![],
             focus: None,
             cursor: Cursor::Arrow,
@@ -264,6 +273,9 @@ impl Ui {
             sizes: HashMap::new(),
             asking: None,
             turns: HashMap::new(),
+            opened: HashMap::new(),
+            icons: HashMap::new(),
+            fades: vec![],
         }
     }
 
@@ -334,6 +346,11 @@ impl Ui {
         self.right = self.over(&[Hit::Click]);
     }
 
+    /// How far the wheel turned since the last frame.
+    pub fn wheel_now(&self) -> f32 {
+        self.rolled
+    }
+
     pub fn turn_wheel(&mut self, dx: f32, dy: f32) {
         self.wheel.0 += dx;
         self.wheel.1 += dy;
@@ -366,8 +383,10 @@ impl Ui {
         self.g.tick(self.now, self.dt, live);
         self.hits.clear();
         self.groups.clear();
+        self.fades.clear();
         self.clips = vec![rect(0.0, 0.0, w, h)];
         self.tip = None;
+        self.rolled = self.wheel.1;
         if self.wheel != (0.0, 0.0) {
             // To the topmost thing that scrolls that way.
             for (id, r, kind) in self.before.iter().rev() {
@@ -396,8 +415,8 @@ impl Ui {
             self.slide_end();
         }
         self.draw_tip();
-        self.busy |= self.g.moving;
-        if let Some(s) = self.g.wake {
+        self.busy |= self.g.tickers.moving;
+        if let Some(s) = self.g.tickers.wake {
             self.later(s + 0.002);
         }
         std::mem::swap(&mut self.before, &mut self.hits);
@@ -414,6 +433,7 @@ impl Ui {
             self.moves.retain(|_, (_, used)| now - *used < 600);
             self.slides.retain(|_, s| now - s.used < 600);
             self.turns.retain(|_, t| now - t.2 < 600);
+            self.icons.retain(|_, t| now - t.3 < 600);
         }
         // Something new may be under a resting pointer.
         if self.active.is_none() && self.over(&[Hit::Click]) != self.hot {
@@ -438,6 +458,18 @@ impl Ui {
             self.busy = true;
         }
         v
+    }
+
+    /// For how many seconds `i` has shown `what`, counted from when it came up or changed, and whether it went on to a
+    /// higher number by that.
+    pub fn since(&mut self, i: Id, what: u64) -> (f64, bool) {
+        let (now, frame) = (self.now, self.frame);
+        let o = self.opened.entry(i).or_insert((what, now, frame, true));
+        if o.0 != what || frame - o.2 > 4 {
+            *o = (what, now, frame, frame - o.2 > 4 || what > o.0);
+        }
+        o.2 = frame;
+        (now - o.1, o.3)
     }
 
     /// For how many seconds something has been on (or off) while it could be seen; very long if it was when it came up.
@@ -765,6 +797,28 @@ impl Ui {
         self.busy = true;
     }
 
+    /// What scrolls in `view` fades out where there's more of it; call it after `scroll`, and `unfade` once it's drawn.
+    pub fn fade(&mut self, id: Id, view: Rect) {
+        self.fade_by(id, view, 34.0);
+    }
+
+    pub fn fade_by(&mut self, id: Id, view: Rect, long: f32) {
+        let s = self.scrolls.get(&id).copied().unwrap_or_default();
+        let far = |d: f32| long.min(view.h * 0.2) * (d / 40.0).clamp(0.0, 1.0);
+        let (above, below) = (far(s.at), far(s.max - s.at));
+        let on = above > 0.5 || below > 0.5;
+        if on {
+            self.g.push_fade(view, false, above, below);
+        }
+        self.fades.push(on);
+    }
+
+    pub fn unfade(&mut self) {
+        if self.fades.pop() == Some(true) {
+            self.g.pop_layer();
+        }
+    }
+
     pub fn scrollbar(&mut self, id: Id, view: Rect) {
         let Some(s) = self.scrolls.get(&id).copied().filter(|s| s.max > 1.0) else { return };
         let track = rect(view.right() - 10.0, view.y + 12.0, 10.0, view.h - 24.0);
@@ -799,6 +853,51 @@ impl Ui {
         true
     }
 
+    /// An icon that turns into the next one when it changes: the old one shrinks away while the new one grows out of it.
+    /// Speakers and check marks do it in their own way.
+    pub fn morph(&mut self, i: Id, icon: &Icon, r: Rect, size: f32, c: Color) {
+        if [icons::VOLUME, icons::VOLUME_LOW, icons::MUTED].contains(icon) {
+            return crate::marks::speaker(self, i, r, size, if *icon == icons::MUTED { 0 } else if *icon == icons::VOLUME_LOW { 1 } else { 2 }, c);
+        }
+        const LONG: f64 = 0.34;
+        let (now, frame) = (self.now, self.frame);
+        let s = self.icons.entry(i).or_insert((*icon, *icon, now - 10.0, frame));
+        if frame - s.3 > 4 {
+            *s = (*icon, *icon, now - 10.0, frame); // it was out of sight
+        }
+        s.3 = frame;
+        if s.1 != *icon {
+            *s = (s.1, *icon, now, frame);
+        }
+        let (old, t) = (s.0, ((now - s.2) / LONG) as f32);
+        if t >= 1.0 {
+            return self.g.icon(icon, r, size, c);
+        }
+        self.busy = true;
+        // An outline that fills up stays where it is.
+        let same = !old.stroke.is_empty() && old.stroke == icon.fill || !old.fill.is_empty() && old.fill == icon.stroke;
+        let (x, y) = r.mid();
+        let gone = ease_out(t / 0.6);
+        if gone < 1.0 {
+            self.g.push_move(scaled(if same { 1.0 } else { 1.0 - 0.5 * gone }, x, y));
+            self.g.push_move(turned(if same { 0.0 } else { 40.0 * gone }, x, y));
+            self.g.icon(&old, r, size, c.fade(1.0 - gone));
+            self.g.pop_move();
+            self.g.pop_move();
+        }
+        if *icon == icons::CHECK {
+            return crate::marks::check(&mut self.g, r, size, (t - 0.15) / 0.85, c);
+        }
+        let come = ((t - 0.2) / 0.8).clamp(0.0, 1.0);
+        let (u, over) = (1.0 - come, 1.7);
+        let back = 1.0 - u * u * ((over + 1.0) * u - over); // a little too far, and back
+        self.g.push_move(scaled(if same { 1.0 } else { 0.5 + 0.5 * back }, x, y));
+        self.g.push_move(turned(if same { 0.0 } else { -40.0 * (1.0 - ease_out(come)) }, x, y));
+        self.g.icon(icon, r, size, c.fade(ease_out(come)));
+        self.g.pop_move();
+        self.g.pop_move();
+    }
+
     /// An icon to click; `on` lights it up in the accent color.
     pub fn icon_button(&mut self, i: Id, icon: &Icon, r: Rect, size: f32, tip: &str, on: bool) -> bool {
         self.icon_button_in(i, icon, r, size, tip, if on { self.p.accent } else { self.p.subtle }, r.h / 2.0)
@@ -811,7 +910,7 @@ impl Ui {
         let moved = self.give(i, &got, r);
         if self.groups.last().is_some_and(|g| g.buttons) { self.light(i, r, radius, got.hover) } else { self.g.fill(r, radius, p.hover.fade(h)) }
         let c = if color == p.subtle { p.subtle.mix(p.text, h) } else { color };
-        self.g.icon(icon, r, size, c);
+        self.morph(i ^ 0x1C0, icon, r, size, c);
         if moved {
             self.g.pop_move();
         }
@@ -830,12 +929,36 @@ impl Ui {
         self.g.fill(r, 12.0, p.chip);
         self.g.fill(r, 12.0, p.hover.fade(h));
         self.pane_edge(r, 12.0);
-        self.g.icon(icon, r, 16.0, if on { p.accent } else { p.text });
+        self.morph(i ^ 0x1C0, icon, r, 16.0, if on { p.accent } else { p.text });
         if moved {
             self.g.pop_move();
         }
         if got.hover && !tip.is_empty() {
             self.tip(i, r, tip);
+        }
+        got.clicked
+    }
+
+    /// An arrow that floats over a row of tiles, `v` of the way there.
+    pub fn arrow(&mut self, i: Id, icon: &Icon, r: Rect, v: f32) -> bool {
+        let got = self.press(i, r);
+        let h = self.glide(i, if got.hover { 1.0 } else { 0.0 }, 160.0);
+        let p = self.p;
+        let moved = self.give(i, &got, r);
+        self.g.shadow(r, 12.0, 14.0, 4.0, if p.light { 0.16 } else { 0.42 } * v);
+        self.g.fill(r, 12.0, self.tint.alpha(0.94).fade(v));
+        if p.glass {
+            self.g.fill(r, 12.0, p.chip.mix(p.hover, h).fade(v));
+            let e: Vec<_> = p.edge().into_iter().map(|(at, c)| (at, c.fade(v))).collect();
+            self.g.edge_fade(r, 12.0, &e);
+            self.g.icon(icon, r, 14.0, p.text.fade(v));
+        } else {
+            self.g.fill(r, 12.0, p.accent.fade(h * v));
+            self.g.edge(r, 12.0, 1.0, p.accent.fade(0.3 * (1.0 - h) * v));
+            self.g.icon(icon, r, 14.0, p.accent.mix(p.on_accent, h).fade(v));
+        }
+        if moved {
+            self.g.pop_move();
         }
         got.clicked
     }
@@ -1049,6 +1172,29 @@ impl Ui {
         out
     }
 
+    /// A box for a link: its icon turns into a check mark if it's one that works, and into a cross if it isn't.
+    pub fn input_link(&mut self, i: Id, r: Rect, e: &mut Edit, hint: &str, size: f32, good: Option<bool>) -> (bool, bool) {
+        const NONE: Icon = Icon { stroke: "", fill: "", mirror: false, weight: 2.0 };
+        let out = self.input(i, r, e, hint, size, Some(&NONE));
+        let yes = self.glide(id((i, "yes")), if good == Some(true) { 1.0 } else { 0.0 }, if good == Some(true) { 420.0 } else { 160.0 });
+        let no = self.glide(id((i, "no")), if good == Some(false) { 1.0 } else { 0.0 }, if good == Some(false) { 380.0 } else { 160.0 });
+        let b = rect(r.x + 8.0, r.y, size * 2.0, r.h);
+        let (lime, red) = if self.p.light { (Color::hex(0xFF4C9A0A), Color::hex(0xFFD92C3C)) } else { (Color::hex(0xFFB4F03C), Color::hex(0xFFFF4D5E)) };
+        // The link folds up on itself, and the mark is written out of what's left of it.
+        let left = 1.0 - (yes.max(no) * 1.8).min(1.0);
+        if left > 0.01 {
+            let (x, y) = b.mid();
+            self.g.push_move(turned(70.0 * (1.0 - left), x, y));
+            self.g.push_move(scaled(0.35 + 0.65 * left, x, y));
+            self.g.icon(&crate::icons::LINK, b, size, self.p.subtle.fade(left));
+            self.g.pop_move();
+            self.g.pop_move();
+        }
+        crate::marks::check(&mut self.g, b, size, (yes - 0.25) / 0.75, lime);
+        crate::marks::cross(&mut self.g, b, size, (no - 0.25) / 0.75, red);
+        out
+    }
+
     /// A box to type in. Returns whether the words changed, and whether Enter was pressed.
     pub fn input(&mut self, i: Id, r: Rect, e: &mut Edit, hint: &str, size: f32, icon: Option<&Icon>) -> (bool, bool) {
         let got = self.hit(i, r);
@@ -1228,8 +1374,9 @@ impl Ui {
     }
 
     pub fn note(&mut self, r: Rect, radius: f32, size: f32) {
-        let p = self.p;
-        self.g.fill(r, radius, p.raised);
-        self.g.icon(&icons::NOTE, r, size, p.faint);
+        // Only light and shadow of what's under it, so it fits any page's color.
+        let ink = self.p.text;
+        self.g.fill_fade(r, radius, (r.x, r.y), (r.right(), r.bottom()), &[(0.0, ink.alpha(0.13)), (1.0, ink.alpha(0.05))]);
+        self.g.icon(&icons::TUNES, r, size * 1.12, ink.alpha(0.42));
     }
 }

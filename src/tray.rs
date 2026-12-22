@@ -29,7 +29,7 @@ pub struct Tray {
     pub done: bool,
 }
 
-const ITEMS: [(&Icon, &str); 3] = [(&icons::OPEN, "Open Yesify"), (&icons::MINI, "Miniplayer"), (&icons::SETTINGS, "Settings")];
+const ITEMS: [(&Icon, &str); 3] = [(&icons::OPEN, "Open Yield"), (&icons::MINI, "Miniplayer"), (&icons::SETTINGS, "Settings")];
 
 fn player_height(app: &App) -> f32 {
     if app.current.is_some() { PAD + 56.0 + 12.0 + 16.0 + 16.0 + 8.0 + 42.0 + 14.0 } else { PAD + 44.0 + 12.0 }
@@ -180,7 +180,7 @@ fn choose(app: &mut App, m: &mut Tray, n: usize) {
         0 => app.actions.push(WindowAction::Show),
         1 => app.mini = !app.mini,
         2 => {
-            (app.overlay, app.cinema) = (Overlay::Settings, false);
+            (app.overlay, app.cinema, app.settings_page) = (Overlay::Settings, false, "you".into());
             app.actions.push(WindowAction::Show);
         }
         _ => app.actions.push(WindowAction::Quit),

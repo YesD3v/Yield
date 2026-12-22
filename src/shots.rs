@@ -1,0 +1,275 @@
+// SPDX-FileCopyrightText: 2026 YesD3v
+// SPDX-License-Identifier: LicenseRef-Yield-1.0
+
+//! Pictures of the screens, without a window: for tests.
+
+use crate::app::{self, App, Overlay, View};
+use crate::gfx::{self, Gfx};
+use crate::mini::{self, Mini};
+use crate::screens::{self, Stage};
+use crate::ui::Ui;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+/// Draws a screen without a window and saves it. `steps` is what to do first, one after the other.
+pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
+    let mut app = App::new();
+    let mut ui = Ui::new(Gfx::new().expect("graphics"));
+    let mut stage = Stage::default();
+    let mut frames = |app: &mut App, ui: &mut Ui, stage: &mut Stage, most: Duration| {
+        let since = Instant::now();
+        let mut quiet = 0;
+        let mut last = None;
+        while since.elapsed() < most && quiet < 45 {
+            app.run_tasks();
+            app.tick();
+            ui.begin(w as f32 / scale, h as f32 / scale);
+            last = Some(render(app, ui, stage, w, h, scale));
+            let waits = app::RUNNING.load(Ordering::SeqCst) > 0 || app.images.pending > 0;
+            quiet = if waits { 0 } else { quiet + 1 };
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        last
+    };
+    let mut last = frames(&mut app, &mut ui, &mut stage, Duration::from_secs(25));
+    for s in steps {
+        let (what, with) = s.split_once('=').unwrap_or((s, ""));
+        match what {
+            // In the middle of a movement, this many milliseconds after the step before.
+            "soon" => {
+                last = frames(&mut app, &mut ui, &mut stage, Duration::from_millis(with.parse().unwrap_or(60))).or(last);
+                break;
+            }
+            "library" => app.go(View::Library),
+            "explore" => app.go(View::Explore),
+            "liked" => app.go(View::Liked),
+            "artist" => app.go(View::NamedArtist(with.into())),
+            "album" => {
+                let (a, b) = with.split_once('|').unwrap_or((with, ""));
+                app.go(View::Named(a.into(), b.into()));
+            }
+            "link" => {
+                app.import.set(with);
+                app.import();
+            }
+            "paste" => app.import.set(with),
+            "alone" => app.pretend_alone(),
+            "offline" => app.go(View::Downloads),
+            "bare" => app.bare = true,
+            "silent" => app.current = None,
+            "new" => app.edit_playlist(None, vec![]),
+            "edit" => {
+                let id = app.playlists.iter().find(|p| p.name.contains(with)).map(|p| p.id.clone());
+                app.edit_playlist(id, vec![]);
+            }
+            "account" => app.discord_account = Some(crate::discord::Account { name: "nelly".into(), picture: "https://cdn.discordapp.com/embed/avatars/5.png".into() }),
+            "playlist" => {
+                if let Some(p) = app.playlists.iter().find(|p| p.name.contains(with)).map(|p| p.id.clone()) {
+                    app.go(View::Mine(p));
+                }
+            }
+            "search" => {
+                app.open_search();
+                app.search.edit.set(with);
+                app.search_changed();
+            }
+            "settings" => {
+                app.overlay = Overlay::Settings;
+                app.settings_page = if with.is_empty() { "you".into() } else { with.into() };
+            }
+            "cinema" => app.cinema = true,
+            "tour" => (app.overlay, app.tour) = (Overlay::Welcome, {
+                let (page, ahead) = with.split_once(',').unwrap_or((with, "0"));
+                Some(crate::welcome::Tour::at(page.parse().unwrap_or(0), ahead.parse().unwrap_or(0.0)))
+            }),
+            "queue" => (app.set.show_queue, app.set.show_lyrics) = (true, false),
+            "lyrics" => (app.set.show_queue, app.set.show_lyrics) = (false, true),
+            "at" => app.seek(with.parse().unwrap_or(0.0)),
+            "look" => {
+                app.set.look = with.into();
+                app.reload_look();
+            }
+            "light" => app.set.light_mode = "light".into(),
+            "releases" => app.go(View::Releases),
+            "scroll" => {
+                // How far down the topmost thing under the mouse goes, at once.
+                ui.turn_wheel(0.0, with.parse().unwrap_or(0.0));
+            }
+            "not" => {
+                if let Some(i) = app.home.sections.iter().flat_map(|s| &s.items).find(|i| i.title == with).cloned() {
+                    if let Some(app::Item::More(_, _, f)) = app.not_tile(&i) {
+                        if let Some(app::Item::Do(_, _, act)) = f(&mut app).into_iter().next() {
+                            act(&mut app);
+                        }
+                    }
+                }
+            }
+            "review" => {
+                let name = with.to_string();
+                let songs = app.every_song().into_iter().filter(|s| s.spotify_id.is_some()).take(6).collect();
+                app.check_songs(name, songs, false);
+            }
+            // Three songs of an import to go through; "yes" and "no" are its buttons.
+            "doubts" => {
+                let songs: Vec<_> = app.every_song().into_iter().filter(|s| s.duration > 0.0 && s.artist.contains(with)).take(3).collect();
+                app.doubtful = songs.into_iter().enumerate().map(|(n, s)| {
+                    let one = |i: usize, by: f64, end: &str, music| crate::yt::Candidate { id: format!("{n}{i}"), title: format!("{}{end}", s.title), artists: s.artist.clone(), duration: s.duration + by, explicit: s.is_explicit, music, image: crate::links::cover(&s) };
+                    let choices = vec![one(0, 0.4, "", true), one(1, 23.0, " (Live)", false), one(2, -31.0, " (Radio Edit)", true), one(3, 2.6, " (Official Video)", false)];
+                    app::Doubtful { why: format!("{} s longer", 23), pick: Some(format!("{n}{}", n % 2)), choices: choices.into_iter().take(4 - n).collect(), song: s, settled: false }
+                }).collect();
+                app.review_note = "3 of the 48 songs in “Late trains” may not be the right ones.".into();
+                app.overlay = Overlay::Review;
+            }
+            // Listens to the first one found, without a sound, and says what the music and the sample do.
+            "try" => {
+                app.set_volume(0.0);
+                let say = |app: &App, what: &str| println!("{what}: music {} at {:.1}, sample {:?} at {:.3}", app.player_on(), app.position(), app.sample.id, app.sample_at());
+                if with == "on" {
+                    app.toggle_play();
+                    let since = Instant::now();
+                    while (!app.player_on() || app.position() < 0.5) && since.elapsed().as_secs() < 20 {
+                        app.run_tasks();
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    say(&app, "before");
+                }
+                if let Some(c) = app.wrong.choices.get(1).cloned() {
+                    app.try_song(&c);
+                    say(&app, "asked");
+                    for _ in 0..400 {
+                        app.run_tasks();
+                        app.tick();
+                        std::thread::sleep(Duration::from_millis(20));
+                        if app.sample_at() > 0.0 && !app.sample.busy { break }
+                    }
+                    let at = app.sample_at();
+                    std::thread::sleep(Duration::from_millis(1500));
+                    say(&app, if app.sample_at() > at { "plays on" } else { "STUCK" });
+                }
+                last = frames(&mut app, &mut ui, &mut stage, Duration::from_millis(500)).or(last);
+                if with == "on" {
+                    app.overlay = Overlay::None;
+                    app.tick();
+                    std::thread::sleep(Duration::from_millis(400));
+                    say(&app, "closed");
+                }
+            }
+            // Made-up lines, with the words as sources may send them.
+            "longlines" => {
+                let word = |t: &str, a: f64, b: f64| crate::lyrics::Word { text: t.into(), start: a, end: b };
+                let at = app.position();
+                let line = |t: f64, words: Vec<crate::lyrics::Word>| crate::lyrics::Line { time: Some(t), end: t + 4.0, text: words.iter().map(|w| w.text.as_str()).collect::<String>(), words, word_timed: true, ..Default::default() };
+                let front = "Paper boats are sailing over quiet rooftops tonight".split(' ').enumerate().map(|(i, w)| word(&if i > 0 { format!(" {w}") } else { w.into() }, at - 2.0 + i as f64 * 0.5, at - 1.5 + i as f64 * 0.5)).collect();
+                let one = vec![word("Every lamp along the harbor hums a slow and silver tune", at + 4.0, at + 8.0)];
+                let none = vec![word("\u{591c}\u{306e}\u{6d77}\u{306b}\u{6d6e}\u{304b}\u{3076}\u{7d19}\u{306e}\u{8239}\u{306f}\u{9759}\u{304b}\u{306a}\u{5c4b}\u{6839}\u{306e}\u{4e0a}\u{3092}\u{884c}\u{304f}", at + 8.0, at + 12.0)];
+                app.lyrics = vec![crate::lyrics::Lyrics { from: "a test".into(), kind: 0, lines: crate::lyrics::ready(vec![line(at - 2.0, front), line(at + 4.0, one), line(at + 8.0, none)]) }];
+                app.lyrics_pick = 0;
+            }
+            "yes" => app.review_out = Some(true),
+            "no" => app.review_out = Some(false),
+            "others" => if let Some(s) = app.current.clone() { app.find_others(&s) },
+            "coversize" => app.set.cinema_cover = with.parse().unwrap_or(75.0),
+            "overlay" => app.overlay = if with == "review" { Overlay::Review } else { Overlay::Wrong },
+            "move" => app.move_storage((with != "back").then(|| with.into())),
+            "theme" => app.theme_edit = Some(app::ThemeEdit { main: [210.0, 0.7, 0.9], second: [280.0, 0.5, 0.3], ..Default::default() }),
+            "sort" => app.library_filter = with.parse().unwrap_or(0),
+            "pretend" => app.pretend = true,
+            "busy" => { app.working(with); }
+            "done" => app.done(with),
+            "bad" => app.fail(with, "a test"),
+            "update" => app.pretend_update(with),
+            "panel" => (app.cinema_look, app.cinema_sound) = (true, with == "sound"),
+            "sound" => app.sound_open = with != "off",
+            "style" => {
+                crate::sound::set_style(&mut app.set, with);
+                app.apply_sound();
+            }
+            "orbit" => app.set.orbit = true,
+            "closed" => (app.set.show_queue, app.set.show_lyrics) = (false, false),
+            "words" => (app.lyrics, app.lyrics_busy) = (vec![], with == "late"),
+            "mix" => app.go(View::Mix(with.into())),
+            "stats" => app.set.show_stats = true,
+            "menu" => {
+                if let Some(s) = app.current.clone() {
+                    let items = app.song_menu(&s, None);
+                    app.show_menu((300.0, 300.0), items);
+                }
+            }
+            "wide" => app.set.sidebar_collapsed = false,
+            "mouse" => {
+                let (x, y) = with.split_once(',').unwrap_or(("0", "0"));
+                ui.mouse_move(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+            }
+            "click" => {
+                ui.mouse_down(false);
+                ui.mouse_up();
+            }
+            "right" => ui.right_click(),
+            "wheel" => ui.turn_wheel(0.0, with.parse().unwrap_or(0.0)),
+            _ => eprintln!("what's {what}?"),
+        }
+        if steps.last().is_some_and(|l| l.starts_with("soon=")) && std::ptr::eq(s, &steps[steps.len() - 2]) {
+            continue;
+        }
+        last = frames(&mut app, &mut ui, &mut stage, Duration::from_secs(25)).or(last);
+    }
+    if let Some(p) = last {
+        gfx::save_png(&p, path).expect("a picture");
+    }
+}
+
+/// The miniplayer, as a picture: "basic", "lyrics" and "legacy" are its presets, "Name=json" is a setting, "over" and
+/// "ghost" is the pointer on it. What's behind it is seen where it's clear.
+pub fn shot_mini(path: &str, w: u32, h: u32, steps: &[String]) {
+    let mut app = App::new();
+    app.mini = true;
+    app.pretend = steps.iter().any(|s| s == "pretend");
+    for s in steps {
+        match s.split_once('=') {
+            Some((name, value)) => {
+                let mut all = serde_json::to_value(&app.set).expect("settings");
+                all[name] = serde_json::from_str(value).expect("json");
+                app.set = serde_json::from_value(all).expect("settings");
+            }
+            None if s == "bare" => app.bare = true,
+            None if ["basic", "lyrics", "legacy"].contains(&s.as_str()) => mini::preset(&mut app.set, s),
+            None => {}
+        }
+    }
+    let mut ui = Ui::new(Gfx::new().expect("graphics"));
+    let has = |what: &str| steps.iter().any(|s| s == what);
+    // Once on black and once on white: together they say how clear each point is.
+    let plain = if has("black") { Some(0xFF000000) } else if has("white") { Some(0xFFFFFFFF) } else { None };
+    let k = if plain.is_some() { 2.0 } else { 1.5 };
+    let mut m = Mini::default();
+    (m.over, m.ghost) = (has("over"), has("ghost"));
+    let since = Instant::now();
+    let mut quiet = 0;
+    let mut last = None;
+    while since.elapsed() < Duration::from_secs(20) && quiet < 60 {
+        app.run_tasks();
+        let (fw, fh) = (app.set.mini_width as f32, app.set.mini_height as f32 + m.want);
+        m.room = m.want;
+        ui.begin(fw, fh);
+        let target = ui.g.shot_begin(w, h, k);
+        let (tw, th) = (w as f32 / k, h as f32 / k);
+        ui.g.fill_fade(gfx::rect(0.0, 0.0, tw, th), 0.0, (0.0, 0.0), (tw, th), &[(0.0, gfx::Color::hex(plain.unwrap_or(0xFF5B7FA6))), (0.5, gfx::Color::hex(plain.unwrap_or(0xFFD9C7B0))), (1.0, gfx::Color::hex(plain.unwrap_or(0xFF3C5A44)))]);
+        ui.g.push_move(gfx::moved(((tw - fw) / 2.0).round(), ((th - fh) / 2.0).round()));
+        mini::draw(&mut app, &mut ui, &mut m);
+        ui.g.pop_move();
+        ui.end();
+        last = Some(ui.g.shot_end(target, w, h));
+        quiet = if app::RUNNING.load(Ordering::SeqCst) > 0 || app.images.pending > 0 { 0 } else { quiet + 1 };
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    if let Some(p) = last {
+        gfx::save_png(&p, path).expect("a picture");
+    }
+}
+
+fn render(app: &mut App, ui: &mut Ui, stage: &mut Stage, w: u32, h: u32, scale: f32) -> gfx::Pixels {
+    let target = ui.g.shot_begin(w, h, scale);
+    screens::draw(app, ui, stage);
+    ui.end();
+    ui.g.shot_end(target, w, h)
+}

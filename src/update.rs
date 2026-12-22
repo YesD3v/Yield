@@ -27,7 +27,9 @@ pub const VERSION: &str = match option_env!("YIELD_VERSION") {
     Some(v) => v,
     None => env!("CARGO_PKG_VERSION"),
 };
-const PROGRAM: &str = "Yield.exe";
+const PROGRAM: &str = if cfg!(windows) { "Yield.exe" } else { "Yield.AppImage" };
+/// Where someone gets a new version who has it as a package.
+const RELEASES: &str = "https://github.com/YesD3v/Yield/releases/latest";
 const OLD: &str = "yield-old";
 
 /// Where releases are listed, and how the address of a release's file has to start. A test has its own, on this PC.
@@ -94,6 +96,42 @@ pub struct Update {
     /// Which download is the one going on.
     run: u64,
     number: u64,
+}
+
+/// The file that's Yield. (An AppImage runs out of a folder that's only there meanwhile; it says where its file is.)
+pub fn program() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        if let Some(f) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|f| f.is_file()) {
+            return Some(f);
+        }
+    }
+    std::env::current_exe().ok()
+}
+
+/// This copy belongs to a package: the system puts a new one in, not Yield.
+fn packaged() -> bool {
+    !cfg!(windows) && std::env::var_os("APPIMAGE").is_none()
+}
+
+/// Next to the program, with something after its name.
+fn beside(exe: &Path, end: &str) -> PathBuf {
+    let mut name = exe.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{end}"));
+    exe.with_file_name(name)
+}
+
+/// Whether a file can go from one folder to the other by just getting another name.
+fn same_drive(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_lowercase());
+        root(a) == root(b)
+    }
+    #[cfg(unix)]
+    {
+        let on = |p: &Path| std::fs::metadata(p.parent()?).ok().map(|m| std::os::unix::fs::MetadataExt::dev(&m));
+        on(a).is_some() && on(a) == on(b)
+    }
 }
 
 // ---------------------------------------------------------------- versions and releases
@@ -198,9 +236,7 @@ fn discard() {
 }
 
 fn checksum(bytes: &[u8]) -> Option<String> {
-    use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
-    let mut out = [0u8; 32];
-    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut out) }.is_ok().then(|| out.iter().map(|b| format!("{b:02x}")).collect())
+    Some(crate::hash::sha256(bytes).iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn is_it(file: &Path, update: &Info) -> bool {
@@ -288,12 +324,12 @@ fn prepare(info: &Info, stop: &AtomicBool, said: &dyn Fn(Step, f32, String)) -> 
         _ => discard(),
     }
     let no = |s: &str| Trouble::No(t(s).into());
-    let exe = std::env::current_exe().map_err(|_| no("Couldn't find Yesify.exe."))?;
+    let exe = program().ok_or_else(|| no(crate::lang::here("Couldn't find Yield.exe.", "Couldn't find Yield's own file.")))?;
     let home = exe.parent().unwrap_or(Path::new("."));
     // Better to say so now than after the whole download.
     let probe = home.join(format!(".yield-{}", std::process::id()));
     if std::fs::write(&probe, []).is_err() {
-        return Err(Trouble::No(tf("Yesify can't change files in {0}. Move Yesify.exe to a folder you own, like Documents, and try again.", &[&home.display()])));
+        return Err(Trouble::No(tf(crate::lang::here("Yield can't change files in {0}. Move Yield.exe to a folder you own, like Documents, and try again.", "Yield can't change files in {0}. Move Yield.AppImage to a folder you own, like Documents, and try again."), &[&home.display()])));
     }
     let _ = std::fs::remove_file(probe);
     keep(Some(&Kept { update: info.clone(), file: None, paused: false }));
@@ -327,11 +363,10 @@ fn prepare(info: &Info, stop: &AtomicBool, said: &dyn Fn(Step, f32, String)) -> 
     }
     // On the same drive as the program, so that putting it in is only a rename.
     let mut ready = dir().join(PROGRAM);
-    let root = |p: &Path| p.components().next().map(|c| c.as_os_str().to_ascii_lowercase());
-    if root(&exe) == root(&ready) {
+    if same_drive(&exe, &ready) {
         std::fs::rename(&part, &ready).map_err(|e| Trouble::No(e.to_string()))?;
     } else {
-        ready = exe.with_extension("exe.update");
+        ready = beside(&exe, "update");
         std::fs::copy(&part, &ready).map_err(|e| Trouble::No(e.to_string()))?;
         let _ = std::fs::remove_file(&part);
     }
@@ -350,8 +385,10 @@ pub fn put_in() -> Result<Option<PathBuf>, String> {
         discard();
         return Ok(None);
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let old = exe.with_extension(format!("exe.{}.{OLD}", store::now_secs()));
+    let exe = program().ok_or("where Yield is isn't known")?;
+    let old = beside(&exe, &format!("{}.{OLD}", store::now_secs()));
+    #[cfg(unix)]
+    std::fs::set_permissions(ready, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())?;
     std::fs::rename(&exe, &old).map_err(|e| e.to_string())?;
     if let Err(e) = std::fs::rename(ready, &exe) {
         let _ = std::fs::rename(&old, &exe);
@@ -372,10 +409,18 @@ pub fn start(exe: &Path, args: &[&str]) {
 
 /// `--updated <process>`: waits for the copy this one takes over from.
 pub fn wait_for(process: &str) {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-    let Ok(n) = process.parse() else { return };
+    #[cfg(unix)]
+    if let Ok(n) = process.parse::<i32>() {
+        let since = Instant::now();
+        while n > 1 && unsafe { libc::kill(n, 0) } == 0 && since.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    #[cfg(windows)]
     unsafe {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        let Ok(n) = process.parse() else { return };
         if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, n) {
             WaitForSingleObject(h, 10_000);
             let _ = CloseHandle(h);
@@ -385,7 +430,7 @@ pub fn wait_for(process: &str) {
 
 /// The programs that stepped aside for an update go.
 fn clean_up() {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(exe) = program() else { return };
     let name = exe.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     for f in exe.parent().and_then(|d| d.read_dir().ok()).into_iter().flatten().flatten() {
         let n = f.file_name().to_string_lossy().to_lowercase();
@@ -495,7 +540,7 @@ impl App {
             }
             here => {
                 self.update.step = Step::Found;
-                if here.is_some() || self.set.updates_auto {
+                if (here.is_some() || self.set.updates_auto) && !packaged() {
                     self.get_update(true);
                 } else if !asked {
                     self.offer(&words, |a| a.show_update());
@@ -557,7 +602,7 @@ impl App {
             Ok(()) => {
                 let title = self.update.info.as_ref().map_or(String::new(), |i| i.title.clone());
                 self.update.step = Step::Ready;
-                self.update.status = tf("{0} goes in the next time Yesify starts", &[&title]);
+                self.update.status = tf("{0} goes in the next time Yield starts", &[&title]);
                 if self.overlay != Overlay::Update {
                     self.done(t("Update ready"));
                     if let Some(n) = &mut self.notice {
@@ -588,6 +633,10 @@ impl App {
     /// The main button, and the mark itself: download, pause, carry on, restart.
     fn update_main(&mut self) {
         match self.update.step {
+            Step::Found | Step::Paused if packaged() => {
+                self.overlay = Overlay::None;
+                crate::win::open(RELEASES);
+            }
             Step::Found | Step::Paused => self.get_update(false),
             Step::Getting | Step::Waiting => {
                 self.let_go();
@@ -766,7 +815,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
     let hint = match step {
         Step::Found => "Your library, playlists and settings stay as they are.",
         Step::Getting | Step::Paused | Step::Waiting | Step::Checking => "Hide this and keep listening. If it's cut off, it picks up where it was.",
-        Step::Ready => "It goes in the next time Yesify starts. Restart now and your song carries on.",
+        Step::Ready => "It goes in the next time Yield starts. Restart now and your song carries on.",
         _ => "",
     };
     let box_ = rect(x, y + 14.0, w, (foot - 16.0 - if hint.is_empty() { 0.0 } else { 34.0 } - y - 14.0).max(40.0));
@@ -820,7 +869,7 @@ fn notes(ui: &mut Ui, r: Rect, text: &str) {
     let sid = Ui::scroll_id("update notes", false);
     let known = ui.sizes.get(&sid).copied().unwrap_or(r.h);
     let off = ui.scroll(sid, r, known);
-    ui.g.push_fade(r, false, 0.0, r.h * 0.1);
+    ui.fade(sid, r);
     ui.clip(r);
     let (x, w) = (r.x + 20.0, r.w - 40.0);
     let top = r.y + 16.0 - off;
@@ -845,7 +894,7 @@ fn notes(ui: &mut Ui, r: Rect, text: &str) {
         }
     }
     ui.unclip();
-    ui.g.pop_layer();
+    ui.unfade();
     let tall = y - top + 40.0;
     if (tall - known).abs() > 0.5 {
         ui.sizes.insert(sid, tall);
@@ -902,7 +951,7 @@ pub fn settings(app: &mut App, ui: &mut Ui, r: &mut crate::settings::Rows) {
         if app.has_update() { app.show_update() } else { app.look_for_update(true) }
     }
     let mut on = app.set.updates_auto;
-    if r.switch(ui, &icons::DOWNLOAD, "Download updates by themselves", "Yesify never restarts on its own: an update goes in the next time it starts", &mut on) {
+    if r.switch(ui, &icons::DOWNLOAD, "Download updates by themselves", "Yield never restarts on its own: an update goes in the next time it starts", &mut on) {
         app.set.updates_auto = on;
         app.save_settings();
         if on && app.update.step == Step::Found {
@@ -921,7 +970,7 @@ mod tests {
     fn release(tag: &str) -> Value {
         json!({ "tag_name": tag, "name": format!("Yield {} — something new", &tag[1..]), "published_at": "2026-12-20T10:00:00Z", "draft": false, "prerelease": false,
             "body": format!("Download it.\n\n## New in this build\n- **{tag}** has news\n\nSHA-256: `abc`"),
-            "assets": [{ "name": "Yield.exe", "size": 100, "digest": format!("sha256:{}", "a".repeat(64)), "browser_download_url": format!("{FROM}{tag}/Yield.exe") }] })
+            "assets": [{ "name": PROGRAM, "size": 100, "digest": format!("sha256:{}", "a".repeat(64)), "browser_download_url": format!("{FROM}{tag}/{PROGRAM}") }] })
     }
 
     #[test]
@@ -952,7 +1001,7 @@ mod tests {
         assert!(with(&|_| {}).is_some());
         assert_eq!(with(&|r| r["assets"][0]["digest"] = Value::Null), None);
         assert_eq!(with(&|r| r["assets"][0]["digest"] = json!("sha256:1234")), None);
-        assert_eq!(with(&|r| r["assets"][0]["browser_download_url"] = json!("https://github.com/someone/else/releases/download/v1/Yield.exe")), None);
+        assert_eq!(with(&|r| r["assets"][0]["browser_download_url"] = json!("https://github.com/someone/else/releases/download/v1/x")), None);
         assert_eq!(with(&|r| r["assets"][0]["name"] = json!("Other.exe")), None);
         assert_eq!(with(&|r| r["draft"] = json!(true)), None);
         assert_eq!(with(&|r| r["prerelease"] = json!(true)), None);

@@ -6,6 +6,7 @@
 use crate::app::{App, Overlay, Settings, WindowAction};
 use crate::icons::{self, Icon};
 use crate::lang::t;
+use crate::ui::{Key, Ui};
 
 pub struct Action {
     pub id: &'static str,
@@ -38,14 +39,14 @@ pub static ALL: [Action; 23] = [
     a("fullscreen", "Full screen, in cinema", &icons::FULL_SCREEN, "F11", false),
     a("mini", "Miniplayer", &icons::MINI, "Ctrl+Shift+M", false),
     a("settings", "Settings", &icons::SETTINGS, "Ctrl+OemComma", false),
-    a("show", "Show or hide Yesify", &icons::SHOW, "", false),
+    a("show", "Show or hide Yield", &icons::SHOW, "", false),
     a("offline", "Offline mode", &icons::OFFLINE, "", false),
     a("sooner", "Lyrics a bit sooner", &icons::LEFT, "", false),
     a("later", "Lyrics a bit later", &icons::RIGHT, "", false),
     a("stats", "Stats for nerds", &icons::NUMBERS, "Ctrl+Shift+S", false),
 ];
 
-/// Keys pressed together. The names saved are Yesify's, so its shortcuts carry over.
+/// Keys pressed together. The names saved are .NET's, from the version before this one, so shortcuts carry over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Chord {
     pub ctrl: bool,
@@ -112,7 +113,7 @@ impl Chord {
 
     /// As it's shown.
     pub fn text(&self) -> String {
-        self.parts(name(self.vk).map_or_else(|| format!("{:X}", self.vk), |n| n.1)).iter().map(|k| t(k)).collect::<Vec<_>>().join(" + ")
+        self.parts(name(self.vk).map_or_else(|| format!("{:X}", self.vk), |n| n.1)).iter().map(|k| if k == "Win" && !cfg!(windows) { "Super" } else { t(k) }).collect::<Vec<_>>().join(" + ")
     }
 
     /// Whether these can be taken from every other app: a letter by itself can't, or nobody could type it any more.
@@ -207,7 +208,7 @@ impl App {
                 self.actions.push(WindowAction::FullScreen);
             }
             "mini" => self.mini = !self.mini,
-            "settings" => self.overlay = if self.overlay == Overlay::Settings { Overlay::None } else { Overlay::Settings },
+            "settings" => (self.overlay, self.settings_page) = if self.overlay == Overlay::Settings { (Overlay::None, self.settings_page.clone()) } else { (Overlay::Settings, "you".into()) },
             "show" => self.actions.push(WindowAction::ShowHide),
             "offline" => self.set_offline(!self.set.offline_mode),
             "sooner" => self.shift_lyrics(-0.1),
@@ -221,12 +222,79 @@ impl App {
     }
 }
 
+const ESCAPE: u16 = 0x1B;
+
+/// What a key does. True if it was for the app, and not to be typed.
+pub fn shortcut(app: &mut App, ui: &mut Ui, c: Chord) -> bool {
+    if matches!(c.vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C) {
+        return false;
+    }
+    if app.recording.is_some() {
+        if c.vk == ESCAPE { app.recording = None } else { app.record_keys(c) }
+        return true;
+    }
+    if c.vk == ESCAPE {
+        if app.menu.is_some() {
+            app.menu = None;
+        } else if app.overlay != Overlay::None {
+            app.overlay = Overlay::None;
+            ui.focus = None;
+        } else if ui.focus.is_some() {
+            ui.focus = None;
+        } else if app.cinema_look {
+            app.cinema_look = false;
+        } else if app.sound_open {
+            app.sound_open = false;
+        } else if app.full_screen {
+            app.actions.push(WindowAction::FullScreen);
+        } else if app.cinema {
+            app.cinema = false;
+        }
+        return true;
+    }
+    if c.alt && !c.ctrl && matches!(c.vk, 0x25 | 0x27) {
+        app.step_view(if c.vk == 0x25 { -1 } else { 1 });
+        return true;
+    }
+    if ui.focus.is_some() && c.is_for_typing() {
+        return false;
+    }
+    match find(&app.set, c) {
+        Some(a) => {
+            app.run_action(a.id);
+            true
+        }
+        None => false,
+    }
+}
+
+/// A key that does something in a box to type in, or in a list. (Numbers are Windows' virtual keys, on Linux too.)
+pub fn key_of(vk: u16) -> Option<Key> {
+    Some(match vk {
+        0x08 => Key::Backspace,
+        0x2E => Key::Delete,
+        0x25 => Key::Left,
+        0x27 => Key::Right,
+        0x26 => Key::Up,
+        0x28 => Key::Down,
+        0x24 => Key::Home,
+        0x23 => Key::End,
+        0x0D => Key::Enter,
+        ESCAPE => Key::Escape,
+        0x09 => Key::Tab,
+        0x7A => Key::F(11),
+        0xBC => Key::Char(','),
+        0x41..=0x5A => Key::Char((vk as u8 + 32) as char),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn keys_are_saved_like_yesify_saves_them() {
+    fn keys_are_saved_under_their_old_names() {
         for a in ALL.iter().filter(|a| !a.keys.is_empty()) {
             assert_eq!(Chord::parse(a.keys).and_then(|c| c.saved()).as_deref(), Some(a.keys));
         }

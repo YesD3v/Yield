@@ -1,9 +1,9 @@
 [package]
 name = "yield-music"
-version = "2026.12.19"
+version = "2026.12.21"
 edition = "2024"
 license-file = "LICENSE"
-description = "A bold, native music player for Windows."
+description = "A bold, native music player for Windows and Linux."
 
 [[bin]]
 name = "Yield"
@@ -12,13 +12,26 @@ path = "src/main.rs"
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-ureq = { version = "3", default-features = false, features = ["native-tls", "json", "gzip"] }
 regex-lite = "0.1"
 lofty = "0.26"
-windows-numerics = "0.101"
 symphonia = { version = "0.6", default-features = false, features = ["opt-simd", "aac", "isomp4", "mp3", "flac", "wav", "pcm", "alac", "vorbis", "ogg", "mkv", "id3v2"] }
 
-[dependencies.windows]
+# What the Linux version draws with. On Windows only with the feature "skia", to compare the two (--shot).
+skia-safe = { version = "0.159", default-features = false, features = ["binary-cache", "gl", "pdf", "jpeg"], optional = true }
+rustybuzz = { version = "0.20", optional = true }
+unicode-bidi = { version = "0.3", optional = true }
+unicode-linebreak = { version = "0.1", optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"], optional = true }
+unsafe-libopus = { version = "0.2", optional = true }
+
+[features]
+skia = ["dep:skia-safe", "dep:rustybuzz", "dep:unicode-bidi", "dep:unicode-linebreak", "dep:image", "dep:unsafe-libopus"]
+
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls", "json", "gzip"] }
+windows-numerics = "0.101"
+
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.101"
 features = [
   "Data_Xml_Dom", "Foundation", "Foundation_Collections", "Media", "Media_Playback", "Networking_Connectivity", "Storage_Streams", "UI_Notifications",
@@ -32,9 +45,27 @@ features = [
   "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging",
 ]
 
-[dev-dependencies.windows]
+[target.'cfg(windows)'.dev-dependencies.windows]
 version = "0.101"
 features = ["Win32_System_IO"]
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls", "json", "gzip"] }
+skia-safe = { version = "0.159", default-features = false, features = ["binary-cache", "gl", "pdf", "jpeg"] }
+rustybuzz = "0.20"
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
+glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "x11", "wayland"] }
+raw-window-handle = "0.6"
+x11rb = { version = "0.13", features = ["shape", "xfixes", "randr"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+libloading = "0.8"
+libc = "0.2"
+unsafe-libopus = "0.2"
 
 [profile.dev]
 opt-level = 1

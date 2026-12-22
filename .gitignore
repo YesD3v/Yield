@@ -2,3 +2,6 @@
 *.exe
 *.yield-old
 /.cargo
+*.AppImage
+*.deb
+__pycache__

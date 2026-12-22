@@ -1,0 +1,91 @@
+{title}
+{text}
+{mark}
+{color}
+{} {line}
+Authorization
+Accept
+Accept-Language
+Cookie
+User-Agent
+Referer
+Origin
+Android
+Apple
+RealityDevice17,1
+Spotify
+Apple Music
+Amazon Music
+SoundCloud
+YouTube Music
+NetEase (lines)
+Discover Mix
+On Repeat
+Rewind
+English
+Deutsch
+Español
+Français
+Italiano
+Português (Brasil)
+Hallo
+Hola
+Bonjour
+Ciao
+YouTubeId
+Vec::is_empty
+(the same: good)
+Yield.exe
+Yield-Updater
+X-GitHub-Api-Version
+Yield 2099.1.1
+Yield license.txt
+Yield third-party notices.txt
+WorkerW
+Shell_TrayWnd
+Shell_SecondaryTrayWnd
+ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_
+EgeKAQQoAEABagoQCRAFEAoQAxAE
+FEmusic_moods_and_genres
+FEmusic_charts
+YouTube refused every visitor
+YouTube's visitor data looks different
+Discord closed the connection
+Slow Tide
+Mira Vale
+Glass Garden
+North Pier
+Low Sun
+Paper Lanterns
+June Harbor
+Second Shore
+Undertow
+Late trains
+I hum it as I go
+A slow tide, a slow tide
+Is all I need to know
+The harbor light is swaying
+The morning's in no hurry
+And nobody to worry
+Return
+Back
+Prior
+PageUp
+PageDown
+Capital
+Add
+Subtract
+Multiply
+Divide
+Decimal
+Num +
+Num -
+Num *
+Num .
+Tab
+Scroll
+MediaPlayPause
+MediaNextTrack
+MediaPreviousTrack
+Super
+Yield.AppImage

@@ -19,14 +19,22 @@ pub const LANGUAGES: [(&str, &str, &str); 6] = [
 
 static WORDS: Mutex<Option<HashMap<&'static str, &'static str>>> = Mutex::new(None);
 
-/// "windows" for whatever Windows speaks.
+/// "windows" for whatever the system speaks.
 pub fn set(code: &str) {
     let code = if code == "windows" { crate::win::language() } else { code.to_string() };
     let file = LANGUAGES.iter().find(|l| l.0 == code).map_or("{}", |l| l.2).trim_start_matches('\u{feff}');
     let words: HashMap<String, String> = serde_json::from_str(file).unwrap_or_default();
     // Kept for good: a handful of these are ever loaded.
-    let keep = |s: String| -> &'static str { Box::leak(s.replace("Yesify", "Yield").into_boxed_str()) };
+    let keep = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
     *WORDS.lock().unwrap() = Some(words.into_iter().map(|(k, v)| (keep(k), keep(v))).collect());
+}
+
+/// Whatever the system has: its language, dark or light, its speakers.
+pub const SAME: &str = here("Same as Windows", "Same as the system");
+
+/// A text that names Windows, and what's said on Linux instead.
+pub const fn here(windows: &'static str, linux: &'static str) -> &'static str {
+    if cfg!(windows) { windows } else { linux }
 }
 
 pub fn t(text: &str) -> &'static str {
@@ -35,12 +43,8 @@ pub fn t(text: &str) -> &'static str {
     if let Some(w) = words.get(text) {
         return w;
     }
-    // The texts are Yesify's: in here they're about Yield. (Its name alone is meant, where that's all there is.)
-    let name = if text == "Yesify" { text.to_string() } else { text.replace("Yesify", "Yield") };
-    let found = words.get(name.as_str()).copied();
-    let key: &'static str = Box::leak(text.to_string().into_boxed_str());
-    let own = found.unwrap_or_else(|| if name == text { key } else { Box::leak(name.into_boxed_str()) });
-    words.insert(key, own);
+    let own: &'static str = Box::leak(text.to_string().into_boxed_str());
+    words.insert(own, own);
     own
 }
 

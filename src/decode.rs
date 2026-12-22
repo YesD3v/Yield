@@ -71,7 +71,7 @@ impl Decoder {
         let seconds = [track.duration.map(|d| d.get() as f64 * tick), whole, Some(known)].into_iter().flatten().find(|s| *s > 1.0).unwrap_or(0.0);
         let (codec, rate) = if params.codec == CODEC_ID_OPUS {
             let channels = params.channels.as_ref().map_or(2, |c| c.count());
-            (Codec::Opus(Opus::new(channels, params.extra_data.as_deref().unwrap_or(&[])).map_err(|e| format!("Windows can't play Opus: {e}"))?), opus::RATE)
+            (Codec::Opus(Opus::new(channels, params.extra_data.as_deref().unwrap_or(&[])).map_err(|e| format!("can't play Opus: {e}"))?), opus::RATE)
         } else {
             (Codec::Own(symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(|e| e.to_string())?), rate)
         };

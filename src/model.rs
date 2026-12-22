@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
-//! Songs, playlists and pages. The saved shapes match Yesify's files, so a library can be carried over as it is.
+//! Songs, playlists and pages. The saved shapes stay as they are, so a library can be carried over from any version.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Arc;
@@ -48,12 +48,65 @@ pub struct Track {
     pub local_path: Option<String>,
     pub artist_id: Option<String>,
     pub album_id: Option<String>,
+    /// Everyone on it, where the service says so by name; otherwise empty, and `everyone` reads them out of `artist`.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient")]
+    pub artists: Vec<Credit>,
     /// "496M plays", in lists of an artist's songs.
     #[serde(skip)]
     pub plays: String,
 }
 
+/// One of a song's artists.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct Credit {
+    pub name: String,
+    pub id: Option<String>,
+}
+
+/// Names with a comma or an "&" in them that are one artist.
+const ONE: [&str; 22] = [
+    "tyler, the creator", "earth, wind & fire", "simon & garfunkel", "hall & oates", "daryl hall & john oates", "mumford & sons", "above & beyond", "chase & status",
+    "crosby, stills & nash", "crosby, stills, nash & young", "emerson, lake & palmer", "blood, sweat & tears", "peter, paul & mary", "iron & wine", "angus & julia stone",
+    "macklemore & ryan lewis", "now, now", "belle & sebastian", "she & him", "sam & dave", "coheed & cambria", "brooks & dunn",
+];
+
+/// "A, B & C feat. D" as its names.
+pub fn names(line: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = line.trim();
+    while !rest.is_empty() {
+        let low = rest.to_lowercase();
+        // (Lowercase letters can be longer than their capitals: only names that cut cleanly count.)
+        let whole = ONE.iter().find(|o| low.starts_with(**o) && rest.is_char_boundary(o.len()) && !rest[o.len()..].starts_with(char::is_alphanumeric)).map(|o| o.len());
+        let band = |at: usize| low.get(at + 3..).is_some_and(|r| r.starts_with("the ") || r.starts_with("his ") || r.starts_with("her "));
+        let from = whole.unwrap_or(0);
+        let cut = [", ", " & ", " feat. ", " ft. "].iter().filter_map(|m| {
+            let at = low.get(from..)?.match_indices(m).map(|f| f.0 + from).find(|at| *m != " & " || !band(*at))?;
+            Some((at, m.len()))
+        }).min().filter(|c| low.len() == rest.len() && rest.is_char_boundary(c.0) && rest.is_char_boundary(c.0 + c.1));
+        let (name, more) = match cut {
+            Some((at, n)) => (&rest[..at], &rest[at + n..]),
+            None => (rest, ""),
+        };
+        let name = name.trim().trim_end_matches(',');
+        if !name.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(name)) {
+            out.push(name.into());
+        }
+        rest = more.trim();
+    }
+    out
+}
+
 impl Track {
+    /// Everyone on it, one by one.
+    pub fn everyone(&self) -> Vec<Credit> {
+        if !self.artists.is_empty() {
+            return self.artists.clone();
+        }
+        names(&self.artist).into_iter().enumerate().map(|(n, name)| Credit { name, id: self.artist_id.clone().filter(|_| n == 0) }).collect()
+    }
+
     /// Who a song is, the same across playlists.
     pub fn key(&self) -> String {
         if let Some(p) = &self.local_path {
@@ -82,7 +135,7 @@ pub fn clock(secs: f64) -> String {
     if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{}:{:02}", t / 60, t % 60) }
 }
 
-/// Stored by number, as Yesify does.
+/// Stored by number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
     #[default]
@@ -96,11 +149,13 @@ pub enum Kind {
     SoundCloudPlaylist = 128,
     DeezerPlaylist = 256,
     DeezerAlbum = 512,
+    AmazonPlaylist = 1024,
+    AmazonAlbum = 2048,
 }
 
 impl Kind {
     pub fn is_album(self) -> bool {
-        matches!(self, Kind::Album | Kind::MusicAlbum | Kind::AppleAlbum | Kind::DeezerAlbum)
+        matches!(self, Kind::Album | Kind::MusicAlbum | Kind::AppleAlbum | Kind::DeezerAlbum | Kind::AmazonAlbum)
     }
 }
 
@@ -122,6 +177,8 @@ impl<'de> Deserialize<'de> for Kind {
             128 => Kind::SoundCloudPlaylist,
             256 => Kind::DeezerPlaylist,
             512 => Kind::DeezerAlbum,
+            1024 => Kind::AmazonPlaylist,
+            2048 => Kind::AmazonAlbum,
             _ => Kind::Playlist,
         })
     }
@@ -158,7 +215,12 @@ pub struct UserPlaylist {
 
 impl UserPlaylist {
     pub fn cover(&self) -> Option<String> {
-        self.cover_path.clone().or_else(|| self.cover_url.clone()).or_else(|| self.tracks.iter().find_map(|t| t.image_url.clone()))
+        let own = self.cover_path.clone().or_else(|| self.cover_url.clone()).or_else(|| self.tracks.iter().find_map(|t| t.image_url.clone()));
+        Some(match own {
+            Some(w) if w.starts_with("wave:") => format!("{w}|{}", self.name),
+            Some(u) => u,
+            None => crate::presets::for_id(&self.id, &self.name),
+        })
     }
 }
 

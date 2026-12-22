@@ -102,6 +102,15 @@ fn joined(seg: &[&Value]) -> String {
     seg.iter().filter_map(|r| r["text"].as_str()).collect::<String>().trim().to_string()
 }
 
+/// The artists in a piece of a line, each with their page.
+fn credits(seg: &[&Value]) -> Vec<Credit> {
+    let all: Vec<Credit> = seg.iter().filter(|r| matches!(page_type(&r["navigationEndpoint"]), "MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL"))
+        .filter_map(|r| Some(Credit { name: r["text"].as_str()?.trim().into(), id: browse_id(&r["navigationEndpoint"]).map(Into::into) })).collect();
+    // (Some have no page, and are only words between the others: then the line itself says who's there.)
+    let words = seg.iter().filter(|r| r["navigationEndpoint"].is_null()).filter_map(|r| r["text"].as_str()).any(|w| !matches!(w.trim(), "," | "&" | "" | "and"));
+    if words { vec![] } else { all }
+}
+
 fn first_id(seg: &[&Value]) -> Option<String> {
     seg.iter().find_map(|r| browse_id(&r["navigationEndpoint"])).map(str::to_string)
 }
@@ -129,7 +138,7 @@ fn to_track(kind: &str, n: &Value, around: &Around) -> Option<Track> {
         let id = n.pointer("/navigationEndpoint/watchEndpoint/videoId")?.as_str()?;
         let segs = segments(&n["subtitle"]["runs"]);
         let seg = segs.iter().find(|s| s.iter().any(|r| page_type(&r["navigationEndpoint"]) == "MUSIC_PAGE_TYPE_ARTIST")).or(segs.first()).cloned().unwrap_or_default();
-        return Some(Track { title: text(&n["title"]), artist: joined(&seg), image_url: image(&n["thumbnailRenderer"], 300), youtube_id: Some(id.into()), artist_id: first_id(&seg), ..Default::default() });
+        return Some(Track { title: text(&n["title"]), artist: joined(&seg), image_url: image(&n["thumbnailRenderer"], 300), youtube_id: Some(id.into()), artist_id: first_id(&seg), artists: credits(&seg), ..Default::default() });
     }
     if kind != "musicResponsiveListItemRenderer" {
         return None;
@@ -153,6 +162,7 @@ fn to_track(kind: &str, n: &Value, around: &Around) -> Option<Track> {
             } else if has("MUSIC_PAGE_TYPE_ARTIST") || has("MUSIC_PAGE_TYPE_USER_CHANNEL") {
                 if artist.is_none() {
                     t.artist_id = seg.iter().filter(|r| page_type(&r["navigationEndpoint"]) == "MUSIC_PAGE_TYPE_ARTIST").find_map(|r| browse_id(&r["navigationEndpoint"])).map(Into::into);
+                    t.artists = credits(&seg);
                     artist = Some(words);
                 }
             } else if has("MUSIC_PAGE_TYPE_ALBUM") {

@@ -235,6 +235,54 @@ fn unescape(s: &str) -> String {
     s.replace("&#39;", "'").replace("&apos;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
+/// Letters that lines are broken between, without spaces: Chinese, Japanese, and the like.
+fn stands_alone(c: char) -> bool {
+    matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
+}
+
+/// Every source has its own idea of a word: spaces in front of it, spaces that don't look like one, a whole line as one,
+/// or no spaces at all. Afterwards a space is always a plain one at the end of a word, so a line can be broken there.
+fn even(words: Vec<Word>) -> Vec<Word> {
+    let mut out: Vec<Word> = Vec::with_capacity(words.len());
+    for w in words {
+        let text: Vec<char> = w.text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+        // What belongs together, each with the space after it.
+        let mut parts: Vec<String> = vec![];
+        let mut fresh = true;
+        for c in &text {
+            if *c == ' ' {
+                match parts.last_mut().or_else(|| out.last_mut().map(|o| &mut o.text)) {
+                    Some(p) if !p.ends_with(' ') => p.push(' '),
+                    _ => {}
+                }
+                fresh = true;
+                continue;
+            }
+            // (A word nobody can fit in a line comes apart too.)
+            let long = parts.last().is_some_and(|p| p.chars().count() >= 14) && text.len() > 24;
+            if fresh || stands_alone(*c) || parts.last().is_some_and(|p| p.chars().last().is_some_and(stands_alone)) && c.is_alphanumeric() || long {
+                parts.push(String::new());
+            }
+            fresh = false;
+            parts.last_mut().unwrap().push(*c);
+        }
+        let letters = |p: &str| p.trim_end().chars().count().max(1) as f64;
+        let all: f64 = parts.iter().map(|p| letters(p)).sum();
+        let mut at = w.start;
+        for p in parts {
+            let long = (w.end - w.start) * letters(&p) / all;
+            out.push(Word { text: p, start: at, end: at + long });
+            at += long;
+        }
+    }
+    out
+}
+
+/// Lines as they're shown, from lines as they came.
+pub fn ready(lines: Vec<Line>) -> Vec<Line> {
+    clean(lines)
+}
+
 fn is_note(text: &str) -> bool {
     NOTES.iter().any(|r| r.is_match(text)) || WHOLE.is_match(text) && NOTE.is_match(text)
 }
@@ -272,6 +320,7 @@ fn clean(lines: Vec<Line>) -> Vec<Line> {
             });
             l.text = tidy;
         }
+        l.words = even(l.words);
         out.push(split_voices(l));
     }
     attach_voices(&mut out);
@@ -418,7 +467,11 @@ fn kept_file(t: &Track) -> std::path::PathBuf {
 }
 
 pub fn kept(t: &Track) -> Option<Vec<Lyrics>> {
-    serde_json::from_slice(&std::fs::read(kept_file(t)).ok()?).ok()
+    let mut all: Vec<Lyrics> = serde_json::from_slice(&std::fs::read(kept_file(t)).ok()?).ok()?;
+    for l in all.iter_mut().flat_map(|l| &mut l.lines) {
+        (l.words, l.back) = (even(std::mem::take(&mut l.words)), even(std::mem::take(&mut l.back)));
+    }
+    Some(all)
 }
 
 pub fn keep(t: &Track, all: &[Lyrics]) {
@@ -504,6 +557,24 @@ mod tests {
         assert!(l[0].is_break && l[0].end == 10.0);
         assert_eq!((l[1].text.as_str(), l[1].time, l[1].words.len()), ("Hello there", Some(10.0), 2));
         assert!(l[2].is_break && l[3].text == "Again");
+    }
+
+    #[test]
+    fn lines_can_always_be_broken() {
+        let w = |t: &str, start: f64, end: f64| Word { text: t.into(), start, end };
+        let texts = |v: Vec<Word>| even(v).into_iter().map(|w| w.text).collect::<Vec<_>>();
+        // Spaces in front of the words, and ones that aren't plain spaces.
+        assert_eq!(texts(vec![w("One", 0.0, 1.0), w(" two", 1.0, 2.0), w("\u{a0}three", 2.0, 3.0)]), ["One ", "two ", "three"]);
+        // The whole line as one word: its time is shared out.
+        let all = even(vec![w("One two four", 0.0, 10.0)]);
+        assert_eq!(all.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["One ", "two ", "four"]);
+        assert!((all[2].start - 6.0).abs() < 1e-9 && (all[2].end - 10.0).abs() < 1e-9);
+        // Syllables stay without a space, and nothing changes when it's done twice.
+        assert_eq!(texts(vec![w("hel", 0.0, 1.0), w("lo ", 1.0, 2.0), w(" ", 2.0, 2.0), w("you", 2.0, 3.0)]), ["hel", "lo ", "you"]);
+        assert_eq!(texts(even(vec![w("One two", 0.0, 1.0)])), ["One ", "two"]);
+        // No spaces at all.
+        assert_eq!(texts(vec![w("\u{541b}\u{306e}\u{540d}", 0.0, 3.0)]).len(), 3);
+        assert!(texts(vec![w(&"a".repeat(60), 0.0, 3.0)]).len() > 3);
     }
 
     #[test]

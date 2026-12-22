@@ -205,7 +205,9 @@ pub fn tile(app: &mut App, ui: &mut Ui, r: Rect, now: Rect, part: f32) {
     let (sid, tall) = (Ui::scroll_id("sound tile", false), tall(app, ui));
     ui.clip(view);
     let off = ui.scroll(sid, view, tall);
+    ui.fade(sid, view);
     rows(app, ui, "tile", x, view.y - off, w);
+    ui.unfade();
     ui.scrollbar(sid, view);
     ui.unclip();
     ui.off = was;

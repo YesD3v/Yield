@@ -92,6 +92,77 @@ fn write(ui: &mut Ui, [a, b, e]: [(f32, f32); 3], written: f32, width: f32, c: C
     }
 }
 
+/// A check mark that writes itself, `t` 0..1.
+pub fn check(g: &mut Gfx, r: Rect, size: f32, t: f32, c: Color) {
+    let k = size * 1.25 / 24.0;
+    let (x, y) = r.mid();
+    let at = |ax: f32, ay: f32| (x + (ax - 12.0) * k, y + (ay - 12.0) * k);
+    let t = ease(t);
+    if t > 0.001 {
+        stroke(g, &[at(5.0, 12.5), at(10.0, 17.5), at(19.5, 7.0)], t, (2.1 * k).max(1.45), c);
+    }
+}
+
+/// A cross, one line after the other.
+pub fn cross(g: &mut Gfx, r: Rect, size: f32, t: f32, c: Color) {
+    let k = size * 1.25 / 24.0;
+    let (x, y) = r.mid();
+    let at = |ax: f32, ay: f32| (x + (ax - 12.0) * k, y + (ay - 12.0) * k);
+    for (line, t) in [([at(6.5, 6.5), at(17.5, 17.5)], t / 0.6), ([at(17.5, 6.5), at(6.5, 17.5)], (t - 0.4) / 0.6)] {
+        let t = ease(t);
+        if t > 0.001 {
+            stroke(g, &line, t, (2.1 * k).max(1.45), c);
+        }
+    }
+}
+
+/// The first part of a line through these points, `t` 0..1 of it.
+fn stroke(g: &mut Gfx, points: &[(f32, f32)], t: f32, width: f32, c: Color) {
+    let long = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0).hypot(b.1 - a.1);
+    let mut left = t.clamp(0.0, 1.0) * points.windows(2).map(|p| long(p[0], p[1])).sum::<f32>();
+    let mut line = vec![points[0]];
+    for p in points.windows(2) {
+        let l = long(p[0], p[1]);
+        let part = (left / l).min(1.0);
+        line.push((p[0].0 + (p[1].0 - p[0].0) * part, p[0].1 + (p[1].1 - p[0].1) * part));
+        left -= l;
+        if left <= 0.0 {
+            break;
+        }
+    }
+    g.polyline(&line, width, c, None);
+}
+
+/// The speaker: its waves spread out one by one as it gets louder, and when it's muted they give way to a cross.
+/// `loud`: 0 muted, 1 quiet, 2 loud.
+pub fn speaker(ui: &mut Ui, i: Id, r: Rect, size: f32, loud: u8, c: Color) {
+    let near = ui.glide(id((i, "near")), if loud >= 1 { 1.0 } else { 0.0 }, 300.0);
+    let far = ui.glide(id((i, "far")), if loud >= 2 { 1.0 } else { 0.0 }, 340.0);
+    let none = ui.glide(id((i, "none")), if loud == 0 { 1.0 } else { 0.0 }, 360.0);
+    const BODY: crate::icons::Icon = crate::icons::Icon { stroke: "", ..crate::icons::VOLUME };
+    ui.g.icon(&BODY, r, size, c);
+    let k = size * 1.25 / 24.0;
+    let (x, y) = r.mid();
+    let at = |ax: f32, ay: f32| (x + (ax - 12.0) * k, y + (ay - 12.0) * k);
+    let pen = (2.1 * k).max(1.45);
+    for (cx, radius, v) in [(13.85, 4.0, near), (14.17, 7.6, far)] {
+        if v > 0.01 {
+            // It opens from its middle, moving out from the speaker.
+            let from = at(cx - 3.0 * (1.0 - v), 12.0);
+            let points: Vec<(f32, f32)> = (0..=14).map(|n| {
+                let a = (48.6 * v * (n as f32 / 7.0 - 1.0)).to_radians();
+                (from.0 + radius * k * a.cos(), from.1 + radius * k * a.sin())
+            }).collect();
+            ui.g.polyline(&points, pen, c.fade(v.min(1.0)), None);
+        }
+    }
+    for (a, b, t) in [((16.2, 9.4), (21.0, 14.2), none / 0.6), ((21.0, 9.4), (16.2, 14.2), (none - 0.4) / 0.6)] {
+        if t > 0.01 {
+            stroke(&mut ui.g, &[at(a.0, a.1), at(b.0, b.1)], t, pen, c);
+        }
+    }
+}
+
 /// Play and pause as one shape: the triangle is two halves that straighten into the two bars (`t` from 0 to 1), and back.
 pub fn play_pause(ui: &mut Ui, (x, y): (f32, f32), size: f32, t: f32, c: Color) {
     // Both halves in a 24 x 24 box, a little inside their outline.

@@ -1,17 +1,24 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod account;
 mod app;
 mod audio;
+mod basics;
 mod covers;
 mod decode;
 mod discord;
 mod downloads;
 mod dsp;
 mod explore;
+#[cfg(all(windows, not(feature = "skia")))]
 mod gfx;
+#[cfg(any(not(windows), feature = "skia"))]
+#[path = "linux/gfx.rs"]
+mod gfx;
+mod hash;
 mod home;
 mod icons;
 mod images;
@@ -23,11 +30,13 @@ mod look;
 mod lyric_view;
 mod lyrics;
 mod marks;
+#[cfg_attr(not(windows), path = "linux/memory.rs")]
 mod memory;
 mod mini;
 mod model;
 mod net;
 mod offline;
+#[cfg_attr(any(not(windows), feature = "skia"), path = "linux/opus.rs")]
 mod opus;
 mod outline;
 mod overlays;
@@ -36,13 +45,24 @@ mod queue;
 mod releases;
 mod screens;
 mod settings;
+mod shots;
 mod skeleton;
 mod sound;
+#[cfg_attr(not(windows), path = "linux/speakers.rs")]
+mod speakers;
 mod store;
 mod taste;
+#[cfg(windows)]
 mod tray;
 mod ui;
 mod update;
+mod waves;
+mod welcome;
+mod services;
+mod artists;
+mod presets;
+mod you;
+#[cfg_attr(not(windows), path = "linux/win.rs")]
 mod win;
 mod yt;
 mod ytm;
@@ -179,11 +199,11 @@ fn main() {
         Some("--shot") => {
             let (w, h) = args.get(2).and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1440, 900));
             let scale = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1.0);
-            win::shot(&args[1], w, h, scale, &args[4.min(args.len())..]);
+            shots::shot(&args[1], w, h, scale, &args[4.min(args.len())..]);
         }
         Some("--shot-mini") => {
             let (w, h) = args.get(2).and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((320, 320));
-            win::shot_mini(&args[1], w, h, &args[3.min(args.len())..]);
+            shots::shot_mini(&args[1], w, h, &args[3.min(args.len())..]);
         }
         Some("--tray") => win::run(true),
         _ => win::run(false),

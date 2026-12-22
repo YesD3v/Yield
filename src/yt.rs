@@ -86,11 +86,14 @@ impl<K: Hash + Eq + Clone, V: Clone> Once<K, V> {
 // ---------------------------------------------------------------- a song in memory
 
 struct Filling {
+    /// What's in so far. Once that's all, it's in `file` instead.
     data: Vec<u8>,
+    file: Option<Arc<std::fs::File>>,
     failed: Option<Error>,
 }
 
-/// A song's file in memory, filling in as it downloads. A reader that gets ahead of the download waits for it.
+/// A song's file, filling in memory as it downloads, and read from the disk from then on. A reader that gets ahead of the
+/// download waits for it.
 pub struct Buffer {
     pub id: String,
     pub length: u64,
@@ -109,14 +112,15 @@ impl Buffer {
             length,
             extension,
             seconds,
-            state: Mutex::new(Filling { data: Vec::with_capacity(length as usize), failed: None }),
+            state: Mutex::new(Filling { data: Vec::with_capacity(length as usize), file: None, failed: None }),
             more: Condvar::new(),
             speed: AtomicU64::new(0),
         })
     }
 
     pub fn available(&self) -> u64 {
-        self.state.lock().unwrap().data.len() as u64
+        let s = self.state.lock().unwrap();
+        if s.file.is_some() { self.length } else { s.data.len() as u64 }
     }
 
     pub fn complete(&self) -> bool {
@@ -131,8 +135,19 @@ impl Buffer {
         self.length as f64 / self.seconds
     }
 
+    /// It's all in, and in this file too: the memory is free again.
+    fn settle(&self, file: std::fs::File) {
+        if file.metadata().is_ok_and(|m| m.len() == self.length) {
+            let mut s = self.state.lock().unwrap();
+            (s.file, s.data) = (Some(Arc::new(file)), Vec::new());
+        }
+    }
+
     fn append(&self, bytes: &[u8]) {
         let mut s = self.state.lock().unwrap();
+        if s.file.is_some() {
+            return;
+        }
         let room = self.length as usize - s.data.len();
         s.data.extend_from_slice(&bytes[..bytes.len().min(room)]);
         self.more.notify_all();
@@ -161,6 +176,18 @@ impl Buffer {
     /// The whole file, once it's all in.
     pub fn bytes(&self) -> Option<Vec<u8>> {
         let s = self.state.lock().unwrap();
+        if let Some(f) = s.file.clone() {
+            drop(s);
+            let mut all = vec![0; self.length as usize];
+            let mut have = 0;
+            while have < all.len() {
+                match crate::place::read_at(&f, &mut all[have..], have as u64) {
+                    Ok(n) if n > 0 => have += n,
+                    _ => return None,
+                }
+            }
+            return Some(all);
+        }
         (s.data.len() as u64 >= self.length).then(|| s.data.clone())
     }
 
@@ -179,7 +206,7 @@ impl Buffer {
     }
 
     pub fn reader(self: &Arc<Self>, closed: Arc<AtomicBool>) -> Reader {
-        Reader { song: self.clone(), at: 0, closed }
+        Reader { song: self.clone(), at: 0, closed, near: (0, vec![]) }
     }
 }
 
@@ -187,6 +214,8 @@ pub struct Reader {
     song: Arc<Buffer>,
     at: u64,
     closed: Arc<AtomicBool>,
+    /// A piece of the file, and where it's from: it isn't asked for every few bytes.
+    near: (u64, Vec<u8>),
 }
 
 impl Reader {
@@ -202,7 +231,7 @@ impl Read for Reader {
         }
         let mut s = self.song.state.lock().unwrap();
         let since = Instant::now();
-        while s.data.len() as u64 <= self.at {
+        while s.file.is_none() && s.data.len() as u64 <= self.at {
             if self.closed.load(Ordering::Relaxed) {
                 return Err(io::Error::other("closed"));
             }
@@ -213,6 +242,24 @@ impl Read for Reader {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             s = self.song.more.wait_timeout(s, Duration::from_millis(100)).unwrap().0;
+        }
+        if let Some(f) = s.file.clone() {
+            drop(s);
+            let (start, piece) = &mut self.near;
+            if !(*start..*start + piece.len() as u64).contains(&self.at) {
+                piece.resize(64 * 1024, 0);
+                let n = crate::place::read_at(&f, piece, self.at);
+                piece.truncate(*n.as_ref().unwrap_or(&0));
+                *start = self.at;
+                if n? == 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+            }
+            let from = (self.at - *start) as usize;
+            let n = out.len().min(piece.len() - from);
+            out[..n].copy_from_slice(&piece[from..from + n]);
+            self.at += n as u64;
+            return Ok(n);
         }
         let from = self.at as usize;
         let n = out.len().min(s.data.len() - from);
@@ -548,8 +595,12 @@ impl YouTube {
             }
             std::thread::sleep(Duration::from_secs(if waits { 3 } else { 1 }));
         }
-        if let Some(b) = crate::place::wants(song.length).then(|| song.bytes()).flatten() {
-            crate::place::keep(&song.id, song.extension, &b);
+        if let Some(b) = song.bytes() {
+            // (With the cache off nothing is written at all, and it stays in memory.)
+            let kept = crate::place::wants(song.length).then(|| crate::place::keep(&song.id, song.extension, &b)).flatten();
+            if let Some(f) = kept.and_then(|p| std::fs::File::open(p).ok()).or_else(|| crate::place::wants(1).then(|| crate::place::aside(&b)).flatten()) {
+                song.settle(f);
+            }
         }
         self.release();
     }
@@ -865,4 +916,32 @@ pub fn video(id: &str) -> Result<Track> {
         youtube_id: Some(id.into()),
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_song_moves_to_the_disk() {
+        let all: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let b = Buffer::new("x", all.len() as u64, "webm", 10.0);
+        let mut r = b.reader(Default::default());
+        b.append(&all[..100_000]);
+        let mut got = vec![0; 60_000];
+        r.read_exact(&mut got).unwrap();
+        b.append(&all[100_000..]);
+        assert!(b.complete());
+        b.settle(crate::place::aside(&all).unwrap());
+        assert!(b.complete() && b.state.lock().unwrap().data.capacity() == 0);
+        r.read_to_end(&mut got).unwrap();
+        assert!(got == all, "the same bytes, wherever they came from");
+        r.seek(SeekFrom::Start(299_990)).unwrap();
+        got.clear();
+        r.read_to_end(&mut got).unwrap();
+        assert_eq!(got, all[299_990..]);
+        assert_eq!(b.bytes().as_deref(), Some(&all[..]));
+        b.append(b"late"); // (nothing happens)
+        assert_eq!(b.available(), all.len() as u64);
+    }
 }

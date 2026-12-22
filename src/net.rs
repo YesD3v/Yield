@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
-//! Web requests, through Windows' own TLS. Everything here blocks: it runs on worker threads.
+//! Web requests, through Windows' own TLS (on Linux rustls). Everything here blocks: it runs on worker threads.
 
 use serde_json::Value;
 use std::io::Read;
 use std::sync::LazyLock;
 use std::time::Duration;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::tls::TlsConfig;
 
 pub const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 
@@ -30,7 +30,7 @@ impl Error {
             Error::Status(404 | 410) => "it isn't there any more",
             Error::Down(_) | Error::Status(_) => "the server didn't answer",
             Error::Other(s) if s.contains("os error 2)") || s.contains("isn't there any more") => "the file is gone",
-            Error::Other(s) if s.contains("os error 5)") => "Windows didn't allow it",
+            Error::Other(s) if s.contains(if cfg!(windows) { "os error 5)" } else { "os error 13)" }) => crate::lang::here("Windows didn't allow it", "the system didn't allow it"),
             Error::Other(s) if s.contains("os error") => "the file is in use or the disk is full",
             _ => return None,
         })
@@ -70,10 +70,17 @@ impl From<std::io::Error> for Error {
     }
 }
 
+fn tls() -> TlsConfig {
+    #[cfg(windows)]
+    return TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+    #[cfg(not(windows))]
+    TlsConfig::default()
+}
+
 /// No cookies: YouTube hands the same visitor back to whoever returns its cookie.
 pub static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
+        .tls_config(tls())
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(20)))
@@ -171,7 +178,7 @@ pub fn post_form(url: &str, form: &[(&str, &str)], headers: &[(&str, &str)]) -> 
 /// Wakes `watch` to look again, when a request got no answer.
 static DOUBT: std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>> = std::sync::Mutex::new(None);
 
-/// Nothing answered: whether there's internet is tried, whatever Windows says.
+/// Nothing answered: whether there's internet is tried, whatever the system says.
 pub fn doubt() {
     if let Some(s) = &*DOUBT.lock().unwrap() {
         let _ = s.send(true);
@@ -180,22 +187,19 @@ pub fn doubt() {
 
 /// Tells when this PC loses the internet, or gets it back (and how it is now).
 pub fn watch(said: fn(bool)) {
-    use windows::Networking::Connectivity::{NetworkConnectivityLevel as Level, NetworkInformation, NetworkStatusChangedEventHandler};
     let (send, changed) = std::sync::mpsc::channel();
     *DOUBT.lock().unwrap() = Some(send.clone());
     std::thread::spawn(move || {
-        let _ = NetworkInformation::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new(move |_| {
-            let _ = send.send(false);
-            Ok(())
-        }));
+        link::tell(send);
         let test = std::env::var_os("YIELD_OFFSCREEN").is_some();
         let (mut was, mut try_it) = (None, false);
         loop {
-            // Windows knows when there's no network. When it says there's only a local one it may be wrong (with a VPN, say),
-            // and it doesn't always notice that the internet behind it is gone: then it's tried.
-            let on = !cut() && match NetworkInformation::GetInternetConnectionProfile() {
-                Err(_) => false,
-                Ok(p) => !try_it && matches!(p.GetNetworkConnectivityLevel(), Ok(Level::InternetAccess)) || answers(),
+            // The system knows when there's no network. When it says there's only a local one it may be wrong (with a VPN,
+            // say), and it doesn't always notice that the internet behind it is gone: then it's tried.
+            let on = !cut() && match link::state() {
+                link::State::None => false,
+                link::State::Internet if !try_it => true,
+                _ => answers(),
             };
             if on {
                 try_it = false;
@@ -214,6 +218,74 @@ pub fn watch(said: fn(bool)) {
             }
         }
     });
+}
+
+/// What the system knows about the network.
+mod link {
+    use std::sync::mpsc::Sender;
+
+    pub enum State {
+        None,
+        Internet,
+        /// (Linux only knows of a way out, not whether there's something at its end.)
+        Perhaps,
+    }
+
+    #[cfg(windows)]
+    pub fn state() -> State {
+        use windows::Networking::Connectivity::{NetworkConnectivityLevel as Level, NetworkInformation};
+        match NetworkInformation::GetInternetConnectionProfile() {
+            Err(_) => State::None,
+            Ok(p) if matches!(p.GetNetworkConnectivityLevel(), Ok(Level::InternetAccess)) => State::Internet,
+            Ok(_) => State::Perhaps,
+        }
+    }
+
+    /// Says `false` whenever something changes.
+    #[cfg(windows)]
+    pub fn tell(send: Sender<bool>) {
+        use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
+        let _ = NetworkInformation::NetworkStatusChanged(&NetworkStatusChangedEventHandler::new(move |_| {
+            let _ = send.send(false);
+            Ok(())
+        }));
+    }
+
+    #[cfg(not(windows))]
+    pub fn state() -> State {
+        // A way out: a route to everywhere, that isn't one to nowhere.
+        let four = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
+        let six = std::fs::read_to_string("/proc/net/ipv6_route").unwrap_or_default();
+        let out = four.lines().skip(1).any(|l| {
+            let mut p = l.split_whitespace();
+            (p.next(), p.next()).1 == Some("00000000")
+        }) || six.lines().any(|l| l.starts_with(&"0".repeat(32)) && l.split_whitespace().nth(1) == Some("00") && !l.trim_end().ends_with(" lo"));
+        if out { State::Perhaps } else { State::None }
+    }
+
+    /// Says `false` whenever something changes: the kernel tells of every new address and route.
+    #[cfg(not(windows))]
+    pub fn tell(send: Sender<bool>) {
+        std::thread::spawn(move || unsafe {
+            let s = libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE);
+            let mut a: libc::sockaddr_nl = std::mem::zeroed();
+            a.nl_family = libc::AF_NETLINK as _;
+            a.nl_groups = (libc::RTMGRP_IPV4_ROUTE | libc::RTMGRP_IPV6_ROUTE | libc::RTMGRP_IPV4_IFADDR) as u32;
+            if s < 0 || libc::bind(s, &a as *const _ as _, size_of_val(&a) as u32) != 0 {
+                return;
+            }
+            let mut b = [0u8; 8192];
+            while libc::recv(s, b.as_mut_ptr() as _, b.len(), 0) > 0 {
+                // (They come in bunches.)
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                while libc::recv(s, b.as_mut_ptr() as _, b.len(), libc::MSG_DONTWAIT) > 0 {}
+                if send.send(false).is_err() {
+                    break;
+                }
+            }
+            libc::close(s);
+        });
+    }
 }
 
 /// Whether the internet is there at all.

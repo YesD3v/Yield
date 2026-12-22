@@ -568,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_yesifys() {
+    fn keys_stay_the_same() {
         assert_eq!(title_key("Fluffing a Duck", "Kevin MacLeod"), "kevin macleod|fluffing a duck");
         assert_eq!(title_key("Jail (feat. X) - Remix", "Kanye West, JAY-Z"), "kanye west|jail");
         assert_eq!(album_key("Graduation (Deluxe Edition)", "Kanye West, T-Pain"), "kanye west|graduation");

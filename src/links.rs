@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
-//! Public playlists, albums and songs from Spotify, YouTube and Deezer, without any account. Spotify's embed page
+//! Public playlists, albums and songs from Spotify, Apple Music, YouTube Music, Amazon Music, SoundCloud and Deezer,
+//! without any account. Spotify's embed page
 //! gives the first 100 songs; the token it hands every visitor reads the rest (an undocumented door: if it closes,
 //! the first 100 stay).
 
 use crate::model::*;
 use crate::net::{self, Error, Result};
+use crate::services::Service;
 use crate::{store, yt, ytm};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -22,24 +24,25 @@ pub enum Link {
     Deezer { kind: String, id: String },
     /// An address on music.apple.com; a song on an album's page has its number as well.
     Apple { kind: String, url: String, song: String },
+    /// "playlist", "album" or "song", and its address on music.amazon.*.
+    Amazon { kind: String, url: String },
     /// "playlist" or "song", and its address.
     SoundCloud { kind: String, url: String },
     Short(String),
 }
 
 impl Link {
-    /// Whose it is, as Settings' chips call them.
-    pub fn service(&self) -> &'static str {
+    pub fn service(&self) -> Service {
         match self {
-            Link::Spotify { .. } => "Spotify",
-            Link::Playlist(_) | Link::Album(_) | Link::Channel(_) => "YouTube Music",
-            Link::Video(_) => "YouTube",
-            Link::Deezer { .. } => "Deezer",
-            Link::Apple { .. } => "Apple Music",
-            Link::SoundCloud { .. } => "SoundCloud",
-            Link::Short(u) if u.contains("spotify") => "Spotify",
-            Link::Short(u) if u.contains("soundcloud") => "SoundCloud",
-            Link::Short(_) => "Deezer",
+            Link::Spotify { .. } => Service::Spotify,
+            Link::Playlist(_) | Link::Album(_) | Link::Channel(_) | Link::Video(_) => Service::YouTube,
+            Link::Deezer { .. } => Service::Deezer,
+            Link::Apple { .. } => Service::Apple,
+            Link::Amazon { .. } => Service::Amazon,
+            Link::SoundCloud { .. } => Service::SoundCloud,
+            Link::Short(u) if u.contains("spotify") => Service::Spotify,
+            Link::Short(u) if u.contains("soundcloud") => Service::SoundCloud,
+            Link::Short(_) => Service::Deezer,
         }
     }
     pub fn describe(&self) -> &'static str {
@@ -49,10 +52,15 @@ impl Link {
                 "album" => "Spotify album",
                 _ => "Spotify song",
             },
-            Link::Playlist(_) => "YouTube playlist",
+            Link::Playlist(_) => "YouTube Music playlist",
             Link::Album(_) => "YouTube Music album",
             Link::Channel(_) => "YouTube Music artist",
-            Link::Video(_) => "YouTube video",
+            Link::Video(_) => "YouTube Music song",
+            Link::Amazon { kind, .. } => match kind.as_str() {
+                "playlist" => "Amazon Music playlist. Amazon shows visitors its first 50 songs, so up to 50 come in.",
+                "album" => "Amazon Music album",
+                _ => "Amazon Music song",
+            },
             Link::Deezer { .. } => "Deezer link",
             Link::Apple { kind, .. } => match kind.as_str() {
                 "playlist" => "Apple Music playlist. Apple shows visitors its first 50 songs, so up to 50 come in.",
@@ -114,14 +122,25 @@ pub fn parse(text: &str) -> Option<Link> {
             _ => None,
         };
     }
-    if host == "youtu.be" {
-        return Some(Link::Video(parts.first()?.to_string()));
+    if market(&host).is_some() {
+        let id = parts.get(1).filter(|i| i.len() >= 8 && i.chars().all(|c| c.is_ascii_alphanumeric()))?;
+        let song = arg("trackAsin").filter(|a| a.len() >= 8 && a.chars().all(|c| c.is_ascii_alphanumeric()));
+        let at = |kind: &str, what: &str, id: &str| Some(Link::Amazon { kind: kind.into(), url: format!("https://{host}/{what}/{id}") });
+        return match *parts.first()? {
+            "albums" => match song {
+                Some(s) => at("song", "tracks", &s),
+                None => at("album", "albums", id),
+            },
+            "tracks" => at("song", "tracks", id),
+            "playlists" => at("playlist", "playlists", id),
+            "user-playlists" => at("playlist", "user-playlists", id),
+            _ => None,
+        };
     }
-    if host.ends_with("youtube.com") {
+    if host == "music.youtube.com" {
         return match parts.first().copied()? {
             "watch" => arg("v").map(Link::Video),
             "playlist" => arg("list").map(Link::Playlist),
-            "shorts" | "live" => Some(Link::Video(parts.get(1)?.to_string())),
             "channel" => Some(Link::Channel(parts.get(1)?.to_string())),
             "browse" => {
                 let id = parts.get(1)?.to_string();
@@ -146,6 +165,7 @@ pub fn open(link: &Link, progress: &dyn Fn(usize, usize)) -> Result<Page> {
         }
         Link::Deezer { kind, id } => deezer(kind, id),
         Link::Apple { kind, url, song } => apple(kind, url, song),
+        Link::Amazon { kind, url } => amazon(kind, url),
         Link::SoundCloud { kind, url } => soundcloud(kind, url),
         Link::Short(url) => {
             let html = net::get_text(url, &[])?;
@@ -424,8 +444,76 @@ fn soundcloud(kind: &str, url: &str) -> Result<Page> {
     Ok(list(url, d["title"].as_str().unwrap_or("SoundCloud").into(), owner, image, Kind::SoundCloudPlaylist, songs))
 }
 
+/// Amazon Music's shops: the end of the address, the shop's number and its country.
+fn market(host: &str) -> Option<(&'static str, &'static str)> {
+    Some(match host.strip_prefix("music.amazon.")? {
+        "com" => ("ATVPDKIKX0DER", "US"),
+        "ca" => ("A2EUQ1WTGCTBG2", "CA"),
+        "co.uk" => ("A1F83G8C2ARO7P", "GB"),
+        "de" => ("A1PA6795UKMFR9", "DE"),
+        "fr" => ("A13V1IB3VIYZZH", "FR"),
+        "it" => ("APJ6JRA9NG5V4", "IT"),
+        "es" => ("A1RKKUPIHCS9HS", "ES"),
+        "co.jp" => ("A1VC38T7YXB528", "JP"),
+        "com.au" => ("A39IBJ37TRP1C6", "AU"),
+        "com.br" => ("A2Q3Y263D00KWC", "BR"),
+        "com.mx" => ("A1AM78C64UM0Y8", "MX"),
+        "in" => ("A21TJRUUN4KGV", "IN"),
+        _ => return None,
+    })
+}
+
+/// Amazon Music's player for other websites: it lists what's on a playlist or an album, for anyone.
+fn amazon(kind: &str, url: &str) -> Result<Page> {
+    let host = url.strip_prefix("https://").and_then(|u| u.split('/').next()).unwrap_or("music.amazon.com");
+    let (shop, country) = market(host).unwrap_or(("ATVPDKIKX0DER", "US"));
+    let id = url.rsplit('/').next().unwrap_or("");
+    let html = net::get_text(&format!("https://{host}/embed/{id}/?marketplaceId={shop}&musicTerritory={country}"), &[])?;
+    match read_amazon(&html, kind, url) {
+        Some(p) => Ok(p),
+        None => net::other("Couldn't read that Amazon Music page. Is it public, and from your country's Amazon?"),
+    }
+}
+
+fn read_amazon(html: &str, kind: &str, url: &str) -> Option<Page> {
+    let words = |s: &str| net::unescape_html(s).replace("&#x27;", "'").replace("&#x3D;", "=").replace("&#x60;", "`").split_whitespace().collect::<Vec<_>>().join(" ");
+    // What a link in a piece of the page says: the text between its tags.
+    let said = |part: &str, from: &str| between(&part[part.find(from)?..], ">", "</a>").map(words);
+    let head = &html[html.find("class=\"headerDetails\"")?..];
+    let name = said(head, "id=\"contentTitle\"")?;
+    let art = |u: &str, size: u32| {
+        // ".../I/61Ul._SY96_.jpg": the size is part of the name.
+        let at = u.rfind("._").filter(|_| !u.contains("%7C"));
+        at.map_or(u.to_string(), |i| format!("{}._SY{size}_.jpg", &u[..i]))
+    };
+    let image = html.find("headerImg").and_then(|i| between(&html[i..], "<img src=\"", "\"")).map(|u| art(&words(u), 600));
+    let by = between(head, "class=\"headerMetaData grey truncate\">", "class=\"invertedControls\"").and_then(|p| said(p, "<a ")).unwrap_or_default();
+    let songs: Vec<Song> = html.split("<li class=\"trackItem").skip(1).filter_map(|part| {
+        let link = |from: &str| said(&part[part.find(from)?..], "<a ");
+        let title = link("trackListTitle")?;
+        let explicit = title.ends_with("[Explicit]");
+        Some(Arc::new(Track {
+            title: title.trim_end_matches("[Explicit]").trim().into(),
+            artist: link("trackListArtist").filter(|a| !a.is_empty()).unwrap_or_else(|| by.clone()),
+            album: if kind == "album" { name.clone() } else { String::new() },
+            image_url: between(part, "background-image: url('", "'").map(|u| art(&words(u), 300)).or_else(|| image.clone().filter(|_| kind != "playlist")),
+            is_explicit: Some(explicit),
+            ..Default::default()
+        }))
+    }).collect();
+    if songs.is_empty() {
+        let t = Track { title: name.trim_end_matches("[Explicit]").trim().into(), artist: by, image_url: image, is_explicit: Some(name.ends_with("[Explicit]")), ..Default::default() };
+        return (kind == "song").then(|| one(t));
+    }
+    if kind == "song" {
+        return Some(one(Track::clone(&songs[0])));
+    }
+    let owner = if by.is_empty() { "Amazon Music".into() } else { by };
+    Some(list(url, name, owner, image, if kind == "album" { Kind::AmazonAlbum } else { Kind::AmazonPlaylist }, songs))
+}
+
 /// "PT3M25S" in seconds.
-fn iso_span(s: &str) -> f64 {
+pub fn iso_span(s: &str) -> f64 {
     let (mut all, mut n) = (0.0, String::new());
     for c in s.trim_start_matches("PT").chars() {
         let unit = match c { 'H' => 3600.0, 'M' => 60.0, 'S' => 1.0, _ => { n.push(c); continue; } };
@@ -492,6 +580,8 @@ fn deezer(kind: &str, id: &str) -> Result<Page> {
 pub fn address(c: &Collection) -> Option<String> {
     let id = &c.id;
     Some(match c.kind {
+        // (What someone likes there has no address.)
+        Kind::Playlist if id.contains(':') => return None,
         Kind::Playlist => format!("https://open.spotify.com/playlist/{id}"),
         Kind::Album => format!("https://open.spotify.com/album/{id}"),
         Kind::YouTubePlaylist => format!("https://www.youtube.com/playlist?list={id}"),
@@ -512,6 +602,7 @@ pub fn of(c: &Collection) -> Option<Link> {
         Kind::DeezerPlaylist | Kind::DeezerAlbum => Link::Deezer { kind: if c.kind.is_album() { "album" } else { "playlist" }.into(), id: c.id.strip_prefix("deezer:").unwrap_or(&c.id).into() },
         Kind::ApplePlaylist | Kind::AppleAlbum => Link::Apple { kind: if c.kind.is_album() { "album" } else { "playlist" }.into(), url: c.id.clone(), song: String::new() },
         Kind::SoundCloudPlaylist => Link::SoundCloud { kind: "playlist".into(), url: c.id.clone() },
+        Kind::AmazonPlaylist | Kind::AmazonAlbum => Link::Amazon { kind: if c.kind.is_album() { "album" } else { "playlist" }.into(), url: c.id.clone() },
     })
 }
 
@@ -546,10 +637,48 @@ mod tests {
         assert_eq!(parse("spotify:album:1A2"), sp("album", "1A2"));
         assert_eq!(parse("https://music.youtube.com/watch?v=abc&list=RD"), Some(Link::Video("abc".into())));
         assert_eq!(parse("https://music.youtube.com/playlist?list=PL1"), Some(Link::Playlist("PL1".into())));
-        assert_eq!(parse("https://youtu.be/xyz?t=4"), Some(Link::Video("xyz".into())));
+        assert_eq!(parse("https://youtu.be/xyz?t=4"), None, "videos aren't music");
+        assert_eq!(parse("https://www.youtube.com/playlist?list=PL1"), None);
+        let am = |k: &str, u: &str| Some(Link::Amazon { kind: k.into(), url: u.into() });
+        assert_eq!(parse("https://music.amazon.com/user-playlists/8d35a746d2b4465ba797a8e04400ff90dede?ref=dm_sh"), am("playlist", "https://music.amazon.com/user-playlists/8d35a746d2b4465ba797a8e04400ff90dede"));
+        assert_eq!(parse("https://music.amazon.de/albums/B0GGW819YD"), am("album", "https://music.amazon.de/albums/B0GGW819YD"));
+        assert_eq!(parse("https://music.amazon.com/albums/B0GGW819YD?trackAsin=B0GGW77DVS&ref=x"), am("song", "https://music.amazon.com/tracks/B0GGW77DVS"));
+        assert_eq!(parse("https://music.amazon.com/artists/B0G5VCWWQ3"), None);
+        assert_eq!(parse("https://music.amazon.com.evil.example/albums/B0GGW819YD"), None);
         assert_eq!(parse("https://www.deezer.com/en/album/302127"), Some(Link::Deezer { kind: "album".into(), id: "302127".into() }));
         assert_eq!(parse("daft punk"), None);
         assert_eq!(parse("https://example.com/playlist/1"), None);
+    }
+
+    /// The way Amazon's player for other websites lists songs.
+    #[test]
+    fn amazon_pages() {
+        let page = r#"<a class="headerImg refLink"> <img src="https://m.media-amazon.com/images/I/61Ul._SY176_.jpg" alt=""> </a>
+            <div class="headerDetails"> <a id="contentTitle" href="x" tabindex="0">Mine &amp; Yours </a>
+            <div class="headerMetaData grey truncate"> <span> 2 songs </span> </div> <div class="invertedControls"></div></div>
+            <li class="trackItem user"> <div style="background-image: url('https://m.media-amazon.com/images/I/9._SY96_.jpg');"></div>
+            <div class="trackListTitle truncate"> <a href="u" aria-label="song, By God"> By God [Explicit] </a> </div>
+            <div class="trackListArtist truncate"> <a href="u"> Zach Bryan &amp; Lana Del Rey </a> </div> </li>
+            <li class="trackItem user"> <div class="trackListTitle truncate"> <a href="u"> It&#x27;s Two </a> </div> <div class="trackListArtist truncate"> <a href="u"> B </a> </div> </li>"#;
+        let p = read_amazon(page, "playlist", "https://music.amazon.com/user-playlists/1").unwrap();
+        assert_eq!((p.title.as_str(), p.subtitle.as_str(), p.songs.len()), ("Mine & Yours", "Amazon Music", 2));
+        assert_eq!((p.songs[0].title.as_str(), p.songs[0].artist.as_str(), p.songs[0].is_explicit), ("By God", "Zach Bryan & Lana Del Rey", Some(true)));
+        assert_eq!(p.songs[0].image_url.as_deref(), Some("https://m.media-amazon.com/images/I/9._SY300_.jpg"));
+        assert_eq!((p.songs[1].title.as_str(), p.songs[1].is_explicit), ("It's Two", Some(false)));
+        assert_eq!(p.image.as_deref(), Some("https://m.media-amazon.com/images/I/61Ul._SY600_.jpg"));
+    }
+
+    #[test]
+    fn everyone_on_a_song() {
+        let n = |s: &str| crate::model::names(s).join("|");
+        assert_eq!(n("A$AP Rocky, Joe Fox, Kanye West"), "A$AP Rocky|Joe Fox|Kanye West");
+        assert_eq!(n("Madvillain, Madlib & MF Doom"), "Madvillain|Madlib|MF Doom");
+        assert_eq!(n("Tyler, The Creator, Kali Uchis"), "Tyler, The Creator|Kali Uchis");
+        assert_eq!(n("Earth, Wind & Fire"), "Earth, Wind & Fire");
+        assert_eq!(n("Bob Marley & The Wailers"), "Bob Marley & The Wailers");
+        assert_eq!(n("Garth Brooks feat. Kelly Clarkson"), "Garth Brooks|Kelly Clarkson");
+        assert_eq!(n("MF DOOM"), "MF DOOM");
+        assert_eq!(n(""), "");
     }
 
     #[test]
