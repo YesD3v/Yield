@@ -225,6 +225,9 @@ static NOTES: LazyLock<Vec<Regex>> = LazyLock::new(|| vec![
     re(&format!(r"(?i)^\s*([(\x{{FF08}}].*[)\x{{FF09}}]\s*)?({PARTS})\s*\d*\s*(repeats?\s*\d*\s*x?\d*)?\s*([(\x{{FF08}}].*[)\x{{FF09}}])?\s*$")),
     re(r"^.{1,80}[(（]\d{4}[)）]\s*[—–-]\s*.{1,60}$"), // a sampled song, credited on its own line
     re(r"^\s*\(.*[:\x{FF1A}]\s*\)\s*$"),             // "(Kanye West (John Legend):)"
+    // What NetEase says when a song has no words: "Instrumental, please enjoy", "No lyrics yet".
+    re(r"^\s*(此歌曲|本歌曲|该歌曲|这首歌|本曲)?(是|为)?(一首)?(没有填词的)?纯音乐[\s,，、.。!！]*(请您?(欣赏|聆听|享受))?[\s,，.。!！~～]*$"),
+    re(r"^\s*(暂无歌词|暂时没有歌词|没有歌词|无歌词)([\s,，].{0,20})?[\s.。!！]*$"),
 ]);
 static NOTE: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"(?i)\b(samples?|adlibs?|ad-libs?|repeats?|\d+x|x\d+|instrumental|interpolations?|skit|spoken|{PARTS})\b")));
 static WHOLE: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*[(\x{FF08}][^)\x{FF09}]*[)\x{FF09}]\s*$"));
@@ -290,7 +293,13 @@ fn is_note(text: &str) -> bool {
     NOTES.iter().any(|r| r.is_match(text)) || WHOLE.is_match(text) && NOTE.is_match(text)
 }
 
+/// Lines without the notes; none at all if only pauses are left.
 fn clean(lines: Vec<Line>) -> Vec<Line> {
+    let lines = tidied(lines);
+    if lines.iter().all(|l| l.is_break) { vec![] } else { lines }
+}
+
+fn tidied(lines: Vec<Line>) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::with_capacity(lines.len());
     for mut l in lines {
         if l.is_break {
@@ -533,7 +542,9 @@ pub fn kept(t: &Track) -> Option<Vec<Lyrics>> {
         (l.words, l.back) = (even(std::mem::take(&mut l.words)), even(std::mem::take(&mut l.back)));
         find_rows(l);
     }
-    Some(all)
+    // (Earlier versions also kept what's only a note that there are none.)
+    all.retain(|l| l.lines.iter().any(|x| !x.is_break && !is_note(&x.text)));
+    (!all.is_empty()).then_some(all)
 }
 
 pub fn keep(t: &Track, all: &[Lyrics]) {
@@ -583,7 +594,10 @@ pub fn fetch(t: &Track, length: f64, video: Option<&str>) -> Result<Vec<Lyrics>>
     // Nothing that's sure to fit: YouTube Music's are for the very recording that plays.
     if out.first().is_none_or(|l| l.kind == 2) {
         if let Some(Ok(Some(l))) = video.map(youtube) {
-            out.push(Lyrics { lines: clean(l.lines), ..l });
+            let lines = clean(l.lines);
+            if !lines.is_empty() {
+                out.push(Lyrics { lines, ..l });
+            }
         }
     }
     let lines = clean(lines);
@@ -674,6 +688,29 @@ mod tests {
         l.back.iter_mut().for_each(|w| w.row = false);
         find_rows(&mut l);
         assert_eq!(rows(&l), ["first echo", "second echo"]);
+    }
+
+    #[test]
+    fn songs_without_words_have_no_lyrics() {
+        for note in ["纯音乐，请欣赏", "纯音乐,请欣赏", "此歌曲为没有填词的纯音乐，请您欣赏", "暂无歌词"] {
+            assert!(clean(parse_lrc(&format!("[00:05.00]{note}"))).is_empty(), "{note}");
+            assert!(clean(parse_lrc(&format!("[99:00.00]{note}"))).is_empty(), "{note}");
+        }
+        // A song that sings about music keeps its lines.
+        assert_eq!(clean(parse_lrc("[00:01.00]我喜欢纯音乐的声音\n[00:04.00]没有歌词也能听懂")).iter().filter(|l| !l.is_break).count(), 2);
+    }
+
+    /// The one it was seen with. Needs the internet.
+    #[test]
+    #[ignore]
+    fn a_real_song_without_words() {
+        let t = Track { title: "Welcome To Los Santos".into(), artist: "Oh No".into(), ..Default::default() };
+        let raw = netease(&t, 154.0).unwrap();
+        println!("NetEase sends: {:?}", raw.1.iter().map(|l| &l.text).collect::<Vec<_>>());
+        for l in fetch(&t, 154.0, None).unwrap() {
+            println!("shown: {} {:?}", l.from, l.lines.iter().map(|l| &l.text).take(3).collect::<Vec<_>>());
+            assert!(!l.lines.iter().any(|l| l.text.contains("纯音乐")));
+        }
     }
 
     #[test]
