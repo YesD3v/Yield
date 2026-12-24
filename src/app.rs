@@ -1072,7 +1072,13 @@ impl App {
     }
 
     /// A few times a second.
+    /// What's on the screen, roughly: it changes when something else is.
+    pub fn goes_on(&self) -> (usize, u64, u8, bool, bool, bool) {
+        (self.view_at, self.open.number, self.overlay as u8, self.cinema, self.set.show_lyrics, self.set.show_queue)
+    }
+
     pub fn tick(&mut self) {
+        net::AGENT.rest();
         let old = |t: &Option<Instant>, ms| t.is_some_and(|t| t.elapsed() > Duration::from_millis(ms));
         if old(&self.dirty_session, 2000) {
             self.save_session();

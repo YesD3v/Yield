@@ -64,25 +64,22 @@ pub fn download(t: &Track, stop: &AtomicBool, part: &dyn Fn(f32)) -> Result<()> 
             return kept(t, file);
         }
     };
-    let bytes = loop {
+    while !b.complete() {
         if stop.load(Ordering::Relaxed) {
             return Err(Error::Other("called off".into()));
-        }
-        if let Some(all) = b.bytes() {
-            break all;
         }
         if let Some(e) = b.failed() {
             return Err(e);
         }
         part(b.available() as f32 / b.length.max(1) as f32);
         std::thread::sleep(Duration::from_millis(100));
-    };
+    }
     let file = format!("{}.{}", b.id, b.extension);
     let save = || {
         std::fs::create_dir_all(dir())?;
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let part = dir().join(format!("{file}.{}.part", N.fetch_add(1, Ordering::Relaxed)));
-        std::fs::write(&part, &bytes)?;
+        b.copy_to(&mut std::fs::File::create(&part)?)?;
         std::fs::rename(&part, dir().join(&file))
     };
     save().map_err(|e: std::io::Error| Error::Other(format!("couldn't save it: {e}")))?;

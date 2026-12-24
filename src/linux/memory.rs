@@ -40,6 +40,16 @@ pub fn tidy() {
     });
 }
 
+/// All that isn't in use goes.
+pub fn broom() {
+    trim();
+}
+
+/// (What's in use is never taken out here, so there's nothing to be careful about.)
+pub fn short() -> bool {
+    false
+}
+
 /// The memory that's only Yield's, in bytes: what a system monitor shows.
 pub fn private() -> usize {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();

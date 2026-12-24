@@ -5,8 +5,8 @@
 
 use serde_json::Value;
 use std::io::Read;
-use std::sync::LazyLock;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use ureq::tls::TlsConfig;
 
 pub const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
@@ -78,17 +78,51 @@ fn tls() -> TlsConfig {
 }
 
 /// No cookies: YouTube hands the same visitor back to whoever returns its cookie.
-pub static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+pub static AGENT: Lines = Lines(Mutex::new(None));
+
+/// The connections to the internet, and when one was last used. They're shared, so the next request goes out at once.
+pub struct Lines(Mutex<Option<(ureq::Agent, Instant)>>);
+
+impl Lines {
+    fn now(&self) -> ureq::Agent {
+        let mut l = self.0.lock().unwrap();
+        let (agent, used) = l.get_or_insert_with(|| (lines(), Instant::now()));
+        *used = Instant::now();
+        agent.clone()
+    }
+
+    pub fn get(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+        self.now().get(url)
+    }
+
+    pub fn post(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+        self.now().post(url)
+    }
+
+    /// Nothing was asked for in a while: what's still open is closed. (What's under way holds on to its own.)
+    pub fn rest(&self) {
+        let mut l = self.0.lock().unwrap();
+        let old = if l.as_ref().is_some_and(|(_, used)| used.elapsed() > Duration::from_secs(25)) { l.take() } else { None };
+        drop(l); // (nobody has to wait while they close)
+        drop(old);
+    }
+}
+
+fn lines() -> ureq::Agent {
     ureq::Agent::config_builder()
         .tls_config(tls())
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(20)))
         .timeout_per_read(Some(Duration::from_secs(20)))
-        .max_idle_connections_per_host(6)
+        // (Every open connection has this much room, twice. Usually it would be half a megabyte for each.)
+        .input_buffer_size(32 << 10)
+        .output_buffer_size(16 << 10)
+        .max_idle_connections(6)
+        .max_idle_connections_per_host(4)
         .build()
         .new_agent()
-});
+}
 
 fn read_all(mut resp: ureq::http::Response<ureq::Body>, limit: u64) -> Result<Vec<u8>> {
     let status = resp.status().as_u16();

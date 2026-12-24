@@ -249,6 +249,9 @@ struct Yield {
     dirty: bool,
     soon: Option<Instant>,
     tick_at: Instant,
+    care: crate::care::Care,
+    /// There's something to let go of, as soon as nothing moves.
+    trim: bool,
     /// Drawing took so long that nobody can be looking: it waits until then.
     unseen: Option<Instant>,
     dropped: Vec<String>,
@@ -321,6 +324,8 @@ pub fn run(tray: bool) {
         dirty: true,
         soon: None,
         tick_at: Instant::now(),
+        care: Default::default(),
+        trim: false,
         unseen: None,
         dropped: vec![],
         started: false,
@@ -861,6 +866,7 @@ impl Yield {
         }
         crate::memory::give_back(!self.app.playing());
         crate::memory::tidy();
+        self.care.again();
     }
 
     /// Where the window is, for the next time.
@@ -1435,6 +1441,11 @@ impl ApplicationHandler<Say> for Yield {
         if self.tick_at <= now {
             self.tick_at = now + Duration::from_millis(250);
             self.app.tick();
+            self.trim |= self.care.look(self.app.playing(), (self.app.goes_on(), self.hidden, self.mini.is_some()));
+            if self.trim && !self.dirty && !self.ui.busy && self.mini.as_ref().is_none_or(|m| !m.dirty) {
+                self.trim = false;
+                self.ui.g.calm();
+            }
             // The line under the song moves on.
             self.dirty |= self.main.is_some() && (self.app.playing() || self.app.notice.is_some());
             let small = self.main.as_ref().is_some_and(|m| m.window.is_minimized() == Some(true));

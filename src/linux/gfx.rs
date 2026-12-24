@@ -112,6 +112,18 @@ impl Card {
     pub fn put_away(&mut self) {
         self.0 = None;
     }
+
+    #[cfg(windows)]
+    pub fn awake(&self) -> Option<&Gfx> {
+        self.0.as_ref()
+    }
+
+    /// Nothing moves: what's only kept in case it's needed again goes.
+    pub fn calm(&mut self) {
+        if let Some(g) = &mut self.0 {
+            g.calm();
+        }
+    }
 }
 
 impl From<Gfx> for Card {
@@ -145,6 +157,8 @@ pub struct Gfx {
     // (In this order, so what's on the graphics card goes before the card does.)
     scene: Option<sk::Surface>,
     frosted: Option<sk::Image>,
+    /// The last frame that needed those two. They're as large as the window: they go when nothing floats over it any more.
+    floated: u64,
     behind: Option<sk::Surface>,
     target: RefCell<Option<sk::Surface>>,
     canvas: Cell<*const Canvas>,
@@ -209,6 +223,7 @@ impl Gfx {
         Gfx {
             scene: None,
             frosted: None,
+            floated: 0,
             behind: None,
             target: RefCell::new(None),
             canvas: Cell::new(std::ptr::null()),
@@ -305,10 +320,25 @@ impl Gfx {
 
     fn tidy(&mut self) {
         let now = self.frame;
-        if self.frame % 64 == 0 {
-            self.texts.retain(|_, (_, used)| now - *used < 240);
+        if now % 32 == 0 {
+            // A line that's laid out takes a few KB. Scrolling back finds them again, but not a thousand of them.
+            let long = if self.texts.len() > 500 { 45 } else { 240 };
+            self.texts.retain(|_, (_, used)| now - *used < long);
         }
         self.kept.retain(|_, (_, _, used)| now - *used < 90);
+        if self.scene.is_some() && now - self.floated > 120 {
+            self.scene_drop();
+        }
+    }
+
+    /// Nothing much goes on: only what's on the screen now is kept, here and on the graphics card.
+    fn calm(&mut self) {
+        let now = self.frame;
+        self.texts.retain(|_, (_, used)| now - *used < 2);
+        self.kept.retain(|_, (_, _, used)| now - *used < 2);
+        if let Some(c) = &self.device.card {
+            c.borrow_mut().perform_deferred_cleanup(std::time::Duration::from_secs(2), None);
+        }
     }
 
     /// Starts drawing on a picture instead of a window.
@@ -333,6 +363,7 @@ impl Gfx {
 
     /// What's drawn from here on can be shown blurred behind something on top of it.
     pub fn scene_begin(&mut self, w: f32, h: f32) {
+        self.floated = self.frame;
         let (w, h) = ((w * self.scale).round().max(1.0) as i32, (h * self.scale).round().max(1.0) as i32);
         if self.scene.as_mut().is_none_or(|s| (s.width(), s.height()) != (w, h)) {
             self.scene = self.device.sheet(w as u32, h as u32);
@@ -364,7 +395,7 @@ impl Gfx {
         self.place();
     }
 
-    pub fn scene_drop(&mut self) {
+    fn scene_drop(&mut self) {
         self.scene = None;
         self.frosted = None;
     }
@@ -936,6 +967,9 @@ pub fn genre_picture(picture: &str, w: usize, h: usize, (at_x, at_y): (f32, f32)
 
 // ---------------------------------------------------------------- picture files
 
+/// This thread reads no more pictures. (Nothing was set up for them.)
+pub fn done_decoding() {}
+
 /// Reads a picture, made smaller so its short side is about `size` (0: as it is).
 pub fn decode(bytes: &[u8], size: u32) -> Option<Pixels> {
     let whole = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.decode().ok()?;
@@ -960,7 +994,7 @@ pub fn decode(bytes: &[u8], size: u32) -> Option<Pixels> {
 
 /// (With Skia on Windows there's no taskbar to put them in.)
 #[cfg(windows)]
-pub fn icons_for_windows(_: &[&Icon], _: u32) -> Vec<windows::Win32::UI::WindowsAndMessaging::HICON> {
+pub fn icons_for_windows(_: &Gfx, _: &[&Icon], _: u32) -> Vec<windows::Win32::UI::WindowsAndMessaging::HICON> {
     vec![]
 }
 

@@ -5,6 +5,7 @@
 //! is taken care of here.
 
 use crate::icons::Icon;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -83,6 +84,17 @@ impl Card {
     pub fn put_away(&mut self) {
         self.0 = None;
     }
+
+    pub fn awake(&self) -> Option<&Gfx> {
+        self.0.as_ref()
+    }
+
+    /// Nothing moves: what's only kept in case it's needed again goes.
+    pub fn calm(&mut self) {
+        if let Some(g) = &mut self.0 {
+            g.calm();
+        }
+    }
 }
 
 impl From<Gfx> for Card {
@@ -115,11 +127,17 @@ pub struct Gfx {
     shapes: HashMap<*const u8, ID2D1PathGeometry>,
     texts: HashMap<u64, (Rc<Laid>, u64)>,
     kept: HashMap<u64, (Image, Rect, u64)>,
+    /// The colors of fades, on the graphics card: most are the same in every frame.
+    fades: RefCell<HashMap<u64, (ID2D1GradientStopCollection, u64)>>,
     frame: u64,
     pub scale: f32,
     moves: Vec<Matrix3x2>,
     scene: Option<ID2D1Bitmap1>,
+    /// The scene at a quarter of its size: sharp, and blurred.
+    small: Option<ID2D1Bitmap1>,
     frosted: Option<ID2D1Bitmap1>,
+    /// The last frame that needed those three. They're as large as the window: they go when nothing floats over it any more.
+    floated: u64,
     back: Option<ID2D1Image>,
     pub tickers: Tickers,
     /// What's under the pointer, or picked: long words in there travel.
@@ -136,8 +154,12 @@ impl Gfx {
     pub fn new() -> Result<Gfx> {
         unsafe {
             let mut device = None;
-            for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
-                if D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None).is_ok() {
+            // Everything is drawn from one thread, and little of it: the driver's own threads would only cost memory
+            // (10 MB and more) and a fifth more work.
+            let plain = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            let alone = plain | D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+            for (kind, how) in [(D3D_DRIVER_TYPE_HARDWARE, alone), (D3D_DRIVER_TYPE_HARDWARE, plain), (D3D_DRIVER_TYPE_WARP, plain)] {
+                if D3D11CreateDevice(None, kind, HMODULE::default(), how, None, D3D11_SDK_VERSION, Some(&mut device), None, None).is_ok() {
                     break;
                 }
             }
@@ -166,11 +188,14 @@ impl Gfx {
                 shapes: HashMap::new(),
                 texts: HashMap::new(),
                 kept: HashMap::new(),
+                fades: RefCell::default(),
                 frame: 0,
                 scale: 1.0,
                 moves: vec![IDENTITY],
                 scene: None,
+                small: None,
                 frosted: None,
+                floated: 0,
                 back: None,
                 tickers: Tickers::default(),
                 live: vec![],
@@ -197,11 +222,14 @@ impl Gfx {
             shapes: HashMap::new(),
             texts: HashMap::new(),
             kept: HashMap::new(),
+            fades: RefCell::default(),
             frame: 0,
             scale: 1.0,
             moves: vec![IDENTITY],
             scene: None,
+            small: None,
             frosted: None,
+            floated: 0,
             back: None,
             tickers: Tickers::default(),
             live: vec![],
@@ -309,10 +337,33 @@ impl Gfx {
 
     fn tidy(&mut self) {
         let now = self.frame;
-        if self.frame % 64 == 0 {
-            self.texts.retain(|_, (_, used)| now - *used < 240);
+        if now % 32 == 0 {
+            // A line that's laid out takes a few KB. Scrolling back finds them again, but not a thousand of them.
+            let long = if self.texts.len() > 500 { 45 } else { 240 };
+            self.texts.retain(|_, (_, used)| now - *used < long);
         }
         self.kept.retain(|_, (_, _, used)| now - *used < 90);
+        // (Ones that change with every frame aren't worth keeping.)
+        self.fades.get_mut().retain(|_, (_, used)| now - *used < 8);
+        if self.scene.is_some() && now - self.floated > 120 {
+            self.scene_drop();
+        }
+    }
+
+    /// Nothing much goes on: only what's on the screen now is kept, and the driver gives back what it holds for later.
+    /// (It waits for all that's under way first, three frames or so: not while anything moves.)
+    fn calm(&mut self) {
+        let now = self.frame;
+        self.texts.retain(|_, (_, used)| now - *used < 2);
+        self.kept.retain(|_, (_, _, used)| now - *used < 2);
+        unsafe {
+            if let Ok(d) = self.ctx.GetDevice() {
+                d.ClearResources(0);
+            }
+            if let Ok(d) = self.device.cast::<IDXGIDevice3>() {
+                d.Trim();
+            }
+        }
     }
 
     /// Starts drawing on a picture instead of a window.
@@ -347,12 +398,13 @@ impl Gfx {
 
     /// What's drawn from here on can be shown blurred behind something on top of it.
     pub fn scene_begin(&mut self, w: f32, h: f32) {
+        self.floated = self.frame;
         unsafe {
             let size = D2D_SIZE_U { width: (w * self.scale).round().max(1.0) as u32, height: (h * self.scale).round().max(1.0) as u32 };
             if self.scene.as_ref().is_none_or(|s| s.GetPixelSize() != size) {
-                self.scene = self.ctx.CreateBitmap(size, None, 0, &self.props(D2D1_BITMAP_OPTIONS_TARGET, D2D1_ALPHA_MODE_PREMULTIPLIED)).ok();
-                let small = D2D_SIZE_U { width: size.width / 4 + 1, height: size.height / 4 + 1 };
-                self.frosted = self.ctx.CreateBitmap(small, None, 0, &self.props(D2D1_BITMAP_OPTIONS_TARGET, D2D1_ALPHA_MODE_PREMULTIPLIED)).ok();
+                let make = |size| self.ctx.CreateBitmap(size, None, 0, &self.props(D2D1_BITMAP_OPTIONS_TARGET, D2D1_ALPHA_MODE_PREMULTIPLIED)).ok();
+                let quarter = D2D_SIZE_U { width: size.width / 4 + 1, height: size.height / 4 + 1 };
+                (self.scene, self.small, self.frosted) = (make(size), make(quarter), make(quarter));
             }
             if let Some(s) = &self.scene {
                 self.back = self.ctx.GetTarget().ok();
@@ -364,16 +416,16 @@ impl Gfx {
     /// Back to the window, with the scene on it and its blurred copy ready.
     pub fn scene_end(&mut self) {
         unsafe {
-            let (Some(scene), Some(small), Some(back)) = (&self.scene, &self.frosted, self.back.take()) else { return };
+            let (Some(scene), Some(back)) = (&self.scene, self.back.take()) else { return };
             // Blurred at a quarter of the size: the blur hides it, and it costs almost nothing.
-            let half = self.ctx.CreateBitmap(small.GetPixelSize(), None, 0, &self.props(D2D1_BITMAP_OPTIONS_TARGET, D2D1_ALPHA_MODE_PREMULTIPLIED));
             self.ctx.SetTransform(&IDENTITY);
-            if let Ok(half) = half {
+            if let (Some(small), Some(frosted)) = (&self.small, &self.frosted) {
                 let size = scene.GetSize();
-                self.ctx.SetTarget(&half);
-                self.ctx.DrawBitmap(scene, Some(&rect(0.0, 0.0, size.width / 4.0, size.height / 4.0).d2d()), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
                 self.ctx.SetTarget(small);
-                self.set_blur(&half, 4.5, true);
+                self.ctx.Clear(None);
+                self.ctx.DrawBitmap(scene, Some(&rect(0.0, 0.0, size.width / 4.0, size.height / 4.0).d2d()), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                self.ctx.SetTarget(frosted);
+                self.set_blur(small, 4.5, true);
                 if let Ok(out) = self.blur.GetOutput() {
                     self.ctx.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_COPY);
                 }
@@ -385,9 +437,8 @@ impl Gfx {
         }
     }
 
-    pub fn scene_drop(&mut self) {
-        self.scene = None;
-        self.frosted = None;
+    fn scene_drop(&mut self) {
+        (self.scene, self.small, self.frosted) = (None, None, None);
     }
 
     /// The scene, blurred, inside a rounded shape.
@@ -544,8 +595,19 @@ impl Gfx {
     }
 
     fn stops(&self, stops: &[(f32, Color)]) -> Option<ID2D1GradientStopCollection> {
+        let mut h = DefaultHasher::new();
+        for (at, c) in stops {
+            [*at, c.r, c.g, c.b, c.a].map(f32::to_bits).hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((s, used)) = self.fades.borrow_mut().get_mut(&key) {
+            *used = self.frame;
+            return Some(s.clone());
+        }
         let all: Vec<_> = stops.iter().map(|(at, c)| D2D1_GRADIENT_STOP { position: *at, color: c.d2d() }).collect();
-        unsafe { self.ctx.cast::<ID2D1RenderTarget>().ok()?.CreateGradientStopCollection(&all, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok() }
+        let made = unsafe { self.ctx.cast::<ID2D1RenderTarget>().ok()?.CreateGradientStopCollection(&all, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()? };
+        self.fades.borrow_mut().insert(key, (made.clone(), self.frame));
+        Some(made)
     }
 
     fn gradient(&self, from: (f32, f32), to: (f32, f32), stops: &[(f32, Color)], draw: impl FnOnce(&Gfx, &ID2D1LinearGradientBrush)) {
@@ -996,16 +1058,30 @@ impl Pen for Drawn {
 // ---------------------------------------------------------------- picture files, through Windows
 
 thread_local! {
-    static WIC: Option<IWICImagingFactory> = unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()
-    };
+    static WIC: RefCell<Option<IWICImagingFactory>> = const { RefCell::new(None) };
+}
+
+fn wic() -> Option<IWICImagingFactory> {
+    WIC.with(|w| {
+        if w.borrow().is_none() {
+            *w.borrow_mut() = unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()
+            };
+        }
+        w.borrow().clone()
+    })
+}
+
+/// This thread reads no more pictures.
+pub fn done_decoding() {
+    WIC.with(|w| w.take());
 }
 
 /// Reads a picture, made smaller so its short side is about `size` (0: as it is).
 pub fn decode(bytes: &[u8], size: u32) -> Option<Pixels> {
-    WIC.with(|wic| unsafe {
-        let wic = wic.as_ref()?;
+    unsafe {
+        let wic = wic()?;
         let stream = wic.CreateStream().ok()?;
         stream.InitializeFromMemory(bytes).ok()?;
         let frame = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
@@ -1024,14 +1100,14 @@ pub fn decode(bytes: &[u8], size: u32) -> Option<Pixels> {
         let mut data = vec![0u8; (w * h * 4) as usize];
         convert.CopyPixels(std::ptr::null(), w * 4, &mut data).ok()?;
         Some(Pixels { data, w, h })
-    })
+    }
 }
 
-/// Icons in white, as Windows wants them for its own buttons.
-pub fn icons_for_windows(all: &[&Icon], size: u32) -> Vec<windows::Win32::UI::WindowsAndMessaging::HICON> {
+/// Icons in white, as Windows wants them for its own buttons. (Not in the middle of a frame.)
+pub fn icons_for_windows(g: &Gfx, all: &[&Icon], size: u32) -> Vec<windows::Win32::UI::WindowsAndMessaging::HICON> {
     use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
     use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
-    let Ok(mut g) = Gfx::new() else { return vec![] };
+    let mut g = g.twin();
     all.iter().filter_map(|i| {
         let target = g.shot_begin(size, size, 1.0);
         g.clear(Color::rgb(0.0, 0.0, 0.0).alpha(0.0));
@@ -1048,8 +1124,8 @@ pub fn icons_for_windows(all: &[&Icon], size: u32) -> Vec<windows::Win32::UI::Wi
 }
 
 pub fn save_png(p: &Pixels, path: &str) -> Result<()> {
-    WIC.with(|wic| unsafe {
-        let wic = wic.as_ref().expect("Windows' picture reader");
+    unsafe {
+        let wic = wic().expect("Windows' picture reader");
         let stream = wic.CreateStream()?;
         stream.InitializeFromFilename(&windows::core::HSTRING::from(path), 0x4000_0000)?;
         let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
@@ -1064,5 +1140,5 @@ pub fn save_png(p: &Pixels, path: &str) -> Result<()> {
         frame.WritePixels(p.h, p.w * 4, &p.data)?;
         frame.Commit()?;
         encoder.Commit()
-    })
+    }
 }

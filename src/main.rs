@@ -7,6 +7,7 @@ mod account;
 mod app;
 mod audio;
 mod basics;
+mod care;
 mod covers;
 mod decode;
 mod discord;
@@ -106,7 +107,8 @@ fn probe(query: &str) {
     if let yt::Source::Memory(b) = &source {
         let file = store::LOCAL.join(format!("probe.{}", b.extension));
         let _ = std::fs::create_dir_all(&*store::LOCAL);
-        std::fs::write(&file, b.wait().expect("all of it")).expect("a file");
+        b.wait().expect("all of it");
+        b.copy_to(&mut std::fs::File::create(&file).expect("a file")).expect("a copy");
         let f = decode::Decoder::open(&yt::Source::File(file.to_string_lossy().into()), Default::default()).expect("open the file");
         println!("as a .{} file: {:.2} s {}", b.extension, f.seconds, if (f.seconds - d.seconds).abs() < 0.5 { "(the same: good)" } else { "WRONG LENGTH" });
     }

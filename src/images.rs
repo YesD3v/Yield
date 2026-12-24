@@ -11,7 +11,8 @@ use crate::{covers, net, store};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::{Condvar, LazyLock, Mutex};
+use std::time::Duration;
 
 const BUDGET: usize = 28 << 20;
 
@@ -20,25 +21,49 @@ enum Job {
     Mood(String),
 }
 
-static JOBS: LazyLock<Arc<(Mutex<VecDeque<Job>>, Condvar)>> = LazyLock::new(|| {
-    let q: Arc<(Mutex<VecDeque<Job>>, Condvar)> = Arc::default();
-    for _ in 0..5 {
-        let q = q.clone();
-        let _ = std::thread::Builder::new().name("covers".into()).spawn(move || loop {
-            let mut jobs = q.0.lock().unwrap();
-            // The newest first: it's what's on screen now.
-            let job = loop {
-                match jobs.pop_back() {
-                    Some(j) => break j,
-                    None => jobs = q.1.wait(jobs).unwrap(),
-                }
-            };
-            drop(jobs);
-            work(job);
-        });
+/// What's to do, how many are at it, and how many of those have nothing to do.
+#[derive(Default)]
+struct Work {
+    jobs: VecDeque<Job>,
+    hands: usize,
+    free: usize,
+}
+
+static WORK: LazyLock<(Mutex<Work>, Condvar)> = LazyLock::new(Default::default);
+const HANDS: usize = 5;
+
+fn ask(job: Job) {
+    let mut w = WORK.0.lock().unwrap();
+    w.jobs.push_back(job);
+    if w.free < w.jobs.len() && w.hands < HANDS && std::thread::Builder::new().name("covers".into()).spawn(hand).is_ok() {
+        w.hands += 1;
     }
-    q
-});
+    WORK.1.notify_one();
+}
+
+/// Works until there has been nothing to do for a while.
+fn hand() {
+    loop {
+        let mut w = WORK.0.lock().unwrap();
+        // The newest first: it's what's on screen now.
+        let job = loop {
+            if let Some(j) = w.jobs.pop_back() {
+                break j;
+            }
+            w.free += 1;
+            let (back, late) = WORK.1.wait_timeout(w, Duration::from_secs(8)).unwrap();
+            w = back;
+            w.free -= 1;
+            if late.timed_out() && w.jobs.is_empty() {
+                w.hands -= 1;
+                drop(w);
+                return gfx::done_decoding();
+            }
+        };
+        drop(w);
+        work(job);
+    }
+}
 
 fn work(job: Job) {
     match job {
@@ -154,8 +179,7 @@ impl Images {
         if !e.asked {
             e.asked = true;
             self.pending += 1;
-            JOBS.0.lock().unwrap().push_back(Job::Cover(url.into(), size));
-            JOBS.1.notify_one();
+            ask(Job::Cover(url.into(), size));
         }
         if let Some(p) = e.waiting.take() {
             e.image = g.upload(&p);
@@ -174,15 +198,25 @@ impl Images {
 
     fn arrived(&mut self, url: String, size: u32, p: Option<Pixels>) {
         self.pending = self.pending.saturating_sub(1);
-        if let Some(e) = self.all.get_mut(&(url, size)) {
-            e.waiting = p;
+        let (now, key) = (self.frame, (url, size));
+        match self.all.get_mut(&key) {
+            // What it was for is off the screen by now. It would wait in memory for somebody to come back; it's just as
+            // well read again then.
+            Some(e) if e.used + 30 < now => { self.all.remove(&key); }
+            Some(e) => e.waiting = p,
+            None => {}
         }
     }
 
     /// Once a frame: lets go of what wasn't seen for a while, when there's too much.
     pub fn tidy(&mut self) {
         self.frame += 1;
-        if self.bytes < BUDGET || self.frame % 16 != 0 {
+        if self.frame % 16 != 0 {
+            return;
+        }
+        let now = self.frame;
+        self.all.retain(|_, e| e.waiting.is_none() || e.used + 30 > now);
+        if self.bytes < BUDGET {
             return;
         }
         let mut old: Vec<_> = self.all.iter().filter(|(_, e)| e.image.is_some() && e.used + 30 < self.frame).map(|(k, e)| (e.used, k.clone())).collect();
@@ -204,8 +238,7 @@ impl Images {
 }
 
 pub fn ask_mood(url: &str) {
-    JOBS.0.lock().unwrap().push_back(Job::Mood(url.into()));
-    JOBS.1.notify_one();
+    ask(Job::Mood(url.into()));
 }
 
 pub type MoodOf = Option<Mood>;

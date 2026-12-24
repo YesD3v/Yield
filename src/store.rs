@@ -5,7 +5,8 @@
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::fs;
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// The folder every program's own data goes to: what can't be made again (or, with `local`, what can).
@@ -29,27 +30,57 @@ pub static DATA: LazyLock<PathBuf> = LazyLock::new(|| scratch().unwrap_or_else(|
 pub static LOCAL: LazyLock<PathBuf> = LazyLock::new(|| scratch().map(|d| d.join("local")).unwrap_or_else(|| home(true).join("Yield")));
 
 pub fn load<T: DeserializeOwned + Default>(name: &str) -> T {
+    or_default(name, read)
+}
+
+/// For a file of several MB.
+pub fn load_large<T: DeserializeOwned + Default>(name: &str) -> T {
+    or_default(name, read_large)
+}
+
+fn or_default<T: Default>(name: &str, read: fn(&Path) -> Option<serde_json::Result<T>>) -> T {
     let path = DATA.join(name);
-    let Ok(bytes) = fs::read(&path) else { return T::default() };
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-    serde_json::from_slice(bytes).unwrap_or_else(|e| {
+    let Some(found) = read(&path) else { return T::default() };
+    found.unwrap_or_else(|e| {
         log(&format!("{name} couldn't be read ({e}); kept as {name}.broken"));
         let _ = fs::copy(&path, DATA.join(format!("{name}.broken")));
         T::default()
     })
 }
 
+/// What some programs put in front of a text file.
+const MARK: &[u8] = b"\xEF\xBB\xBF";
+
+/// None if there's no such file.
+fn read<T: DeserializeOwned>(path: &Path) -> Option<serde_json::Result<T>> {
+    let bytes = fs::read(path).ok()?;
+    Some(serde_json::from_slice(bytes.strip_prefix(MARK).unwrap_or(&bytes)))
+}
+
+/// The same a piece at a time, so the file isn't in memory as a whole next to what's made of it.
+fn read_large<T: DeserializeOwned>(path: &Path) -> Option<serde_json::Result<T>> {
+    let mut r = BufReader::with_capacity(64 << 10, fs::File::open(path).ok()?);
+    if r.fill_buf().ok()?.starts_with(MARK) {
+        r.consume(MARK.len());
+    }
+    Some(serde_json::from_reader(r))
+}
+
 pub fn save<T: Serialize + ?Sized>(name: &str, value: &T) {
-    let Ok(bytes) = serde_json::to_vec(value) else { return };
     let _ = fs::create_dir_all(&*DATA);
     let tmp = DATA.join(format!("{name}.tmp"));
-    if fs::write(&tmp, bytes).is_ok() {
+    if write(&tmp, value).is_ok() {
         let _ = fs::rename(&tmp, DATA.join(name));
     }
 }
 
+fn write<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Result<()> {
+    let mut w = BufWriter::with_capacity(64 << 10, fs::File::create(path)?);
+    serde_json::to_writer(&mut w, value)?;
+    w.flush()
+}
+
 pub fn log(line: &str) {
-    use std::io::Write;
     static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _gate = GATE.lock();
     let dir = LOCAL.join("logs");
@@ -87,4 +118,27 @@ pub fn now_iso() -> String {
     let (y, m, d) = civil(t.div_euclid(86_400));
     let s = t.rem_euclid(86_400);
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_come_back_the_same() {
+        let path = std::env::temp_dir().join(format!("yield-store-{}.json", std::process::id()));
+        let all: Vec<String> = (0..60_000).map(|i| format!("Song {i} \u{e9}\u{1F3B5}")).collect();
+        for read in [read::<Vec<String>>, read_large::<Vec<String>>] {
+            write(&path, &all).unwrap();
+            assert_eq!(read(&path).unwrap().unwrap(), all);
+            // As other programs may save it: with a mark in front.
+            let marked = [MARK, &fs::read(&path).unwrap()].concat();
+            fs::write(&path, &marked).unwrap();
+            assert_eq!(read(&path).unwrap().unwrap(), all);
+            fs::write(&path, &marked[..marked.len() / 2]).unwrap();
+            assert!(read(&path).unwrap().is_err(), "half a file isn't taken for a whole one");
+            let _ = fs::remove_file(&path);
+            assert!(read(&path).is_none());
+        }
+    }
 }

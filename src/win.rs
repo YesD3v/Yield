@@ -59,6 +59,9 @@ struct Window {
     tray: Option<TrayWindow>,
     /// The pointer was over the tray icon: the graphics are ready, should Yield be opened.
     ready: Option<Instant>,
+    care: crate::care::Care,
+    /// There's something to let go of, as soon as nothing moves.
+    trim: bool,
 }
 
 /// The tray icon's menu, while it's open.
@@ -106,6 +109,14 @@ pub fn windows_is_light() -> bool {
     let (mut v, mut n) = (0u32, 4u32);
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
     unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut n)) == ERROR_SUCCESS && v == 1 }
+}
+
+/// For how many milliseconds nobody has touched the mouse or a key.
+fn hands_off() -> u32 {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut l = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+    unsafe { if GetLastInputInfo(&mut l).as_bool() { GetTickCount().wrapping_sub(l.dwTime) } else { u32::MAX } }
 }
 
 /// What Windows speaks: "de", "fr"...
@@ -282,7 +293,7 @@ pub fn run(tray: bool) {
         if std::env::args().any(|a| a == "--play-on") {
             app.toggle_play(); // it was playing when the update went in
         }
-        let mut win = Window { app, ui: Ui::new(Gfx::new().expect("graphics")), stage: Stage::default(), surface: None, media, hidden: tray, last_click: None, dirty: true, before_full: None, taskbar: Taskbar::default(), mini: None, tray: None, ready: None };
+        let mut win = Window { app, ui: Ui::new(Gfx::new().expect("graphics")), stage: Stage::default(), surface: None, media, hidden: tray, last_click: None, dirty: true, before_full: None, taskbar: Taskbar::default(), mini: None, tray: None, ready: None, care: Default::default(), trim: false };
         if tray {
             win.ui.g.put_away();
         }
@@ -1122,7 +1133,7 @@ fn act(win: &mut Window, hwnd: HWND) {
                 WindowAction::OpenUrl(u) => open(u),
                 WindowAction::Song | WindowAction::State => {
                     show_media(win, hwnd, a == WindowAction::Song);
-                    win.taskbar.show(hwnd, &win.app, false);
+                    win.taskbar.show(hwnd, &win.app, &win.ui.g, false);
                     win.app.show_discord();
                     if let Some(m) = &mut win.mini {
                         m.dirty = true;
@@ -1143,7 +1154,7 @@ struct Taskbar {
 }
 
 impl Taskbar {
-    fn show(&mut self, hwnd: HWND, app: &App, fresh: bool) {
+    fn show(&mut self, hwnd: HWND, app: &App, card: &gfx::Card, fresh: bool) {
         use crate::icons;
         unsafe {
             if fresh {
@@ -1156,8 +1167,9 @@ impl Taskbar {
                 return;
             }
             if self.icons.is_empty() {
+                let Some(g) = card.awake() else { return };
                 let size = (16.0 * GetDpiForSystem() as f32 / 96.0).round() as u32;
-                self.icons = gfx::icons_for_windows(&[&icons::PREVIOUS, &icons::PLAY, &icons::PAUSE, &icons::NEXT, &icons::VOLUME, &icons::MUTED], size);
+                self.icons = gfx::icons_for_windows(g, &[&icons::PREVIOUS, &icons::PLAY, &icons::PAUSE, &icons::NEXT, &icons::VOLUME, &icons::MUTED], size);
             }
             let [back, play, pause, on, loud, muted] = self.icons[..] else { return };
             let all = [(back, "Previous"), if now.0 { (pause, "Pause") } else { (play, "Play") }, (on, "Next"), if now.1 { (muted, "Unmute") } else { (loud, "Mute") }];
@@ -1404,6 +1416,8 @@ fn rest(win: &mut Window) {
     }
     crate::memory::give_back(!win.app.playing());
     crate::memory::tidy();
+    win.care.again();
+    win.trim = false;
 }
 
 extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1421,8 +1435,8 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
     if msg == taskbar_ready() {
         // (Also after Explorer has started again: the buttons and the tray icon are gone then.)
         with(&mut |w| {
-            let Window { app, taskbar, .. } = w;
-            taskbar.show(hwnd, app, true);
+            let Window { app, taskbar, ui, .. } = w;
+            taskbar.show(hwnd, app, &ui.g, true);
             None
         });
         tray_again(hwnd);
@@ -1563,8 +1577,8 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         // A button in the taskbar's preview.
         WM_COMMAND if (wp.0 >> 16) as u32 == THBN_CLICKED => with(&mut |w| {
             w.app.run_action(["previous", "play", "next", "mute"][(wp.0 & 3).min(3)]);
-            let Window { app, taskbar, .. } = w;
-            taskbar.show(hwnd, app, false);
+            let Window { app, taskbar, ui, .. } = w;
+            taskbar.show(hwnd, app, &ui.g, false);
             w.dirty = true;
             zero
         }),
@@ -1586,6 +1600,11 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         }),
         WM_TIMER => with(&mut |w| {
             w.app.tick();
+            w.trim |= w.care.look(w.app.playing(), (w.app.goes_on(), w.hidden, w.mini.is_some()));
+            if w.trim && !w.dirty && !w.ui.busy && w.mini.as_ref().is_none_or(|m| !m.dirty) && (w.ui.mouse.0 < 0.0 || hands_off() > 1000) {
+                w.trim = false;
+                w.ui.g.calm();
+            }
             if w.ready.is_some_and(|t| t.elapsed() > Duration::from_secs(8)) {
                 w.ready = None;
                 if w.hidden && w.mini.is_none() && w.tray.is_none() {

@@ -276,9 +276,9 @@ pub fn wants(bytes: u64) -> bool {
 }
 
 /// Returns the file it's in now.
-pub fn keep(video: &str, extension: &str, bytes: &[u8]) -> Option<PathBuf> {
+pub fn keep(video: &str, extension: &str, write: impl FnOnce(&mut fs::File) -> std::io::Result<()>) -> Option<PathBuf> {
     let (tmp, to) = (CACHE.join(format!("{video}.part")), CACHE.join(format!("{video}.{extension}")));
-    if fs::create_dir_all(&*CACHE).and_then(|_| fs::write(&tmp, bytes)).and_then(|_| fs::rename(&tmp, &to)).is_ok() {
+    if fs::create_dir_all(&*CACHE).and_then(|_| write(&mut fs::File::create(&tmp)?)).and_then(|_| fs::rename(&tmp, &to)).is_ok() {
         *PLAYS.lock().unwrap().entry(video.into()).or_default() += 1;
         trim(Some(video));
         return Some(to);
@@ -286,8 +286,8 @@ pub fn keep(video: &str, extension: &str, bytes: &[u8]) -> Option<PathBuf> {
     None
 }
 
-/// A file that's gone as soon as nobody has it open any more.
-pub fn aside(bytes: &[u8]) -> Option<fs::File> {
+/// An empty file that's gone as soon as nobody has it open any more.
+pub fn aside() -> Option<fs::File> {
     let _ = fs::create_dir_all(&*LOCAL);
     let path = LOCAL.join(format!("now-{:016x}", crate::app::dice()));
     let mut how = fs::File::options();
@@ -295,13 +295,28 @@ pub fn aside(bytes: &[u8]) -> Option<fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        how.custom_flags(0x0400_0000); // FILE_FLAG_DELETE_ON_CLOSE
+        // FILE_ATTRIBUTE_TEMPORARY: Windows only writes it to the disk if it runs out of room. FILE_FLAG_DELETE_ON_CLOSE.
+        how.attributes(0x100).custom_flags(0x0400_0000);
     }
-    let mut f = how.open(&path).ok()?;
+    let f = how.open(&path).ok()?;
     #[cfg(unix)]
     let _ = fs::remove_file(&path);
-    std::io::Write::write_all(&mut f, bytes).ok()?;
     Some(f)
+}
+
+/// All of it, at this place in the file.
+pub fn write_at(f: &fs::File, mut bytes: &[u8], mut at: u64) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        #[cfg(windows)]
+        let n = std::os::windows::fs::FileExt::seek_write(f, bytes, at)?;
+        #[cfg(unix)]
+        let n = std::os::unix::fs::FileExt::write_at(f, bytes, at)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        (bytes, at) = (&bytes[n..], at + n as u64);
+    }
+    Ok(())
 }
 
 pub fn read_at(f: &fs::File, to: &mut [u8], at: u64) -> std::io::Result<usize> {
