@@ -18,7 +18,7 @@ const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
 #[cfg(not(windows))]
 const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES-LINUX.txt");
 
-const PAGES: [Page; 15] = [
+const PAGES: [Page; 17] = [
     ("you", "You", "", &icons::ARTIST, 9),
     ("playback", "Playback", "How songs sound and how fast they go.", &icons::PLAY, 0),
     ("equalizer", "Equalizer", "Shape the sound, or pick a curve that's ready.", &icons::EQUALIZER, 0),
@@ -26,6 +26,8 @@ const PAGES: [Page; 15] = [
     ("shortcuts", "Shortcuts", "Click the keys to change them. With the globe on, they also work while another app or a game is in front.", &icons::KEYBOARD, 0),
     ("mini", "Miniplayer", "The small player that floats over your other windows.", &icons::MINI, 0),
     ("appearance", "Appearance", "Choose the overall appearance of the app.", &icons::PALETTE, 1),
+    ("sidebar", "Sidebar", "Its buttons, their order, and how wide it is.", &icons::SIDEBAR, 1),
+    ("icons", "Icons", "Icon sets and your own icons, how big, how thick and in which colors, and Yield's logo.", &icons::GRID, 1),
     ("covers", "Covers", "How mixes, playlists and genres are drawn.", &icons::PICTURE, 1),
     ("taste", "Recommendations", "How Yield picks music for you: Home, Explore, mixes, radio and what plays next.", &icons::SPARK, 2),
     ("local", "Your files", "Play music you already have on this PC.", &icons::FOLDER, 2),
@@ -38,7 +40,7 @@ const PAGES: [Page; 15] = [
 const GROUPS: [&str; 4] = ["Player", "Interface", "Music", "Application"];
 
 /// What the search finds: (page, name, other words for it).
-const FINDS: [(&str, &str, &str); 56] = [
+const FINDS: [(&str, &str, &str); 63] = [
     ("you", "Your listening", "stats top artists songs hours played wrapped styles favorite album"),
     ("playback", "Speed", "faster slower tempo"),
     ("playback", "Slowed, nightcore", "reverb style edit sped up"),
@@ -73,6 +75,13 @@ const FINDS: [(&str, &str, &str); 56] = [
     ("appearance", "Look", "halftone liquid glass theme style"),
     ("appearance", "Color theme", "dynamic album cover accent custom preset background"),
     ("appearance", "Tint, brightness and motion", "background fps frame rate darker"),
+    ("sidebar", "Sidebar buttons", "order move reorder hide remove home library explore search open close"),
+    ("sidebar", "Sidebar size", "width closed collapsed narrow wide names"),
+    ("icons", "Icon sets", "icons pack own custom change svg png solid thin pixels"),
+    ("icons", "Icon size", "bigger smaller large small thickness thick thin bold sidebar"),
+    ("icons", "Sidebar colors", "icons names own custom picked highlight background accent"),
+    ("icons", "Buttons at the bottom right", "icons lyrics queue cinema miniplayer speed effects sound volume size color thickness player"),
+    ("icons", "Yield's logo", "icon mark top left corner ascii color gradient monochrome fade direction outline pixels dots cover"),
     ("covers", "Mix covers", "photo full dotted dynamic color background custom own picture name text"),
     ("covers", "Playlist covers", "presets waves dotted dynamic color name text own library"),
     ("covers", "Genre cards", "dotted dynamic color background icons names text explore"),
@@ -114,6 +123,8 @@ pub struct Rows {
     /// For how long the page has been open, and whether it came from further up in the list.
     since: (f64, bool),
     rising: bool,
+    /// Where the page starts on the screen.
+    top: f32,
 }
 
 const VALUE: f32 = 70.0;
@@ -133,6 +144,13 @@ impl Rows {
 
     pub fn w(&self) -> f32 {
         self.w
+    }
+
+    /// The page glides until what comes next is `under` its top.
+    pub fn show_here(&self, ui: &mut Ui, under: f32) {
+        let sid = Ui::scroll_id(("settings", self.page), false);
+        let at = ui.scrolls.get(&sid).map_or(0.0, |s| s.at);
+        ui.scroll_to(sid, at + self.y - self.top - under, false);
     }
 
     pub fn go(&mut self, by: f32) {
@@ -201,7 +219,7 @@ impl Rows {
         self.y += 15.0;
     }
 
-    fn line(&mut self, ui: &mut Ui, lead: f32) {
+    pub fn line(&mut self, ui: &mut Ui, lead: f32) {
         let c = ui.p.divider;
         ui.g.fill(rect(self.x + 1.0 + lead, self.y, self.w - 22.0 - lead, 1.0), 0.0, c);
         self.y += 1.0;
@@ -233,7 +251,7 @@ impl Rows {
     }
 
     /// The next row can't be used unless `on`.
-    fn only(&mut self, ui: &mut Ui, on: bool) -> &mut Self {
+    pub fn only(&mut self, ui: &mut Ui, on: bool) -> &mut Self {
         self.off = !on;
         ui.off = !on;
         self
@@ -271,7 +289,7 @@ impl Rows {
 
     /// A slider from `from` to `to`, with its value said next to it.
     #[allow(clippy::too_many_arguments)]
-    fn slide(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, v: &mut f64, (from, to, step): (f64, f64, f64), said: impl Fn(f64) -> String) -> bool {
+    pub fn slide(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, v: &mut f64, (from, to, step): (f64, f64, f64), said: impl Fn(f64) -> String) -> bool {
         let wide = if self.page == "taste" { (180.0, 104.0) } else { (190.0, VALUE) };
         let (right, mid) = self.row(ui, icon, title, about, wide.0 + wide.1);
         self.faint(ui, right, mid, wide.0 + wide.1);
@@ -290,7 +308,7 @@ impl Rows {
     }
 
     /// A few choices side by side; what's picked is lit.
-    fn choice(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, at: &mut String, all: &[(&str, &str)]) -> bool {
+    pub fn choice(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, at: &mut String, all: &[(&str, &str)]) -> bool {
         let w = segments_width(ui, all);
         let (right, mid) = self.row(ui, icon, title, about, w);
         self.faint(ui, right, mid, w);
@@ -312,7 +330,7 @@ impl Rows {
     }
 
     /// The same for something that can't be undone: it asks first.
-    fn sure(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, (glyph, words): (Option<&Icon>, &str), sure: &str) -> bool {
+    pub fn sure(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, (glyph, words): (Option<&Icon>, &str), sure: &str) -> bool {
         let w = ui.small_width(t(words), glyph.is_some());
         let (right, mid) = self.row(ui, icon, title, about, w);
         self.faint(ui, right, mid, w);
@@ -324,7 +342,7 @@ impl Rows {
 
     /// Opens a list of choices.
     #[allow(clippy::too_many_arguments)]
-    fn pick(&mut self, app: &mut App, ui: &mut Ui, icon: &Icon, title: &str, about: &str, now: &str, items: impl FnOnce(&mut App) -> Vec<Item>) {
+    pub fn pick(&mut self, app: &mut App, ui: &mut Ui, icon: &Icon, title: &str, about: &str, now: &str, items: impl FnOnce(&mut App) -> Vec<Item>) {
         let w = (ui.small_width(now, false) + 18.0).min(250.0);
         let (right, mid) = self.row(ui, icon, title, about, w);
         self.faint(ui, right, mid, w);
@@ -336,6 +354,103 @@ impl Rows {
         }
         self.clear(ui);
         self.done(ui, ());
+    }
+
+    /// A color. "" is the one it comes with, `auto`, and what that's called; "dynamic" is the cover's. A click opens what
+    /// it's picked with, under the row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn color(&mut self, app: &mut App, ui: &mut Ui, icon: &Icon, title: &str, about: &str, v: &mut String, auto: (Color, &str), dynamic: Color) -> bool {
+        let now = if v == "dynamic" { Some(dynamic) } else { look::parse_color(v) };
+        let words = if v == "dynamic" { t("Dynamic").to_string() } else { now.map_or(t(auto.1).to_string(), look::hex_of) };
+        let f = Font::new(13.0, 600);
+        let w = ui.g.measure(&words, &f, 0.0).0 + 68.0;
+        let (right, mid) = self.row(ui, icon, title, about, w);
+        self.faint(ui, right, mid, w);
+        let p = ui.p;
+        let k = self.key(title);
+        let b = rect(right - w, mid - 18.0, w, 36.0);
+        let got = ui.press(k, b);
+        let h = ui.glide(k, if got.hover { 1.0 } else { 0.0 }, 160.0);
+        ui.g.fill(b, 12.0, p.raised);
+        ui.g.fill(b, 12.0, p.hover.fade(h));
+        let c = now.unwrap_or(auto.0);
+        ui.g.circle(b.x + 20.0, mid, 8.5, c);
+        ui.g.edge(rect(b.x + 11.0, mid - 9.0, 18.0, 18.0), 9.0, 1.0, p.text.alpha(0.25));
+        ui.g.text_mid(&words, rect(b.x + 37.0, b.y, w, b.h), &f, p.text);
+        let mut open = app.color_edit.take_if(|e| e.row == k);
+        let turn = ui.glide(k ^ 3, if open.is_some() { 180.0 } else { 0.0 }, 220.0);
+        ui.g.push_move(turned(turn, b.right() - 17.0, mid));
+        ui.g.icon(&icons::DOWN, rect(b.right() - 25.0, mid - 8.0, 16.0, 16.0), 10.0, p.subtle);
+        ui.g.pop_move();
+        self.clear(ui);
+        if got.clicked {
+            open = if open.is_some() { None } else {
+                let mut typed = Edit::default();
+                if v.starts_with('#') {
+                    typed.set(v);
+                }
+                Some(crate::app::ColorEdit { row: k, hsv: look::to_hsv(c), typed })
+            };
+        }
+        let mut hit = false;
+        if let Some(mut e) = open {
+            const READY: [&str; 14] = ["#FFFFFF", "#9A9AA0", "#141418", "#FF5A5F", "#FF8A3D", "#FFC93C", "#7DDB4A", "#2EC4B6", "#3FA7FF", "#5B6CFF", "#A56BFF", "#FF6FB5", "#B98A5E", "#DFF5CB"];
+            let (x, y) = (self.x + 69.0, self.y + 4.0);
+            let was = e.hsv;
+            // (With the brightness all the way down there'd be nothing on the wheel to pick from.)
+            if !v.starts_with('#') {
+                e.hsv[2] = e.hsv[2].max(0.85);
+            }
+            let was = [was[0], was[1], e.hsv[2]];
+            wheel(ui, k ^ 0x10, (x, y), &mut e.hsv);
+            let mut new = (e.hsv != was).then(|| look::hex_of(look::from_hsv(e.hsv)));
+            let x = x + 240.0;
+            for (n, ready) in READY.iter().enumerate() {
+                let r = rect(x + (n % 7) as f32 * 32.0, y + 2.0 + (n / 7) as f32 * 32.0, 24.0, 24.0);
+                let i = id((k, "ready", n));
+                let got = ui.press(i, r.inset(-4.0));
+                let h = ui.glide(i, if got.hover { 1.0 } else { 0.0 }, 160.0);
+                let on = ui.glide(i ^ 1, if v == ready { 1.0 } else { 0.0 }, 200.0);
+                ui.g.circle(r.mid().0, r.mid().1, 12.0 + 1.5 * h - 3.0 * on, look::parse_color(ready).unwrap_or_default());
+                ui.g.edge(r.inset(3.0 * on - 1.5 * h), 14.0, 1.0, p.text.alpha(0.2));
+                ui.g.edge(r.inset(-1.0), 13.0, 2.0, p.text.fade(on));
+                if got.clicked {
+                    new = Some(ready.to_string());
+                    e.hsv = look::to_hsv(look::parse_color(ready).unwrap_or_default());
+                }
+            }
+            if let Some(n) = &new {
+                e.typed.set(n);
+            }
+            let (typed, _) = ui.input(id((k, "typed")), rect(x, y + 80.0, 216.0, 36.0), &mut e.typed, "#RRGGBB", 14.0, None);
+            if let Some(c) = look::parse_color(e.typed.text.trim()).filter(|_| typed) {
+                new = Some(look::hex_of(c));
+                e.hsv = look::to_hsv(c);
+            }
+            // The two that aren't one color: the cover's, and the one it comes with.
+            let mut at = x;
+            let mut named = None;
+            for (key, words, icon, c) in [("dynamic", t("Dynamic"), &icons::ALBUM, dynamic), ("", t(auto.1), &icons::UNDO, auto.0)] {
+                let w = ui.small_width(words, true);
+                let on = v == key;
+                if ui.small(id((k, "named", key)), words, Some(if on { &icons::CHECK } else { icon }), rect(at, y + 126.0, w, 36.0), on, false) && !on {
+                    named = Some((key, c));
+                }
+                at += w + 8.0;
+            }
+            if let Some((key, c)) = named {
+                *v = key.into();
+                hit = true;
+                e.typed.set("");
+                e.hsv = look::to_hsv(c);
+            } else if let Some(n) = new.filter(|n| n != v) {
+                *v = n;
+                hit = true;
+            }
+            self.y += 192.0;
+            app.color_edit = Some(e);
+        }
+        self.done(ui, hit)
     }
 
     pub fn words(&mut self, ui: &mut Ui, text: &str, left: f32, top: f32, c: Color) {
@@ -432,8 +547,11 @@ fn settings_page(app: &mut App, ui: &mut Ui, view: Rect) {
         head.rise(ui);
         ui.g.text(t(page.1), rect(view.x + 28.0, view.y + 20.0, 500.0, 32.0), &Font { display: true, ..Font::new(22.0, 800) }, p.text);
         let about = Font { line: 17.0, ..Font::new(13.0, 500) }.wrap(0);
-        let h = ui.g.text(t(page.2), rect(view.x + 28.0, view.y + 54.0, view.w - 100.0, 60.0), &about, p.subtle).1;
+        let h = ui.g.text(t(page.2), rect(view.x + 28.0, view.y + 54.0, view.w - if page.0 == "icons" { 184.0 } else { 100.0 }, 60.0), &about, p.subtle).1;
         head.settle(ui);
+        if page.0 == "icons" {
+            crate::sidebar::logo_now(app, ui, rect(view.right() - 45.0 - 98.0, view.y + 15.0, 86.0, 54.0));
+        }
         top = view.y + 54.0 + h + 12.0;
     }
     let view = rect(view.x, top, view.w, view.bottom() - top);
@@ -462,7 +580,7 @@ fn settings_page(app: &mut App, ui: &mut Ui, view: Rect) {
 
 fn rows(page: &'static str, view: Rect, off: f32, scrolls: bool) -> Rows {
     let lead = if page == "you" { 26.0 } else { 4.0 };
-    Rows { x: view.x + 28.0, y: view.y - off + lead, w: view.w - 48.0 - if scrolls { 10.0 } else { 0.0 }, page, card: None, rows: 0, n: 0, off: false, since: (100.0, true), rising: false }
+    Rows { x: view.x + 28.0, y: view.y - off + lead, w: view.w - 48.0 - if scrolls { 10.0 } else { 0.0 }, page, card: None, rows: 0, n: 0, off: false, since: (100.0, true), rising: false, top: view.y }
 }
 
 fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
@@ -474,6 +592,8 @@ fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         "shortcuts" => shortcuts(app, ui, r),
         "mini" => mini(app, ui, r),
         "appearance" => appearance(app, ui, r),
+        "sidebar" => crate::sidebar::page(app, ui, r),
+        "icons" => crate::sidebar::icons_page(app, ui, r),
         "covers" => covers(app, ui, r),
         "taste" => taste(app, ui, r),
         "local" => files(app, ui, r),
@@ -524,7 +644,7 @@ fn pages(app: &mut App, ui: &mut Ui, r: Rect) {
         return;
     }
     let sid = Ui::scroll_id("settings pages", false);
-    let groups = 5.0 * 38.0 + 15.0 * 30.0 + 44.0;
+    let groups = 5.0 * 38.0 + (PAGES.len() + 1) as f32 * 30.0 + 44.0;
     let mut y = list.y - ui.scroll(sid, list, groups);
     ui.fade(sid, list);
     let label = |ui: &mut Ui, text: &str, y: f32| {
@@ -1098,7 +1218,7 @@ pub const THEMES: [(&str, &str, &str, &str); 9] = [
 ];
 
 /// The top color of Liquid glass's background for a theme.
-fn glass_top(main: Color) -> Color {
+pub fn glass_top(main: Color) -> Color {
     let (h, s, l) = look::to_hsl(main);
     look::from_hsl(h, if s < 0.2 { s * 0.5 } else { s.clamp(0.35, 0.72) }, l.min(0.42))
 }

@@ -898,6 +898,11 @@ impl Ui {
         self.g.pop_move();
     }
 
+    /// How far the pointer is on something drawn before, for what goes on top of it.
+    pub fn lit(&self, i: Id) -> f32 {
+        self.moves.get(&i).map_or(0.0, |m| m.0.at(self.now))
+    }
+
     /// An icon to click; `on` lights it up in the accent color.
     pub fn icon_button(&mut self, i: Id, icon: &Icon, r: Rect, size: f32, tip: &str, on: bool) -> bool {
         self.icon_button_in(i, icon, r, size, tip, if on { self.p.accent } else { self.p.subtle }, r.h / 2.0)

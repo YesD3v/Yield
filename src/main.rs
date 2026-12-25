@@ -21,12 +21,14 @@ mod gfx;
 mod gfx;
 mod hash;
 mod home;
+mod icon_sets;
 mod icons;
 mod images;
 mod keys;
 mod lang;
 mod links;
 mod local;
+mod logo;
 mod look;
 mod lyric_view;
 mod lyrics;
@@ -47,11 +49,13 @@ mod releases;
 mod screens;
 mod settings;
 mod shots;
+mod sidebar;
 mod skeleton;
 mod sound;
 #[cfg_attr(not(windows), path = "linux/speakers.rs")]
 mod speakers;
 mod store;
+mod svg;
 mod taste;
 #[cfg(windows)]
 mod tray;

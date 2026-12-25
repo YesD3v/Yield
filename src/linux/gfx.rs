@@ -7,7 +7,7 @@
 #[path = "text.rs"]
 mod text;
 
-use crate::icons::Icon;
+use crate::icons::{Icon, Part};
 use skia_safe::canvas::SaveLayerRec;
 use skia_safe::gpu::{self, Budgeted, DirectContext, Mipmapped};
 use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
@@ -794,8 +794,12 @@ impl Gfx {
     // ---------------------------------------------------------------- icons
 
     fn shape(&mut self, path: &'static str) -> Path {
+        self.shape_as(path, false)
+    }
+
+    fn shape_as(&mut self, path: &'static str, winding: bool) -> Path {
         self.shapes.entry(path.as_ptr()).or_insert_with(|| {
-            let mut d = Drawn(PathBuilder::new_with_fill_type(PathFillType::EvenOdd));
+            let mut d = Drawn(PathBuilder::new_with_fill_type(if winding { PathFillType::Winding } else { PathFillType::EvenOdd }));
             parse(path, &mut d);
             d.0.detach()
         }).clone()
@@ -868,6 +872,65 @@ impl Gfx {
         self.pop_move();
     }
 
+    /// A drawing where an icon would be, in one color, or with the colors it has (`own`). `thick` is how thick its lines
+    /// are next to how they come; filled shapes grow or shrink as much, and `bold` makes them a little larger.
+    #[allow(clippy::too_many_arguments)]
+    pub fn parts(&mut self, parts: &[Part], r: Rect, size: f32, c: Color, own: bool, thick: f32, bold: f32) {
+        let k = size * 1.25 / 24.0;
+        let (x, y) = r.mid();
+        let grow = bold * 0.6 + Part::growth(thick);
+        // (Not see-through ones, whose edge would be twice as strong, and not ones that lie next to other colors.)
+        let grows = |p: &Part| p.pen <= 0.0 && !p.cut && p.solid >= 1.0 && !(own && p.color.is_some());
+        // What takes something away does it on a sheet of its own, or it would take what's behind the icon too.
+        // The same for a color that's see-through: it would be twice as strong where parts lie over each other.
+        let clear = if own { 1.0 } else { c.a };
+        let c = if own { c } else { c.alpha(1.0) };
+        let sheet = clear < 1.0 || parts.iter().any(|p| p.cut && !own);
+        if sheet {
+            self.canvas().save_layer_alpha_f(area(&r.center(size * 1.7, size * 1.7)), clear);
+        }
+        self.push_move(Matrix3x2 { m11: k, m12: 0.0, m21: 0.0, m22: k, m31: x - 12.0 * k, m32: y - 12.0 * k });
+        let rub = |mut p: Paint, on: bool| {
+            if on {
+                p.set_blend_mode(BlendMode::Clear);
+            }
+            p
+        };
+        for p in parts {
+            let cut = p.cut && !own;
+            let c = p.color.filter(|_| own).unwrap_or(c).fade(p.solid);
+            let path = self.shape_as(p.path, p.winding);
+            if p.pen > 0.0 {
+                self.canvas().draw_path(&path, &rub(pen(c, p.line(thick).max(1.0 / k), p.round), cut));
+                continue;
+            }
+            // (Its edge is rubbed off on a sheet of its own, and nothing of what's under it.)
+            let shrinks = grows(p) && grow < 0.0;
+            if shrinks {
+                self.canvas().save_layer(&SaveLayerRec::default());
+            }
+            self.canvas().draw_path(&path, &rub(paint(c), cut));
+            if grows(p) && grow != 0.0 {
+                self.canvas().draw_path(&path, &rub(pen(c, grow.abs(), true), shrinks));
+            }
+            if shrinks {
+                self.canvas().restore();
+            }
+        }
+        self.pop_move();
+        if sheet {
+            self.canvas().restore();
+        }
+    }
+
+    /// What a picture covers, in one color.
+    pub fn stencil(&self, img: &Image, r: Rect, c: Color) {
+        let s = (r.w / img.w).min(r.h / img.h);
+        let mut p = paint(Color::rgb(0.0, 0.0, 0.0));
+        p.set_color_filter(sk::color_filters::blend(color(c).to_color(), sk::BlendMode::SrcIn));
+        self.canvas().draw_image_rect_with_sampling_options(&img.image, None, area(&r.center(img.w * s, img.h * s)), CubicResampler::mitchell(), &p);
+    }
+
     /// All hues around, the stronger the closer to the rim.
     pub fn color_wheel(&mut self, r: Rect) {
         let n = (r.w * self.scale).round().max(1.0) as u32;
@@ -894,6 +957,16 @@ impl Gfx {
             let i = i.clone();
             self.image(&i, r, 0.0, 1.0);
         }
+    }
+
+    /// Only what's on Yield's mark (or another shape in its size) is drawn, until `pop_layer`. It's where `mark` draws it.
+    pub fn push_mark(&mut self, path: &'static str, r: Rect) {
+        let k = (r.w / 171.92).min(r.h / 158.0);
+        let (x, y) = r.mid();
+        let shape = self.shape(path);
+        self.push_move(Matrix3x2 { m11: k, m12: 0.0, m21: 0.0, m22: k, m31: x, m32: y + 15.0 * k });
+        self.layer(|c| { c.clip_path(&shape, None, true); }, rect(-90.0, -98.0, 180.0, 166.0), 1.0, None);
+        self.pop_move();
     }
 
     /// Yield's mark, as wide as `r`.

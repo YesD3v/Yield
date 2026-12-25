@@ -496,10 +496,13 @@ pub enum Pick {
     Music,
     Folder,
     Picture,
+    /// A picture or a drawing, for a button.
+    Icon,
 }
 
 const MUSIC: [&str; 6] = ["*.mp3", "*.m4a", "*.aac", "*.flac", "*.wav", "*.ogg"];
 const PICTURES: [&str; 5] = ["*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp"];
+const ICONS: [&str; 6] = ["*.svg", "*.png", "*.webp", "*.jpg", "*.jpeg", "*.bmp"];
 
 /// Asks for files with the desktop's own window. Yield goes on meanwhile; `then` gets what was picked, if anything was.
 pub fn pick(what: Pick, owner: Option<u32>, then: impl FnOnce(&mut App, Vec<String>) + Send + 'static) {
@@ -537,6 +540,9 @@ fn by_portal(what: Pick, owner: Option<u32>) -> zbus::Result<Vec<String>> {
         Pick::Picture => {
             how.insert("filters", kinds(t("Pictures"), &PICTURES));
         }
+        Pick::Icon => {
+            how.insert("filters", kinds(t("Pictures"), &ICONS));
+        }
     }
     let over = owner.map_or(String::new(), |w| format!("x11:{w:x}"));
     let p = Proxy::new(&bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser")?;
@@ -554,26 +560,30 @@ fn title(what: Pick) -> &'static str {
     match what {
         Pick::Music => t("Pick music"),
         Pick::Folder => t("Pick a folder"),
-        Pick::Picture => t("Pick a picture"),
+        Pick::Picture | Pick::Icon => t("Pick a picture"),
     }
 }
 
 /// A desktop without portals may still have one of these.
 fn by_program(what: Pick) -> zbus::Result<Vec<String>> {
-    let kinds = if what == Pick::Picture { PICTURES.join(" ") } else { MUSIC.join(" ") };
+    let kinds = match what {
+        Pick::Picture => PICTURES.join(" "),
+        Pick::Icon => ICONS.join(" "),
+        _ => MUSIC.join(" "),
+    };
     let mut z = Command::new("zenity");
     z.args(["--file-selection", "--separator=\n", "--title", title(what)]);
     match what {
         Pick::Folder => { z.arg("--directory"); }
         Pick::Music => { z.args(["--multiple", "--file-filter", &kinds]); }
-        Pick::Picture => { z.args(["--file-filter", &kinds]); }
+        Pick::Picture | Pick::Icon => { z.args(["--file-filter", &kinds]); }
     }
     let mut k = Command::new("kdialog");
     k.args(["--title", title(what)]);
     match what {
         Pick::Folder => { k.args(["--getexistingdirectory", "."]); }
         Pick::Music => { k.args(["--multiple", "--separate-output", "--getopenfilename", ".", &kinds]); }
-        Pick::Picture => { k.args(["--getopenfilename", ".", &kinds]); }
+        Pick::Picture | Pick::Icon => { k.args(["--getopenfilename", ".", &kinds]); }
     }
     for mut c in [z, k] {
         if let Ok(o) = c.stdin(Stdio::null()).stderr(Stdio::null()).output() {

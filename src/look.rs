@@ -304,6 +304,30 @@ pub fn mood(mut p: Pixels) -> Mood {
     Mood { blur: p, a: tune(a, much), b: tune(b, much), c: tune(all, much), main, grey, side: (w, h) }
 }
 
+/// A color somebody picked: "" is `auto`, "dynamic" the cover's.
+pub fn picked(v: &str, auto: Color, dynamic: Color) -> Color {
+    if v == "dynamic" { dynamic } else { parse_color(v).unwrap_or(auto) }
+}
+
+/// Three colors out of a cover: its main one, as strong as it can be read, and the ones of its two halves next to that. Of
+/// a gray one, and without one, three grays.
+pub fn dynamic(m: Option<&Mood>, light: bool) -> [Color; 3] {
+    let first = accent_from_cover(m.and_then(|m| m.main), light);
+    let (h, s, l) = to_hsl(first);
+    let Some(m) = m.filter(|_| s >= 0.18) else {
+        let ground = if light { Color::rgb(1.0, 1.0, 1.0) } else { Color::rgb(0.0, 0.0, 0.0) };
+        return [first, first.mix(ground, 0.6), first.mix(ground, 0.35)];
+    };
+    let away = |a: f32, b: f32| ((a - b + 540.0).rem_euclid(360.0) - 180.0).abs();
+    // A half that's hardly another color doesn't make a fade: then it's one from further round.
+    let half = |c: Color, by: f32| {
+        let (hue, much, _) = to_hsl(c);
+        from_hsl(if much > 0.12 && away(hue, h) > 18.0 { hue } else { (h + by).rem_euclid(360.0) }, s.max(0.45), l)
+    };
+    let (a, b) = (half(m.a, -45.0), half(m.b, 50.0));
+    if away(to_hsl(b).0, h) >= away(to_hsl(a).0, h) { [first, b, a] } else { [first, a, b] }
+}
+
 /// Halftone's wash behind a page: the cover in one color, fading out down the page.
 pub fn wash(m: Option<&Mood>, accent: Color, light: bool) -> Pixels {
     const N: usize = 64;
@@ -424,6 +448,14 @@ mod tests {
         let less = main_color(&cover([255; 3], [214, 30, 40], &(10..45).collect::<Vec<_>>())).unwrap().1;
         assert!((0.1..0.6).contains(&less), "{less}");
         assert!(red.main.unwrap().1 > 0.95 && grey(accent_from_cover(red.main, false)) > 0.2);
+        // Three colors that differ, or three grays; and no gray half turns red.
+        for light in [true, false] {
+            let hues = dynamic(Some(&red), light).map(|c| to_hsl(c).0);
+            assert!((0..3).all(|i| (i + 1..3).all(|j| ((hues[i] - hues[j] + 540.0).rem_euclid(360.0) - 180.0).abs() > 15.0)), "{hues:?}");
+            for m in [None, Some(&white)] {
+                assert!(dynamic(m, light).iter().all(|c| grey(*c) < 0.13));
+            }
+        }
         // On black, the little there is to see still shows a bit.
         let black = main_color(&cover([8; 3], [220, 30, 40], &[28, 29, 30, 31, 32, 33])).unwrap();
         assert!(black.1 > white.main.unwrap().1 + 0.2, "{black:?}");

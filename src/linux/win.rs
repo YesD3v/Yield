@@ -740,6 +740,11 @@ impl Yield {
                         app.editor.pages.picked(f);
                     }
                 }),
+                WindowAction::PickIcon => desktop::pick(desktop::Pick::Icon, owner, |app, mut f| {
+                    if let Some(f) = f.pop() {
+                        app.take_icon(f);
+                    }
+                }),
                 WindowAction::PickMix => desktop::pick(desktop::Pick::Picture, owner, |app, mut f| {
                     (app.set.mix_image, app.set.mix_own) = (f.pop(), true);
                     app.save_settings();

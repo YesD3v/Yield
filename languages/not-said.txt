@@ -89,3 +89,5 @@ MediaNextTrack
 MediaPreviousTrack
 Super
 Yield.AppImage
+Fold
+Mini

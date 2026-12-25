@@ -11,6 +11,34 @@ pub struct Icon {
     pub weight: f32,
 }
 
+/// One piece of a drawing with more to it than an icon: a shape that's filled, or (with a `pen`) the line along it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Part {
+    pub path: &'static str,
+    pub pen: f32,
+    /// Lines with round ends and corners. Without: sharp ones.
+    pub round: bool,
+    /// What lies over itself stays full, instead of making a hole.
+    pub winding: bool,
+    /// None takes the color it's drawn in.
+    pub color: Option<crate::basics::Color>,
+    pub solid: f32,
+    /// When all of it is in one color, this is a hole in what's under it.
+    pub cut: bool,
+}
+
+impl Part {
+    /// How thick its line is at `thick` times what it came with. Upwards all get as much more, so bold ones don't clog up.
+    pub fn line(&self, thick: f32) -> f32 {
+        if thick > 1.0 { self.pen + (thick - 1.0) * 1.3 } else { self.pen * thick }
+    }
+
+    /// How much a filled shape grows by that, or shrinks.
+    pub fn growth(thick: f32) -> f32 {
+        (thick - 1.0) * if thick > 1.0 { 1.3 } else { 2.4 }
+    }
+}
+
 /// The mark, in a box of 171.92 by 158 that starts at (-85.96, -94).
 pub const MARK: &str = "M 66.365 3.684 A 30 30 0 1 1 36.373 55.632 A 70 70 0 0 0 -36.373 55.632 A 30 30 0 1 1 -66.365 3.684 A 70 70 0 0 0 -29.992 -59.316 A 30 30 0 1 1 29.992 -59.316 A 70 70 0 0 0 66.365 3.684 Z";
 
@@ -58,6 +86,8 @@ pub const PICTURE: Icon = Icon { stroke: "M6,4.5 H18 A2.5,2.5 0 0 1 20.5,7 V17 A
 pub const MOON: Icon = Icon { stroke: "", fill: "M20.3,14.6 A8.8,8.8 0 1 1 9.4,3.7 C10.1,3.5 10.7,4.2 10.3,4.9 A6.6,6.6 0 0 0 19.1,13.7 C19.8,13.3 20.5,13.9 20.3,14.6 Z", mirror: false, weight: 2.1 };
 pub const FOLDER: Icon = Icon { stroke: "M3.5,7.2 A2.2,2.2 0 0 1 5.7,5 H9.3 L11.6,7.6 H18.3 A2.2,2.2 0 0 1 20.5,9.8 V16.8 A2.2,2.2 0 0 1 18.3,19 H5.7 A2.2,2.2 0 0 1 3.5,16.8 Z", fill: "", mirror: false, weight: 2.1 };
 pub const SETTINGS: Icon = Icon { stroke: "M10.21,5.54 L10.48,3.13 L13.52,3.13 L13.79,5.54 L15.30,6.17 L17.20,4.65 L19.35,6.80 L17.83,8.70 L18.46,10.21 L20.87,10.48 L20.87,13.52 L18.46,13.79 L17.83,15.30 L19.35,17.20 L17.20,19.35 L15.30,17.83 L13.79,18.46 L13.52,20.87 L10.48,20.87 L10.21,18.46 L8.70,17.83 L6.80,19.35 L4.65,17.20 L6.17,15.30 L5.54,13.79 L3.13,13.52 L3.13,10.48 L5.54,10.21 L6.17,8.70 L4.65,6.80 L6.80,4.65 L8.70,6.17 Z M9.2,12 A2.8,2.8 0 1 0 14.8,12 A2.8,2.8 0 1 0 9.2,12 Z", fill: "", mirror: false, weight: 1.9 };
+/// Six dots to hold something by.
+pub const GRIP: Icon = Icon { stroke: "", fill: "M7.4,6 A1.6,1.6 0 1 0 10.6,6 A1.6,1.6 0 1 0 7.4,6 Z M13.4,6 A1.6,1.6 0 1 0 16.6,6 A1.6,1.6 0 1 0 13.4,6 Z M7.4,12 A1.6,1.6 0 1 0 10.6,12 A1.6,1.6 0 1 0 7.4,12 Z M13.4,12 A1.6,1.6 0 1 0 16.6,12 A1.6,1.6 0 1 0 13.4,12 Z M7.4,18 A1.6,1.6 0 1 0 10.6,18 A1.6,1.6 0 1 0 7.4,18 Z M13.4,18 A1.6,1.6 0 1 0 16.6,18 A1.6,1.6 0 1 0 13.4,18 Z", mirror: false, weight: 2.1 };
 pub const FORWARD: Icon = Icon { stroke: "M4.5,12 H19 M13,6 L19,12 L13,18", fill: "", mirror: false, weight: 2.1 };
 pub const SORT: Icon = Icon { stroke: "M8,5 V19 M4.5,8.5 L8,5 L11.5,8.5 M16,19 V5 M12.5,15.5 L16,19 L19.5,15.5", fill: "", mirror: false, weight: 2.1 };
 pub const REMOVE: Icon = Icon { stroke: "M5,7 H19 M10,7 V5.5 A1.5,1.5 0 0 1 11.5,4 H12.5 A1.5,1.5 0 0 1 14,5.5 V7 M7,7 L7.7,18 A2,2 0 0 0 9.7,20 H14.3 A2,2 0 0 0 16.3,18 L17,7", fill: "", mirror: false, weight: 2.1 };

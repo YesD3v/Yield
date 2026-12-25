@@ -20,7 +20,7 @@ const fn a(id: &'static str, name: &'static str, icon: &'static Icon, keys: &'st
     Action { id, name, icon, keys, playing }
 }
 
-pub static ALL: [Action; 23] = [
+pub static ALL: [Action; 24] = [
     a("play", "Play or pause", &icons::PLAY, "Space", true),
     a("next", "Next song", &icons::NEXT, "Ctrl+Right", true),
     a("previous", "Previous song", &icons::PREVIOUS, "Ctrl+Left", true),
@@ -35,6 +35,7 @@ pub static ALL: [Action; 23] = [
     a("search", "Search", &icons::SEARCH, "Ctrl+K", false),
     a("lyrics", "Lyrics", &icons::LYRICS, "Ctrl+Shift+L", false),
     a("queue", "Queue", &icons::QUEUE, "Ctrl+Shift+Q", false),
+    a("sidebar", "Open or close the sidebar", &icons::SIDEBAR, "Ctrl+B", false),
     a("cinema", "Cinema", &icons::CINEMA, "Ctrl+Shift+C", false),
     a("fullscreen", "Full screen, in cinema", &icons::FULL_SCREEN, "F11", false),
     a("mini", "Miniplayer", &icons::MINI, "Ctrl+Shift+M", false),
@@ -139,9 +140,11 @@ pub fn of(set: &Settings, id: &str) -> (Option<String>, bool, bool) {
     (chord(set, a).map(|c| c.text()), own.is_some_and(|o| o.everywhere), changed)
 }
 
-/// What these keys do.
+/// What these keys do. Ones that somebody picked come first: a newer Yield may have a use of its own for the same keys.
 pub fn find(set: &Settings, c: Chord) -> Option<&'static Action> {
-    ALL.iter().find(|a| chord(set, a) == Some(c))
+    let does = |a: &&Action| chord(set, a) == Some(c);
+    let picked = |a: &&Action| set.shortcuts.get(a.id).is_some_and(|s| s.keys.is_some());
+    ALL.iter().find(|a| picked(a) && does(a)).or_else(|| ALL.iter().find(does))
 }
 
 /// The ones Windows is asked to listen for everywhere, by their place in the list.
@@ -202,6 +205,7 @@ impl App {
                 self.set.show_queue = !self.set.show_queue;
                 self.save_settings();
             }
+            "sidebar" => crate::sidebar::open_or_close(self),
             "cinema" => self.cinema = !self.cinema,
             "fullscreen" => {
                 self.cinema = true;
@@ -301,6 +305,17 @@ mod tests {
         assert_eq!(Chord::parse("Ctrl+OemComma").unwrap().text(), "Ctrl + ,");
         assert_eq!(Chord::parse("Ctrl+Alt+D5").unwrap().text(), "Ctrl + Alt + 5");
         assert!(Chord::parse("").is_none() && Chord::parse("Ctrl").is_none() && Chord::parse("Nonsense").is_none());
+    }
+
+    #[test]
+    fn picked_keys_win() {
+        let c = Chord::parse("Ctrl+B").unwrap();
+        let mut set = Settings::default();
+        assert_eq!(find(&set, c).map(|a| a.id), Some("sidebar"));
+        for id in ["play", "stats"] {
+            set.shortcuts = [(id.to_string(), crate::app::Shortcut { keys: Some("Ctrl+B".into()), everywhere: false })].into();
+            assert_eq!(find(&set, c).map(|a| a.id), Some(id));
+        }
     }
 
     #[test]

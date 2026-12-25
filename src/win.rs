@@ -202,9 +202,10 @@ fn pick_music(owner: HWND, folder: bool) -> Vec<String> {
     ask().unwrap_or_default()
 }
 
-fn pick_picture(owner: HWND) -> Option<String> {
+fn pick_picture(owner: HWND, icon: bool) -> Option<String> {
     let mut file = [0u16; 1024];
-    let filter: Vec<u16> = "Pictures\0*.jpg;*.jpeg;*.png;*.webp;*.bmp\0\0".encode_utf16().collect();
+    let kinds = if icon { "*.svg;*.png;*.webp;*.jpg;*.jpeg;*.bmp" } else { "*.jpg;*.jpeg;*.png;*.webp;*.bmp" };
+    let filter: Vec<u16> = format!("Pictures\0{kinds}\0\0").encode_utf16().collect();
     let mut o = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
@@ -1074,12 +1075,17 @@ fn act(win: &mut Window, hwnd: HWND) {
                 WindowAction::Drag => {}
                 WindowAction::FullScreen => full_screen(win, hwnd),
                 WindowAction::PickCover => {
-                    if let Some(f) = pick_picture(hwnd) {
+                    if let Some(f) = pick_picture(hwnd, false) {
                         win.app.editor.pages.picked(f);
                     }
                 }
+                WindowAction::PickIcon => {
+                    if let Some(f) = pick_picture(hwnd, true) {
+                        win.app.take_icon(f);
+                    }
+                }
                 WindowAction::PickMix => {
-                    if let Some(f) = pick_picture(hwnd) {
+                    if let Some(f) = pick_picture(hwnd, false) {
                         (win.app.set.mix_image, win.app.set.mix_own) = (Some(f), true);
                         win.app.save_settings();
                     }

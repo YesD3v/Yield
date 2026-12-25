@@ -7,6 +7,7 @@
 use crate::audio::{Event, Player};
 use crate::dsp::Fx;
 use crate::gfx::{Color, Image, Rect};
+use crate::icon_sets::{IconEdit, IconLook, IconSet, OwnIcon};
 use crate::icons::{self, Icon};
 use crate::images::{self, Images};
 use crate::lang::{t, tf};
@@ -89,6 +90,33 @@ pub struct Settings {
     pub show_queue: bool,
     pub right_panel_width: f64,
     pub sidebar_collapsed: bool,
+    /// The sidebar's buttons in their order, and the ones that were taken away ("Fold" opens and closes it).
+    pub sidebar_order: Vec<String>,
+    pub sidebar_hidden: Vec<String>,
+    /// How wide it is when it's closed.
+    pub sidebar_width: f64,
+    /// How its icons look, and the ones next to the player.
+    pub sidebar_icons: IconLook,
+    pub player_icons: IconLook,
+    pub icon_set: String,
+    /// How Yield's logo above it is drawn, and how big, in percent.
+    pub logo: String,
+    pub logo_size: f64,
+    /// How many letters, dots or stripes it's made of, in percent of the most there's room for.
+    pub logo_detail: f64,
+    /// "flat", "fade" or "colorful", and the colors for those ("" is the one it comes with, "dynamic" the cover's).
+    pub logo_fill: String,
+    pub logo_color: String,
+    pub logo_colors: Vec<String>,
+    pub logo_fade_from: String,
+    /// "" fades away, down to `logo_fade_rest` percent.
+    pub logo_fade_to: String,
+    pub logo_fade_rest: f64,
+    pub logo_fade_way: String,
+    /// Where it's halfway, in percent.
+    pub logo_fade_middle: f64,
+    pub own_icon_sets: Vec<IconSet>,
+    pub own_icons: Vec<OwnIcon>,
     pub window_place: Option<Vec<f64>>,
     pub window_maximized: bool,
     // the look
@@ -261,6 +289,25 @@ impl Default for Settings {
             show_queue: false,
             right_panel_width: 340.0,
             sidebar_collapsed: false,
+            sidebar_order: vec![],
+            sidebar_hidden: vec![],
+            sidebar_width: 72.0,
+            sidebar_icons: IconLook::default(),
+            player_icons: IconLook::default(),
+            icon_set: s("yield"),
+            logo: s("plain"),
+            logo_size: 100.0,
+            logo_detail: 100.0,
+            logo_fill: s("flat"),
+            logo_color: s(""),
+            logo_colors: vec![],
+            logo_fade_from: s(""),
+            logo_fade_to: s(""),
+            logo_fade_rest: 10.0,
+            logo_fade_way: s("down"),
+            logo_fade_middle: 50.0,
+            own_icon_sets: vec![],
+            own_icons: vec![],
             window_place: None,
             window_maximized: false,
             look: s("glass"),
@@ -839,6 +886,10 @@ pub struct App {
     pub actions: Vec<WindowAction>,
     numbers: u64,
     pub drag_queue: Option<(usize, f32)>,
+    /// The same for a button of the sidebar, in Settings.
+    pub drag_button: Option<(usize, f32)>,
+    pub icon_edit: Option<IconEdit>,
+    pub color_edit: Option<ColorEdit>,
     /// The sound for every song, while one with its own plays (the settings hold that one's, then).
     pub missing: Vec<Missing>,
     pub doubtful: Vec<Doubtful>,
@@ -877,6 +928,13 @@ pub struct App {
     pub frames: (u32, Instant, f32),
 }
 
+/// The color that's being picked in Settings: which row it is, its hue, strength and brightness, and how it's typed.
+pub struct ColorEdit {
+    pub row: u64,
+    pub hsv: [f32; 3],
+    pub typed: Edit,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum WindowAction {
     Minimize,
@@ -886,6 +944,8 @@ pub enum WindowAction {
     Drag,
     FullScreen,
     PickCover,
+    /// A file to make a button's icon out of.
+    PickIcon,
     /// The picture for every mix; music files or a folder of them; the keys to listen for; the window itself.
     PickMix,
     /// Another folder for the storage; starting again.
@@ -1010,6 +1070,9 @@ impl App {
             actions: vec![],
             numbers: 1,
             drag_queue: None,
+            drag_button: None,
+            icon_edit: None,
+            color_edit: None,
             missing: store::load("missing-songs.json"),
             doubtful: vec![],
             review_out: None,
@@ -3150,6 +3213,11 @@ impl App {
         }
         let main = self.mood().and_then(|m| m.main);
         look::accent_from_cover(main, light)
+    }
+
+    /// Three colors from the playing song's cover, whatever theme is on.
+    pub fn dynamic(&mut self, light: bool) -> [Color; 3] {
+        look::dynamic(self.mood(), light)
     }
 
     pub fn stats_lines(&self) -> Vec<(String, String)> {

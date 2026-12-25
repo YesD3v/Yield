@@ -5,13 +5,14 @@
 
 use crate::app::{App, Item, Overlay, Repeat, Tone, View, WindowAction};
 use crate::gfx::*;
+use crate::icon_sets::{self, Inks, Look};
 use crate::icons::{self, Icon};
 use crate::lang::{t, tf};
 use crate::look::{self, palette};
 use crate::lyric_view::LyricView;
 use crate::model::*;
-use crate::ui::{Cursor, Got, Ui, id};
-use crate::{links, offline, overlays, skeleton};
+use crate::ui::{Cursor, Ui, id};
+use crate::{links, logo, offline, overlays, sidebar, skeleton};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -330,7 +331,9 @@ fn background(app: &mut App, ui: &mut Ui, st: &mut Stage, cinema: f32) {
 
 fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     title_bar(app, ui);
-    let side = ui.glide(id("sidebar"), if app.set.sidebar_collapsed { 72.0 } else { 248.0 }, 340.0);
+    let open = ui.glide(id("sidebar"), if app.set.sidebar_collapsed { 0.0 } else { 1.0 }, 340.0);
+    let closed = sidebar::Size::of(&app.set).closed;
+    let side = closed + (sidebar::OPEN - closed) * open;
     // Without a song there's nothing to show in the player bar: it goes, and the page takes its room.
     let has = app.current.as_ref().is_some_and(|s| !app.is_away(s));
     let up = ui.drift(id("bar up"), if has { 1.0 } else { 0.0 }, 520.0);
@@ -338,7 +341,7 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     if !has {
         app.sound_open = false;
     }
-    sidebar(app, ui, st, rect(8.0, TITLE, side - 8.0, ui.h - TITLE - low), (side - 72.0) / 176.0);
+    sidebar::draw(app, ui, st, rect(8.0, TITLE, side - 8.0, ui.h - TITLE - low), open);
 
     // (Without a song there's nothing to show there.)
     let open = (app.set.show_queue || app.set.show_lyrics) && has;
@@ -502,7 +505,7 @@ pub fn window_buttons(app: &mut App, ui: &mut Ui, right: f32, y: f32) {
 
 fn title_bar(app: &mut App, ui: &mut Ui) {
     let p = ui.p;
-    ui.g.mark(rect(29.0, 13.0, 22.0, 20.0), p.accent);
+    logo::draw_now(app, ui, (40.0, 23.0));
     let (back, on) = (app.view_at > 0, app.view_at + 1 < app.views.len());
     ui.slide(id("steps"), (0.0, 0.0), p.hover, true);
     for (i, (icon, able, tip, by)) in [(&icons::BACK, back, "Back", -1), (&icons::FORWARD, on, "Forward", 1)].into_iter().enumerate() {
@@ -539,99 +542,6 @@ fn title_bar(app: &mut App, ui: &mut Ui) {
         app.mini = !app.mini;
     }
     ui.slide_end();
-}
-
-// ---------------------------------------------------------------- the sidebar
-
-fn side_item(ui: &mut Ui, key: &str, icon: Option<&Icon>, text: &str, r: Rect, open: f32, on: bool) -> Got {
-    let i = id(("side", key));
-    let got = ui.press(i, r);
-    let p = ui.p;
-    let lit = ui.glide(i, if on { 1.0 } else { 0.0 }, 260.0);
-    let h = ui.glide(i ^ 3, if got.hover { 1.0 } else { 0.0 }, 160.0);
-    ui.mark(i, r, 11.0, p.selected, on);
-    ui.light(i, r, 11.0, got.hover && !on);
-    let c = p.subtle.mix(p.text, h).mix(p.accent, lit);
-    if let Some(ic) = icon {
-        ui.g.icon_bold(ic, rect(r.x + 0.5, r.y, 42.0, r.h), 16.5, c, 0.85);
-    }
-    if open > 0.02 {
-        ui.g.text_mid(text, rect(r.x + 46.0, r.y, (r.w - 52.0).max(1.0), r.h), &Font::new(14.0, 600), c.fade(open));
-    } else if got.hover {
-        ui.tip(i, r, text);
-    }
-    got
-}
-
-fn sidebar(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect, open: f32) {
-    ui.clip(r);
-    let fill = ui.p.raised;
-    ui.slide(id("side"), (r.x, r.y), fill, true);
-    let (x, w) = (r.x + 11.0, r.w - 22.0);
-    if ui.icon_button_in(id("fold"), &icons::SIDEBAR, rect(x, r.y + 10.0, 42.0, 36.0), 15.5, t("Show / hide sidebar"), ui.p.subtle, 12.0) {
-        app.set.sidebar_collapsed = !app.set.sidebar_collapsed;
-        app.save_settings();
-    }
-    let view = app.view().clone();
-    let mut y = r.y + 54.4;
-    for (key, icon, go) in [("Home", &icons::HOME, Some(View::Home)), ("Library", &icons::LIBRARY, Some(View::Library)), ("Explore", &icons::GLOBE, Some(View::Explore)), ("Search", &icons::SEARCH, None)] {
-        if side_item(ui, key, Some(icon), t(key), rect(x, y, w, 39.0), open, go.as_ref() == Some(&view)).clicked {
-            match go {
-                Some(v) => app.go(v),
-                None => app.open_search(),
-            }
-        }
-        y += 40.7;
-    }
-    // What's pinned.
-    let lib = library_items(app, st);
-    let pins: Vec<usize> = app.set.pinned_library.iter().filter_map(|k| lib.iter().position(|i| i.key == *k)).collect();
-    if !pins.is_empty() {
-        let line = ui.p.divider;
-        ui.g.fill(rect(x + 8.0, y + 8.6, w - 16.0, 1.0), 0.0, line);
-        let list = rect(r.x, y + 19.8, r.w, r.bottom() - 60.0 - if app.has_update() { 41.0 } else { 0.0 } - y - 20.0);
-        ui.clip(list);
-        let sid = Ui::scroll_id("pins", false);
-        let off = ui.scroll(sid, list, pins.len() as f32 * 44.0);
-        ui.fade(sid, list);
-        for (n, at) in pins.into_iter().enumerate() {
-            let item = &lib[at];
-            let b = rect(x, list.y + n as f32 * 44.0 - off, w, 42.0);
-            if !ui.sees(&b) {
-                continue;
-            }
-            let got = side_item(ui, &item.key, None, &item.title, b, open, item.view == view);
-            let c = rect(b.x + 5.0, b.y + 5.0, 32.0, 32.0);
-            library_cover(app, ui, item, c, 9.0);
-            if got.clicked {
-                app.go(item.view.clone());
-            }
-            if got.right {
-                library_menu(app, ui, item);
-            }
-        }
-        ui.unfade();
-        ui.unclip();
-    }
-    if app.has_update() {
-        let b = rect(x, r.bottom() - 50.5 - 41.0, w, 39.0);
-        if side_item(ui, "Update", None, &app.update_name(), b, open, false).clicked {
-            app.show_update();
-        }
-        let (going, part, done) = app.update.mark();
-        let c = ui.p.subtle;
-        let at = (b.x + 21.5, b.mid().1);
-        crate::marks::download(ui, id("side update"), at, 24.0, 12, going, part, done, c);
-        if app.update.step == crate::update::Step::Found {
-            let c = ui.p.accent;
-            ui.g.circle(at.0 + 9.0, at.1 - 8.0, 3.0, c); // it's waiting
-        }
-    }
-    if side_item(ui, "Settings", Some(&icons::SETTINGS), t("Settings"), rect(x, r.bottom() - 50.5, w, 39.0), open, false).clicked {
-        (app.overlay, app.settings_page) = (Overlay::Settings, "you".into());
-    }
-    ui.slide_end();
-    ui.unclip();
 }
 
 // ---------------------------------------------------------------- tiles and rows
@@ -1311,7 +1221,7 @@ pub fn album_key(s: &str) -> String {
     squash(&out)
 }
 
-fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
+pub fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
     app.look_at_cache();
     let offline_songs = app.offline_songs();
     let sum = |v: &Vec<Song>| v.len();
@@ -1408,7 +1318,7 @@ fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
     st.library.1.clone()
 }
 
-fn library_cover(app: &mut App, ui: &mut Ui, i: &LibItem, r: Rect, radius: f32) {
+pub fn library_cover(app: &mut App, ui: &mut Ui, i: &LibItem, r: Rect, radius: f32) {
     if i.liked || i.key == "downloads" {
         liked_tile(ui, r, radius, if i.liked { &icons::HEART_FULL } else { &icons::DOWNLOAD });
     } else {
@@ -1460,7 +1370,7 @@ fn library_songs(app: &App, v: &View) -> Option<Vec<Song>> {
     })
 }
 
-fn library_menu(app: &mut App, ui: &Ui, i: &LibItem) {
+pub fn library_menu(app: &mut App, ui: &Ui, i: &LibItem) {
     let mut items = match library_songs(app, &i.view) {
         Some(songs) if !songs.is_empty() => {
             let s = songs.clone();
@@ -2318,7 +2228,15 @@ pub fn volume(app: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, key: &str) {
     let v = app.set.volume;
     let icon = if v <= 0.001 { &icons::MUTED } else if v < 0.5 { &icons::VOLUME_LOW } else { &icons::VOLUME };
     let i = id((key, "mute"));
-    if ui.icon_button(i, icon, rect(x, y - 14.0, 28.0, 28.0), 14.0, t("Mute / unmute"), false) {
+    // Next to those buttons, it's in their size and color.
+    let (size, c) = if key == "bar" {
+        let cover = app.dynamic(ui.p.light);
+        let tone = Inks::of(&app.set.player_icons, &ui.p, cover).at(5, 6);
+        (14.0 * app.set.player_icons.large(), if tone.rest == ui.p.subtle { tone.rest } else { tone.rest.mix(tone.over, ui.lit(i)) })
+    } else {
+        (14.0, ui.p.subtle)
+    };
+    if ui.icon_button_in(i, icon, rect(x, y - 14.0, 28.0, 28.0), size, t("Mute / unmute"), c, 14.0) {
         let was = ui.scrolls.get(&(i ^ 9)).map_or(0.5, |s| s.at as f64);
         if v > 0.001 {
             ui.scrolls.insert(i ^ 9, crate::ui::Scroll { at: v as f32, ..Default::default() });
@@ -2395,19 +2313,24 @@ fn player_bar(app: &mut App, ui: &mut Ui, r: Rect) {
     let gone = app.lyrics_offline();
     let none = app.no_lyrics() && !gone;
     ui.slide(id("bar right"), (x, r.y), p.raised, true);
-    for (n, (icon, tip, on)) in [
-        (if gone { &icons::OFFLINE } else { &icons::LYRICS }, if gone { "No internet" } else if none { "This song has no lyrics" } else { "Lyrics" }, app.set.show_lyrics && !app.set.show_queue),
-        (&icons::QUEUE, "Queue", app.set.show_queue),
-        (&icons::CINEMA, "Cinema: full-window cover and lyrics (Esc to leave)", app.cinema),
-        (&icons::MINI, "Open miniplayer", app.mini),
-        (&icons::EQUALIZER, "Speed and effects", app.sound_open),
+    let look = &app.set.player_icons;
+    let (size, thick) = (15.0 * look.large(), look.thick());
+    let cover = app.dynamic(p.light);
+    let inks = Inks::of(&app.set.player_icons, &p, cover);
+    for (n, (key, tip, on)) in [
+        ("Lyrics", if gone { "No internet" } else if none { "This song has no lyrics" } else { "Lyrics" }, app.set.show_lyrics && !app.set.show_queue),
+        ("Queue", "Queue", app.set.show_queue),
+        ("Cinema", "Cinema: full-window cover and lyrics (Esc to leave)", app.cinema),
+        ("Mini", "Open miniplayer", app.mini),
+        ("Sound", "Speed and effects", app.sound_open),
     ].into_iter().enumerate() {
         let b = rect(x, r.mid().1 - 16.0, 38.0, 32.0);
         let i = id(("bar", n));
         let lit = ui.glide(i ^ 2, if on { 1.0 } else { 0.0 }, 220.0);
-        ui.g.fill(b, 9.0, p.selected.fade(lit));
-        let c = if n == 0 && none { p.subtle.fade(0.4) } else if on { p.accent } else { p.subtle };
-        if ui.icon_button_in(i, icon, b, 15.0, t(tip), c, 9.0) {
+        let ink = inks.at(n, 6);
+        ui.g.fill(b, 9.0, ink.back.fade(lit));
+        let icon = if n == 0 && gone { Look::Icon(&icons::OFFLINE) } else { icon_sets::now(app, key) };
+        if icon_sets::button(app, ui, i, icon, b, (size, thick), t(tip), ink, on, n == 0 && none) {
             match n {
                 0 => {
                     app.set.show_lyrics = !(app.set.show_lyrics && !app.set.show_queue);

@@ -211,6 +211,32 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                 }
             }
             "wide" => app.set.sidebar_collapsed = false,
+            // Any setting: "set=SidebarWidth:90".
+            "set" => {
+                let (name, value) = with.split_once(':').unwrap_or((with, "null"));
+                let mut all = serde_json::to_value(&app.set).expect("settings");
+                all[name] = serde_json::from_str(value).expect("json");
+                app.set = serde_json::from_value(all).expect("settings");
+            }
+            // A set of icons of one's own, and files for its buttons: "icon=Home,C:/home.svg".
+            "icons" => app.new_icon_set(),
+            "icon" => {
+                let (button, path) = with.split_once(',').unwrap_or((with, ""));
+                if let (Some(e), Some(b)) = (&mut app.icon_edit, crate::icon_sets::BUTTONS.iter().find(|b| b.0 == button)) {
+                    e.button = b.0;
+                }
+                if !path.is_empty() {
+                    app.take_icon(path.into());
+                }
+            }
+            "key" => {
+                if let Some(c) = crate::keys::Chord::parse(with) {
+                    crate::keys::shortcut(&mut app, &mut ui, c);
+                }
+            }
+            "type" => ui.keys.extend(with.chars().map(|c| crate::ui::Press { key: crate::ui::Key::Char(c), ctrl: false, shift: false, alt: false })),
+            "down" => ui.mouse_down(false),
+            "up" => ui.mouse_up(),
             "mouse" => {
                 let (x, y) = with.split_once(',').unwrap_or(("0", "0"));
                 ui.mouse_move(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));

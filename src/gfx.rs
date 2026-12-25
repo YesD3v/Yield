@@ -4,7 +4,7 @@
 //! Drawing, with Direct2D and DirectWrite on the graphics card. Sizes are in points (1/96 inch): the screen's scale
 //! is taken care of here.
 
-use crate::icons::Icon;
+use crate::icons::{Icon, Part};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -875,10 +875,17 @@ impl Gfx {
     // ---------------------------------------------------------------- icons
 
     fn shape(&mut self, path: &'static str) -> Option<ID2D1PathGeometry> {
+        self.shape_as(path, false)
+    }
+
+    fn shape_as(&mut self, path: &'static str, winding: bool) -> Option<ID2D1PathGeometry> {
         let key = path.as_ptr();
         if !self.shapes.contains_key(&key) {
             let g = unsafe { self.factory.cast::<ID2D1Factory>().ok()?.CreatePathGeometry().ok()? };
             let mut pen = Drawn(unsafe { g.Open().ok()? });
+            if winding {
+                unsafe { pen.0.SetFillMode(D2D1_FILL_MODE_WINDING) };
+            }
             parse(path, &mut pen);
             let _ = unsafe { pen.0.Close() };
             self.shapes.insert(key, g);
@@ -976,6 +983,68 @@ impl Gfx {
         self.pop_move();
     }
 
+    /// A drawing where an icon would be, in one color, or with the colors it has (`own`). `thick` is how thick its lines
+    /// are next to how they come; filled shapes grow or shrink as much, and `bold` makes them a little larger.
+    #[allow(clippy::too_many_arguments)]
+    pub fn parts(&mut self, parts: &[Part], r: Rect, size: f32, c: Color, own: bool, thick: f32, bold: f32) {
+        let k = size * 1.25 / 24.0;
+        let (x, y) = r.mid();
+        let grow = bold * 0.6 + Part::growth(thick);
+        // (Not see-through ones, whose edge would be twice as strong, and not ones that lie next to other colors.)
+        let grows = |p: &Part| p.pen <= 0.0 && !p.cut && p.solid >= 1.0 && !(own && p.color.is_some());
+        // What takes something away does it on a sheet of its own, or it would take what's behind the icon too.
+        // The same for a color that's see-through: it would be twice as strong where parts lie over each other.
+        let clear = if own { 1.0 } else { c.a };
+        let c = if own { c } else { c.alpha(1.0) };
+        let sheet = clear < 1.0 || parts.iter().any(|p| p.cut && !own);
+        if sheet {
+            self.push_opacity(r.center(size * 1.7, size * 1.7), clear);
+        }
+        self.push_move(Matrix3x2 { m11: k, m12: 0.0, m21: 0.0, m22: k, m31: x - 12.0 * k, m32: y - 12.0 * k });
+        let nothing = Color::default();
+        for p in parts {
+            let cut = p.cut && !own;
+            let c = if cut { nothing } else { p.color.filter(|_| own).unwrap_or(c).fade(p.solid) };
+            let Some(g) = self.shape_as(p.path, p.winding) else { continue };
+            unsafe {
+                let rub = |on: bool| self.ctx.SetPrimitiveBlend(if on { D2D1_PRIMITIVE_BLEND_COPY } else { D2D1_PRIMITIVE_BLEND_SOURCE_OVER });
+                rub(cut);
+                if p.pen > 0.0 {
+                    self.ctx.DrawGeometry(&g, self.paint(c), p.line(thick).max(1.0 / k), if p.round { Some(&self.round) } else { None });
+                } else if grows(p) && grow < 0.0 {
+                    // Its edge is rubbed off, and nothing of what's under it.
+                    self.push_opacity(rect(-8.0, -8.0, 40.0, 40.0), 1.0);
+                    self.ctx.FillGeometry(&g, self.paint(c), None);
+                    rub(true);
+                    self.ctx.DrawGeometry(&g, self.paint(nothing), -grow, &self.round);
+                    rub(false);
+                    self.pop_layer();
+                } else {
+                    self.ctx.FillGeometry(&g, self.paint(c), None);
+                    if grows(p) && grow > 0.0 {
+                        self.ctx.DrawGeometry(&g, self.paint(c), grow, &self.round);
+                    }
+                }
+                rub(false);
+            }
+        }
+        self.pop_move();
+        if sheet {
+            self.pop_layer();
+        }
+    }
+
+    /// What a picture covers, in one color.
+    pub fn stencil(&self, img: &Image, r: Rect, c: Color) {
+        let s = (r.w / img.w).min(r.h / img.h);
+        let m = Matrix3x2 { m11: s, m12: 0.0, m21: 0.0, m22: s, m31: r.x + (r.w - img.w * s) / 2.0, m32: r.y + (r.h - img.h * s) / 2.0 };
+        let mut brush = None;
+        self.bitmap_brush(&img.bitmap, m, 1.0, |_, b| brush = b.cast().ok());
+        self.layer(r, None, 1.0, brush);
+        self.fill(r, 0.0, c);
+        self.pop_layer();
+    }
+
     /// All hues around, the stronger the closer to the rim.
     pub fn color_wheel(&mut self, r: Rect) {
         let n = (r.w * self.scale).round().max(1.0) as u32;
@@ -1002,6 +1071,16 @@ impl Gfx {
             let i = i.clone();
             self.image(&i, r, 0.0, 1.0);
         }
+    }
+
+    /// Only what's on Yield's mark (or another shape in its size) is drawn, until `pop_layer`. It's where `mark` draws it.
+    pub fn push_mark(&mut self, path: &'static str, r: Rect) {
+        let k = (r.w / 171.92).min(r.h / 158.0);
+        let (x, y) = r.mid();
+        let shape = self.shape(path).and_then(|g| g.cast().ok());
+        self.push_move(Matrix3x2 { m11: k, m12: 0.0, m21: 0.0, m22: k, m31: x, m32: y + 15.0 * k });
+        self.layer(rect(-90.0, -98.0, 180.0, 166.0), shape, 1.0, None);
+        self.pop_move();
     }
 
     /// Yield's mark, as wide as `r`.
