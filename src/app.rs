@@ -180,6 +180,8 @@ pub struct Settings {
     pub told_running: bool,
     /// The welcome tour was seen, or left.
     pub welcomed: bool,
+    /// The version that ran last: another one says what's new.
+    pub last_version: String,
     // covers
     pub mix_dots: bool,
     pub mix_dynamic: bool,
@@ -367,6 +369,7 @@ impl Default for Settings {
             close_to_tray: true,
             told_running: false,
             welcomed: false,
+            last_version: String::new(),
             mix_dots: true,
             mix_dynamic: false,
             mix_names: true,
@@ -661,6 +664,8 @@ pub enum Overlay {
     Update,
     /// The tour a first start opens with.
     Welcome,
+    /// What an update brought.
+    News,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -845,6 +850,8 @@ pub struct App {
     pub broken: HashMap<String, String>,
     /// The welcome tour, while it's on.
     pub tour: Option<crate::welcome::Tour>,
+    /// What the window about an update says: added, changes, fixed.
+    pub news: [Vec<&'static str>; 3],
     pub pulse: crate::waves::Pulse,
     /// Whose Discord it is, once it has said so.
     pub discord_account: Option<crate::discord::Account>,
@@ -1056,6 +1063,7 @@ impl App {
             bare: false,
             broken: HashMap::new(),
             tour: None,
+            news: Default::default(),
             pulse: Default::default(),
             discord_account: None,
             length: 0.0,

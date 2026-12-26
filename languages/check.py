@@ -52,6 +52,8 @@ def said():
             looks = re.match(r'[A-Z“({][^/=<>#\\]*$', text) and re.search(r'[a-z]{2}', text) and not re.match(r'[A-Z][A-Za-z]+/|M ?\d|Oem|Ctrl\+|\(\?i\)|Pictures\x00', text)
             # (What the settings' search also listens to.)
             sure = sure or os.path.basename(f) == 'settings.rs' and 'const FINDS' in src[:at] and at < src.index('];', src.index('const FINDS'))  and re.search(r'", $', before) and ' ' in text
+            # (What's new is a list, and all of it is said.)
+            sure = sure or os.path.basename(f) == 'news.rs' and looks and text not in NOT_SAID
             # (What's only for Linux talks to the desktop a lot, and that's not for people.)
             if sure or looks and os.sep + 'linux' not in f and '/linux' not in f and not SILENT.search(before) and text not in NOT_SAID:
                 out.setdefault(text, '%s:%d' % (os.path.basename(f), src.count('\n', 0, at) + 1))

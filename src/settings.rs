@@ -2279,15 +2279,11 @@ fn about(app: &mut App, ui: &mut Ui, r: &mut Rows) {
 }
 
 /// Yield's own card: black, with its mark all over, turned by 45 degrees so that each one's arm reaches into the next.
-fn emblem(ui: &mut Ui, r: &mut Rows) {
-    const HIGH: f32 = 276.0;
-    r.rise(ui);
-    let b = rect(r.x, r.y, r.w, HIGH);
-    let white = |a: f32| Color::rgb(1.0, 1.0, 1.0).alpha(a);
-    ui.g.fill(b, 18.0, Color::hex(0xFF060606));
-    ui.g.push_round(b, 18.0, 1.0);
+/// `k`: how large the marks are.
+pub fn all_over(ui: &mut Ui, b: Rect, round: f32, k: f32) {
+    ui.g.fill(b, round, Color::hex(0xFF060606));
+    ui.g.push_round(b, round, 1.0);
     // The mark is 172 by 158 in its own size; an arm fits into the hollow of the next one 152 further on.
-    let k = 0.36;
     let step = 153.0 * k;
     let turn = std::f32::consts::FRAC_PI_4;
     let (cx, cy) = b.mid();
@@ -2313,7 +2309,15 @@ fn emblem(ui: &mut Ui, r: &mut Rows) {
     ui.g.fill_fade(b, 0.0, (b.x, 0.0), (b.right(), 0.0), &[(0.0, black(0.86)), (0.45, black(0.62)), (0.85, black(0.0)), (1.0, black(0.0))]);
     ui.g.fill_fade(b, 0.0, (0.0, b.y), (0.0, b.bottom()), &[(0.0, black(0.0)), (0.55, black(0.1)), (1.0, black(0.75))]);
     ui.g.pop_layer();
-    ui.g.edge(b, 18.0, 1.0, white(0.09));
+    ui.g.edge(b, round, 1.0, Color::rgb(1.0, 1.0, 1.0).alpha(0.09));
+}
+
+fn emblem(ui: &mut Ui, r: &mut Rows) {
+    const HIGH: f32 = 276.0;
+    r.rise(ui);
+    let b = rect(r.x, r.y, r.w, HIGH);
+    let white = |a: f32| Color::rgb(1.0, 1.0, 1.0).alpha(a);
+    all_over(ui, b, 18.0, 0.36);
     ui.g.mark(rect(b.x + 28.0, b.y + 28.0, 48.0, 44.0), white(1.0));
     ui.g.text("Yield", rect(b.x + 25.0, b.y + 84.0, 400.0, 60.0), &Font { stretch: 1.24, ..Font::heading(42.0) }, white(1.0));
     ui.g.text(&format!("{} {}", t("Version"), crate::update::VERSION), rect(b.x + 28.0, b.y + 137.0, 300.0, 18.0), &Font::new(13.0, 600), white(0.75));
@@ -2326,7 +2330,7 @@ fn emblem(ui: &mut Ui, r: &mut Rows) {
         ui.g.fill(at, 12.0, Color::hex(0xFF1D1D1F));
         if ui.small(id(("about", n)), t(words), Some(icon), at, false, false) {
             match n {
-                0 => crate::win::open("https://yesd3v.github.io/yield/"),
+                0 => crate::win::open("https://yesdev.net/yield/"),
                 1 => legal("Yield license.txt", concat!(include_str!("../LICENSE"), "\n\n\n", include_str!("../NOTICE.md"))),
                 2 => legal("Yield third-party notices.txt", NOTICES),
                 _ => crate::win::open(&store::LOCAL.join("logs").join("yield.log").to_string_lossy()),

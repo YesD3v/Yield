@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const APP: &str = "1583849382069936184";
 /// The app's icon there, until Discord has said which it is now.
 const ICON: &str = "28be8cc2c89ba77b3a46f2c7c41b27f9";
-const HOME: &str = "https://yesd3v.github.io/yield/";
+const HOME: &str = "https://yesdev.net/yield/";
 static NEWEST: OnceLock<String> = OnceLock::new();
 
 fn icon() -> String {

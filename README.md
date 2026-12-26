@@ -4,7 +4,7 @@
   <a href="https://github.com/YesD3v/Yield/releases/latest/download/Yield.exe"><b>Windows</b></a> ·
   <a href="https://github.com/YesD3v/Yield/releases/latest/download/Yield.AppImage"><b>Linux (AppImage)</b></a> ·
   <a href="https://github.com/YesD3v/Yield/releases/latest/download/yield.deb"><b>Debian and Ubuntu (.deb)</b></a> ·
-  <a href="https://yesd3v.github.io/yield/">Website</a> ·
+  <a href="https://yesdev.net/yield/">Website</a> ·
   <a href="https://discord.gg/P2DFbPX3Qh">Discord</a>
 </p>
 

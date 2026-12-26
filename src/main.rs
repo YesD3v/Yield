@@ -43,6 +43,7 @@ mod memory;
 mod mini;
 mod model;
 mod net;
+mod news;
 mod offline;
 #[cfg_attr(any(not(windows), feature = "skia"), path = "linux/opus.rs")]
 mod opus;

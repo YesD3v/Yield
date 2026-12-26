@@ -93,6 +93,10 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                 app.reload_look();
             }
             "light" => app.set.light_mode = "light".into(),
+            // What's new, for somebody who had this version before.
+            "news" => app.show_news(with),
+            // What the window does once it's up.
+            "started" => app.look_for_news(),
             "releases" => app.go(View::Releases),
             "scroll" => {
                 // How far down the topmost thing under the mouse goes, at once.

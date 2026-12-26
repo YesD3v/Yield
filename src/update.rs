@@ -66,8 +66,6 @@ pub enum Step {
     Checking,
     /// It goes in the next time Yield starts, or now.
     Ready,
-    /// It has gone in: what's new in the version that's running.
-    Installed,
 }
 
 /// What's here of an update, also from before Yield was last closed.
@@ -141,7 +139,7 @@ fn numbers(v: &str) -> Vec<u32> {
 }
 
 /// Whether one version comes after another: 2026.12.19.2 after 2026.12.19, which is after 2026.12.9.
-fn newer(a: &str, than: &str) -> bool {
+pub fn newer(a: &str, than: &str) -> bool {
     let (mut a, mut b) = (numbers(a), numbers(than));
     let n = a.len().max(b.len());
     a.resize(n, 0);
@@ -394,7 +392,6 @@ pub fn put_in() -> Result<Option<PathBuf>, String> {
         let _ = std::fs::rename(&old, &exe);
         return Err(e.to_string());
     }
-    let _ = std::fs::write(dir().join("updated.json"), serde_json::to_vec(&k.update).unwrap_or_default());
     keep(None);
     Ok(Some(exe))
 }
@@ -458,15 +455,8 @@ fn ago(iso: &str) -> String {
 impl App {
     /// Called by the window once it's up.
     pub fn start_updates(&mut self) {
-        if let Some(now) = read::<Info>("updated.json") {
-            let _ = std::fs::remove_file(dir().join("updated.json"));
-            if now.tag.trim_start_matches('v') == VERSION {
-                let words = tf("{0} is in", &[&now.title]);
-                (self.update.info, self.update.step) = (Some(now), Step::Installed);
-                self.offer(&words, |a| a.show_update());
-                self.tip_notice("See what's new");
-            }
-        }
+        self.look_for_news();
+        let _ = std::fs::remove_file(dir().join("updated.json")); // (versions until 2026.12.25.4 left it for the next one)
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(3)); // out of the way of starting up
             clean_up();
@@ -485,7 +475,7 @@ impl App {
 
     pub fn look_for_update(&mut self, asked: bool) {
         let u = &mut self.update;
-        if u.checking || !matches!(u.step, Step::None | Step::Found | Step::Installed) || net::is_offline() && !asked {
+        if u.checking || !matches!(u.step, Step::None | Step::Found) || net::is_offline() && !asked {
             return;
         }
         u.checking = true;
@@ -647,7 +637,6 @@ impl App {
                 }
             }
             Step::Ready => self.actions.push(WindowAction::Update),
-            Step::Installed => self.overlay = Overlay::None,
             _ => {}
         }
     }
@@ -674,7 +663,7 @@ impl App {
 
     /// The sidebar has it while there's one to get, or it's coming in.
     pub fn has_update(&self) -> bool {
-        self.update.info.is_some() && !matches!(self.update.step, Step::None | Step::Installed)
+        self.update.info.is_some() && self.update.step != Step::None
     }
 
     pub fn update_name(&self) -> String {
@@ -746,7 +735,7 @@ impl Update {
             _ => Going::No,
         };
         let part = self.part.filter(|_| matches!(self.step, Step::Getting | Step::Paused | Step::Waiting));
-        (going, part, matches!(self.step, Step::Ready | Step::Installed))
+        (going, part, self.step == Step::Ready)
     }
 
     fn line(&self) -> String {
@@ -759,7 +748,6 @@ impl Update {
                 facts.join("  ·  ")
             }
             (Step::Ready, _) => t("Downloaded and checked").into(),
-            (Step::Installed, _) => t("You're on it now").into(),
             _ => self.detail.clone(),
         }
     }
@@ -782,7 +770,6 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
         Step::Getting | Step::Waiting => "Pause",
         Step::Paused => "Carry on",
         Step::Ready => "Restart now",
-        Step::Installed => "Close",
         _ => "",
     };
     let b = rect(cx - 58.0, r.y + 26.0, 116.0, 116.0);
@@ -848,7 +835,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
     let other = match step {
         Step::Found => "Not now",
         Step::Ready => "Later",
-        Step::None | Step::Installed => "",
+        Step::None => "",
         _ => "Hide",
     };
     if !other.is_empty() {

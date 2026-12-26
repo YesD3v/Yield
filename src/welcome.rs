@@ -66,6 +66,8 @@ const LAST: usize = PAGES.len();
 
 /// Where Yield's maker takes a coffee.
 pub const KOFI: &str = "https://ko-fi.com/yesd3v";
+/// Where people say what they'd like, and what doesn't work.
+pub const FEEDBACK: &str = "https://yesdev.net/yield/feedback";
 
 fn at_page(n: usize) -> &'static Page {
     PAGES.get(n).unwrap_or(&THANKS)
@@ -409,7 +411,7 @@ fn thanks(ui: &mut Ui, pg: &Page, come: f32) -> Option<usize> {
     let (big, small) = (Font { display: true, ..Font::new(36.0, 700) }.center().wrap(0), Font::new(16.0, 500).center().wrap(0));
     let (tw, aw) = (680.0f32.min(ui.w - 80.0), 540.0f32.min(ui.w - 80.0));
     let (th, ah) = (ui.g.measure(t(pg.title), &big, tw).1, ui.g.measure(t(pg.about), &small, aw).1);
-    let tall = 112.0 + 30.0 + th + 14.0 + ah + 34.0 + 46.0;
+    let tall = 112.0 + 30.0 + th + 14.0 + ah + 34.0 + 46.0 + 26.0 + 20.0;
     let mut y = ((ui.h - tall) / 2.0).max(56.0);
     let cx = ui.w / 2.0;
     // Ko-fi's cup, with a few hearts rising from it like steam.
@@ -450,6 +452,21 @@ fn thanks(ui: &mut Ui, pg: &Page, come: f32) -> Option<usize> {
         }
         if ui.pill(id("tour done"), on, None, rect(x + gw + 12.0, y, ow, 46.0), false) {
             to = Some(LAST + 1);
+        }
+    });
+    y += 46.0 + 26.0;
+    // And who has something to say about it can do that too.
+    let (ask, say, f) = (t("Got an idea, or found a bug?"), t("Give feedback"), Font::new(14.0, 500));
+    let (qw, fw) = (ui.g.measure(ask, &f, 0.0).0, ui.g.measure(say, &Font::new(14.0, 600), 0.0).0);
+    let r = rect(cx - (qw + 7.0 + fw) / 2.0, y, qw + 7.0 + fw, 20.0);
+    enter(ui, come, 6.0, 0.0, r, |ui| {
+        ui.g.text(ask, r, &f, p.subtle);
+        let b = rect(r.x + qw + 7.0, y, fw, 20.0);
+        let got = ui.press(id("tour feedback"), b.inset(-4.0));
+        ui.g.text(say, rect(b.x, y, fw + 4.0, 20.0), &Font::new(14.0, 600), p.text);
+        ui.g.fill(rect(b.x, y + 19.0, fw, 1.0), 0.0, p.text.fade(if got.hover { 0.9 } else { 0.35 }));
+        if got.clicked {
+            crate::win::open(FEEDBACK);
         }
     });
     to

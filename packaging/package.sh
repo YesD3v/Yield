@@ -39,7 +39,7 @@ Section: sound
 Priority: optional
 Architecture: amd64
 Maintainer: YesD3v <yesd3v@users.noreply.github.com>
-Homepage: https://yesd3v.github.io/yield/
+Homepage: https://yesdev.net/yield/
 Installed-Size: $(du -sk "$deb/usr" | cut -f1)
 Depends: libc6 (>= 2.35), libstdc++6, libgcc-s1, libfontconfig1, libfreetype6, libpulse0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libegl1 | libgl1
 Recommends: xdg-desktop-portal, xdg-utils, libgl1-mesa-dri, libwayland-client0, fonts-noto-cjk
