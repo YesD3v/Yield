@@ -1757,5 +1757,21 @@
   "Configs: save your settings and share them": "Config: salva le tue impostazioni e condividile",
   "Music videos behind Cinema": "Video musicali dietro Cinema",
   "Search bars and badges match your theme": "Barre di ricerca e badge seguono il tuo tema",
-  "The note on songs without a cover is smooth": "La nota dei brani senza copertina ora è liscia"
+  "The note on songs without a cover is smooth": "La nota dei brani senza copertina ora è liscia",
+  "YesDev's config in the welcome tour, with a preview": "La config di YesDev's nel tour, con anteprima",
+  "Icons, logo, sidebar and player in the tour": "Icone, logo, barra laterale e player nel tour",
+  "Feedback has its own page in the tour": "Il feedback ha la sua pagina nel tour",
+  "Down to the last icon": "Fino all'ultima icona",
+  "Icon sets and logos, as big and as thick as you like. Your own icons go in Settings, Icons.": "Set di icone e loghi, grandi e spessi quanto vuoi. Le tue icone vanno in Impostazioni, Icone.",
+  "Your sidebar, your player": "La tua barra laterale, il tuo player",
+  "Make them as big as you like. You can even move the buttons, in Settings, Sidebar.": "Falli grandi quanto vuoi. Puoi anche spostare i pulsanti, in Impostazioni, Barra laterale.",
+  "If a song has a video, it can play behind the words": "Se un brano ha un video, può andare dietro al testo",
+  "Or start with my setup": "Oppure parti dalla mia config",
+  "This is how I use Yield. Click it to try it, and click yours to go back.": "Io uso Yield così. Fai clic per provarla e clic sulla tua per tornare indietro.",
+  "Tell me what's missing, or what doesn't work. It only takes a minute, and it goes straight to me.": "Dimmi cosa manca o cosa non funziona. Basta un minuto e arriva direttamente a me.",
+  "Colors from the song's cover": "Colori dalla copertina del brano",
+  "What you picked so far": "Quello che hai scelto finora",
+  "Solid icons, a bigger player, and colors from every cover": "Icone piene, un player più grande e colori da ogni copertina",
+  "Yours is a config too: save it, share it or import others in Settings, Config.": "Anche la tua è una config: salvala, condividila o importane altre in Impostazioni, Config.",
+  "Visualizer": "Visualizzatore"
 }

@@ -18,8 +18,8 @@ const HIGH: f32 = 80.0;
 /// How narrow its inside gets in the smallest window: everything in it has room there as it comes, but not much more.
 const LEAST: f32 = 935.0;
 /// How big it can be, in percent, and how thick its line.
-const SIZES: (f64, f64, f64) = (70.0, 150.0, 5.0);
-const LINES: (f64, f64, f64) = (2.0, 14.0, 1.0);
+pub const SIZES: (f64, f64, f64) = (70.0, 150.0, 5.0);
+pub const LINES: (f64, f64, f64) = (2.0, 14.0, 1.0);
 
 pub fn high(s: &Settings) -> f32 {
     (HIGH * (s.bar_size.clamp(SIZES.0, SIZES.1) / 100.0) as f32).round()
@@ -129,20 +129,77 @@ fn fills(app: &mut App, ui: &mut Ui, r: Rect) -> f64 {
         moment = s.at as f64 * length;
         app.seek(moment);
     }
-    let p = ui.p;
     let h = ui.glide(i, if held { 1.0 } else if got.hover { 0.5 } else { 0.0 }, 180.0);
-    let x = r.x + r.w * (moment / length).clamp(0.0, 1.0) as f32;
+    lay(ui, r, (moment / length).clamp(0.0, 1.0) as f32, h);
+    if app.playing() {
+        // It moves on by half a point of the screen at a time.
+        ui.later((length / (r.w * ui.g.scale * 2.0) as f64).clamp(0.03, 0.5));
+    }
+    moment
+}
+
+/// How far the song is, all over the bar. `h` is how much it's being looked at.
+fn lay(ui: &mut Ui, r: Rect, part: f32, h: f32) {
+    let p = ui.p;
+    let x = r.x + r.w * part;
     let strong = if p.light { 0.24 } else { 0.27 } + 0.08 * h;
     ui.g.push_round(r.inset(1.0), 15.0, 1.0);
     ui.g.fill_fade(rect(r.x, r.y, x - r.x, r.h), 0.0, (r.x, 0.0), (x.max(r.x + 1.0), 0.0), &[(0.0, p.accent.fade(strong * 0.35)), (1.0, p.accent.fade(strong))]);
     let edge = 2.0 + 1.5 * h;
     ui.g.fill(rect(x - edge / 2.0, r.y, edge, r.h), 0.0, p.accent.fade(0.6 + 0.4 * h));
     ui.g.pop_layer();
-    if app.playing() {
-        // It moves on by half a point of the screen at a time.
-        ui.later((length / (r.w * ui.g.scale * 2.0) as f64).clamp(0.03, 0.5));
+}
+
+/// The bar the way it's set as a picture, with a song that doesn't exist (and the cover before it, on its way out):
+/// nothing in it can be pressed. `part` is how far the song is.
+pub fn still(app: &mut App, ui: &mut Ui, r: Rect, (title, who, before, cover): (&str, &str, &str, &str), came: f32, part: f32) {
+    let p = ui.p;
+    let (mid, k) = (r.mid().1, (r.h / HIGH).min(1.25));
+    let words = 1.0 + (k - 1.0) * 0.7;
+    let whole = app.set.bar_fills;
+    if whole {
+        lay(ui, r, part, 0.0);
     }
-    moment
+    let side = 56.0 * k;
+    let c = rect(r.x + 11.0, mid - side / 2.0, side, side);
+    crate::presets::cover(app, ui, before, c, 10.0 * k);
+    ui.g.push_opacity(c, came);
+    crate::presets::cover(app, ui, cover, c, 10.0 * k);
+    ui.g.pop_layer();
+    let line = 20.0 * words;
+    let x = c.right() + 14.0 * k;
+    ui.g.text(title, rect(x, mid - line, 150.0 * k, line), &Font::new(14.0 * words, 700), p.text.fade(came));
+    ui.g.text(who, rect(x, mid + 2.0 * words, 150.0 * k, line), &Font::new(12.0 * words, 500), p.subtle.fade(came));
+
+    let (cx, w, look) = (r.mid().0, 300.0 * k, app.set.control_icons.clone());
+    let thick = app.set.bar_line.clamp(LINES.0, LINES.1) as f32;
+    let (gap, line) = (6.0 * k, (16.0 * k).max(thick + 8.0));
+    let keys = Keys::bar(&look, k, 1.1);
+    let y = if whole { mid } else { mid - (keys.big + gap + line) / 2.0 - k + keys.big / 2.0 };
+    let (one, two) = keys.places();
+    for (x, icon, size) in [(-two, &icons::SHUFFLE, keys.icon), (-one, &icons::PREVIOUS, keys.step_icon), (one, &icons::NEXT, keys.step_icon), (two, &icons::REPEAT, keys.icon)] {
+        icon_sets::yields(ui, icon, rect(cx + x - 20.0, y - 20.0, 40.0, 40.0), size, p.subtle, 0.0, keys.thick);
+    }
+    ui.g.circle(cx, y, keys.big / 2.0, p.play);
+    ui.g.icon(&icons::PAUSE, rect(cx - 20.0, y - 20.0, 40.0, 40.0), keys.play, p.on_accent);
+    if !whole {
+        let b = rect(cx - w / 2.0, y + keys.big / 2.0 + gap + line / 2.0 - thick / 2.0, w, thick);
+        ui.g.fill(b, thick / 2.0, p.rail);
+        ui.g.fill(rect(b.x, b.y, b.w * part, b.h), thick / 2.0, p.accent);
+    }
+
+    let look = &app.set.player_icons;
+    let (size, thick, inks) = (15.0 * k * look.large(), look.thick(), Inks::of(look, &p, &ui.cover));
+    let mut x = r.right() - 14.0 - 198.0 * k;
+    for (n, (key, _)) in icon_sets::BUTTONS[icon_sets::SIDE..].iter().enumerate() {
+        let (b, ink) = (rect(x, mid - 16.0 * k, 38.0 * k, 32.0 * k), inks.at(n, 6));
+        if n == 0 {
+            ui.g.fill(b, 9.0, ink.back);
+        }
+        let icon = icon_sets::now(app, key);
+        icon_sets::draw_now(app, ui, icon, b, size, if n == 0 { ink.on } else { ink.rest }, 0.0, thick);
+        x += 40.0 * k;
+    }
 }
 
 pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {

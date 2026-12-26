@@ -18,7 +18,13 @@ struct News {
     fixed: &'static [&'static str],
 }
 
-const ALL: [News; 3] = [
+const ALL: [News; 4] = [
+    News {
+        version: "2026.12.26",
+        added: &["YesDev's config in the welcome tour, with a preview", "Icons, logo, sidebar and player in the tour"],
+        changes: &["Feedback has its own page in the tour"],
+        fixed: &[],
+    },
     News {
         version: "2026.12.25.5",
         added: &["Feedback page for your ideas and bugs", "This window, after every update"],

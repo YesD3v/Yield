@@ -1,6 +1,6 @@
 [package]
 name = "yield-music"
-version = "2026.12.25"
+version = "2026.12.26"
 edition = "2024"
 license-file = "LICENSE"
 description = "A bold, native music player for Windows and Linux."

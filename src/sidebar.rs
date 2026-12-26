@@ -256,6 +256,55 @@ pub fn draw(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect, open: f32) {
     ui.unclip();
 }
 
+/// The sidebar the way it's set as a picture, `open` of the way: nothing in it can be pressed, and what's pinned is made up.
+pub fn still(app: &mut App, ui: &mut Ui, r: Rect, open: f32) {
+    let p = ui.p;
+    let (size, inks) = (Size::of(&app.set), Inks::of(&app.set.sidebar_icons, &p, &ui.cover));
+    let mut buttons: Vec<&'static str> = order(&app.set).into_iter().filter(|k| shown(&app.set, k)).collect();
+    let has_fold = shown(&app.set, "Fold");
+    let all = usize::from(has_fold) + buttons.len() + 3;
+    let (margin, column) = (size.margin(open), size.column(open));
+    let (x, w) = (r.x + margin, r.w - 2.0 * margin);
+    let f = Font::new(14.0, 600);
+    if has_fold {
+        let look = icon_sets::now(app, "Fold");
+        icon_sets::draw_now(app, ui, look, rect(x, r.y + 10.0, column, size.fold()), 15.5 * size.k, inks.at(0, all).rest, 0.0, size.thick);
+    }
+    let mut y = r.y + size.top(has_fold);
+    let low = r.bottom() - size.row - 11.5;
+    buttons.push("Settings");
+    for (n, key) in buttons.into_iter().enumerate() {
+        let (ink, on, last) = (inks.at(usize::from(has_fold) + n, all), key == "Home", key == "Settings");
+        let b = rect(x, if last { low } else { y }, w, size.row);
+        let ink = if last { inks.at(all, all) } else { ink };
+        let c = if on { ink.on } else { ink.rest };
+        if on {
+            ui.g.fill(b, 11.0, ink.back);
+        }
+        let look = icon_sets::now(app, key);
+        icon_sets::draw_now(app, ui, look, rect(b.x + 0.5, b.y, column, b.h), 16.5 * size.k, c, 0.85, size.thick);
+        if open > 0.02 {
+            ui.g.text_mid(t(key), rect(b.x + column + 4.0, b.y, (b.w - column - 10.0).max(1.0), b.h), &f, c.fade(open));
+        }
+        if !last {
+            y += size.step();
+        }
+    }
+    ui.g.fill(rect(x + 8.0, y + 8.6, w - 16.0, 1.0), 0.0, p.divider);
+    y += 20.0;
+    for (name, look) in [("Late trains", "wave:1:262|"), ("Evenings", "wave:7:38|"), ("Focus", "wave:3:158|"), ("Harbor Lights", "wave:4:186|")] {
+        if y + size.cover + 16.0 > low {
+            break;
+        }
+        let c = rect(x + (column - size.cover) / 2.0, y + 5.0, size.cover, size.cover);
+        crate::presets::cover(app, ui, look, c, 9.0);
+        if open > 0.02 {
+            ui.g.text_mid(name, rect(x + column + 4.0, y, (w - column - 10.0).max(1.0), size.cover + 10.0), &f, inks.at(all - 3, all).rest.fade(open));
+        }
+        y += size.cover + 12.0;
+    }
+}
+
 // ---------------------------------------------------------------- its page in Settings
 
 /// Everything on that page that "Start over" puts back.

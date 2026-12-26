@@ -156,6 +156,11 @@ fn everyones() -> &'static [Config; 2] {
     &ALL
 }
 
+/// Those settings with the config of the one who makes Yield on, and the way Yield comes. (Neither has icons of its own.)
+pub fn with_everyones(s: &Settings) -> [Settings; 2] {
+    everyones().each_ref().map(|c| c.on(s, &HashMap::new()))
+}
+
 /// A name without what can't be seen, and not too long.
 fn clean(name: &str) -> String {
     let name: String = name.chars().filter(|c| !c.is_control() && !('\u{200B}'..='\u{200F}').contains(c) && !('\u{202A}'..='\u{202E}').contains(c) && !('\u{2060}'..='\u{2069}').contains(c)).take(200).collect();
@@ -399,11 +404,7 @@ impl App {
 
     /// Puts a config on. What was there is kept, unless it's one that's saved anyway. `back`: it's one of those.
     fn use_config(&mut self, c: Config, back: bool) {
-        let now = self.config_now(&if back { t("Before going back").to_string() } else { tf("Before {0}", &[&c.title]) });
-        if !everyones().iter().chain(&self.configs.saved).chain(&self.configs.before).any(|x| x.same(&now)) {
-            self.configs.before.insert(0, now);
-            self.configs.before.truncate(BEFORE);
-        }
+        self.keep_now(&if back { t("Before going back").to_string() } else { tf("Before {0}", &[&c.title]) });
         self.configs.on = c.title.clone();
         self.configs_changed();
         spawn(move || (bring(&c), c), |app, (files, c)| {
@@ -411,6 +412,41 @@ impl App {
             app.take_settings(new);
             app.done(&tf("“{0}” is on", &[&c.title]));
         });
+    }
+
+    /// Keeps the settings as they are under that name, unless they are somewhere already.
+    fn keep_now(&mut self, name: &str) {
+        let now = self.config_now(name);
+        if !everyones().iter().chain(&self.configs.saved).chain(&self.configs.before).any(|x| x.same(&now)) {
+            self.configs.before.insert(0, now);
+            self.configs.before.truncate(BEFORE);
+        }
+    }
+
+    /// Whether the config of the one who makes Yield is on.
+    pub fn has_yesdevs(&self) -> bool {
+        everyones()[0].same(&self.config_now(""))
+    }
+
+    /// Puts it on, for the tour: that shows what it does, so nothing is said about it. What was there is kept as always.
+    pub fn take_yesdevs(&mut self) {
+        let title = &everyones()[0].title;
+        self.keep_now(&tf("Before {0}", &[title]));
+        self.configs.on = title.clone();
+        self.configs_changed();
+        let [new, _] = with_everyones(&self.usual_settings());
+        self.take_settings(new);
+    }
+
+    /// Goes back from it to these, as if nothing had been.
+    pub fn leave_yesdevs(&mut self, to: Settings) {
+        let now = Config::of(&to, "");
+        self.configs.on = everyones().iter().chain(&self.configs.saved).find(|c| c.same(&now)).map_or(String::new(), |c| c.title.clone());
+        if self.configs.before.first().is_some_and(|b| b.same(&now)) {
+            self.configs.before.remove(0);
+        }
+        self.configs_changed();
+        self.take_settings(to);
     }
 
     fn save_config(&mut self, name: &str) {
@@ -598,6 +634,16 @@ mod tests {
 
     fn none() -> HashMap<String, OwnIcon> {
         HashMap::new()
+    }
+
+    #[test]
+    fn the_tour_can_take_yesdevs_and_go_back() {
+        let mine = Settings { icon_set: "thin".into(), bar_size: 90.0, language: "de".into(), volume: 0.31, ..Default::default() };
+        let [yesdevs, came] = with_everyones(&mine);
+        assert!(everyones()[0].same(&Config::of(&yesdevs, "")) && !everyones()[0].same(&Config::of(&mine, "")));
+        assert_eq!((yesdevs.icon_set.as_str(), yesdevs.bar_size, came.icon_set.as_str(), came.bar_size), ("solid", 115.0, "yield", 100.0));
+        // (What's only theirs stays.)
+        assert!([&yesdevs, &came].iter().all(|s| s.language == "de" && s.volume == 0.31));
     }
 
     /// Every setting is one that could have been set by hand.

@@ -49,6 +49,7 @@ mod offline;
 mod opus;
 mod outline;
 mod overlays;
+mod picture;
 mod place;
 mod queue;
 mod releases;

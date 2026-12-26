@@ -1757,5 +1757,21 @@
   "Configs: save your settings and share them": "Configs: Einstellungen speichern und teilen",
   "Music videos behind Cinema": "Musikvideos hinter Kino",
   "Search bars and badges match your theme": "Suchfelder und Badges passen zu deinem Farbdesign",
-  "The note on songs without a cover is smooth": "Die Note bei Songs ohne Cover ist jetzt glatt"
+  "The note on songs without a cover is smooth": "Die Note bei Songs ohne Cover ist jetzt glatt",
+  "YesDev's config in the welcome tour, with a preview": "YesDev's Config in der Tour, mit Vorschau",
+  "Icons, logo, sidebar and player in the tour": "Symbole, Logo, Seitenleiste und Player in der Tour",
+  "Feedback has its own page in the tour": "Feedback hat in der Tour eine eigene Seite",
+  "Down to the last icon": "Bis zum letzten Symbol",
+  "Icon sets and logos, as big and as thick as you like. Your own icons go in Settings, Icons.": "Symbolsets und Logos, so groß und so dick, wie du willst. Eigene Symbole kommen in die Einstellungen unter Symbole.",
+  "Your sidebar, your player": "Deine Seitenleiste, dein Player",
+  "Make them as big as you like. You can even move the buttons, in Settings, Sidebar.": "Mach sie so groß, wie du willst. Sogar die Knöpfe kannst du verschieben, in den Einstellungen unter Seitenleiste.",
+  "If a song has a video, it can play behind the words": "Hat ein Song ein Video, kann es hinter dem Text laufen",
+  "Or start with my setup": "Oder starte mit meinem Setup",
+  "This is how I use Yield. Click it to try it, and click yours to go back.": "So benutze ich Yield. Klick es an, um es auszuprobieren, und klick auf deine, um zurückzugehen.",
+  "Tell me what's missing, or what doesn't work. It only takes a minute, and it goes straight to me.": "Sag mir, was fehlt oder was nicht geht. Es dauert nur eine Minute und kommt direkt bei mir an.",
+  "Colors from the song's cover": "Farben vom Cover des Songs",
+  "What you picked so far": "Was du bisher gewählt hast",
+  "Solid icons, a bigger player, and colors from every cover": "Gefüllte Symbole, ein größerer Player und Farben von jedem Cover",
+  "Yours is a config too: save it, share it or import others in Settings, Config.": "Deine ist auch eine Config: Speichern, teilen oder andere importieren geht in den Einstellungen unter Config.",
+  "Visualizer": "Visualizer"
 }

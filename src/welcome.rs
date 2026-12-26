@@ -1,15 +1,16 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
-//! The tour a first start opens with: the language, the look, a few slow previews of how things work, and a first
-//! playlist to bring along. Everything in the previews is made up, and drawn with the app's own colors.
+//! The tour a first start opens with: the language, the look and everything that can be made one's own, a few slow
+//! previews of how things work, a first playlist to bring along, and a setup to start from. Everything in the previews
+//! is made up, and drawn with the app's own colors.
 
-use crate::app::{App, Overlay};
+use crate::app::{App, Overlay, Settings};
 use crate::gfx::*;
 use crate::icons::{self, Icon};
 use crate::lang::{SAME, LANGUAGES, t, tf};
 use crate::ui::{Key, Ui, ease_out, id};
-use crate::{links, look, services, settings};
+use crate::{bar, config, icon_sets, links, logo, look, picture, services, settings};
 use std::f32::consts::{PI, TAU};
 
 #[derive(Default)]
@@ -25,6 +26,18 @@ pub struct Tour {
     hue: Option<Color>,
     /// For pictures: how far into the page it is already.
     ahead: f32,
+    /// The two setups to pick from, since that page came, and what somebody had before they took the other one.
+    choice: Option<Box<Choice>>,
+    mine: Option<Box<Settings>>,
+}
+
+/// What there's to pick from on the page with YesDev's config.
+struct Choice {
+    yesdevs: bool,
+    /// Their own, or Yield as it comes if they have none.
+    left: Settings,
+    own: bool,
+    right: Settings,
 }
 
 impl Tour {
@@ -39,7 +52,26 @@ impl Tour {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Hello,
+    Language,
+    Looks,
+    Icons,
+    Parts,
+    Find,
+    Artist,
+    Playlist,
+    Cinema,
+    Subjects,
+    Bring,
+    Setup,
+    Feedback,
+    Thanks,
+}
+
 struct Page {
+    kind: Kind,
     title: &'static str,
     about: &'static str,
     /// What the preview shows, and from which second on.
@@ -48,20 +80,24 @@ struct Page {
     color: u32,
 }
 
-const PAGES: [Page; 9] = [
-    Page { title: "Welcome to Yield", about: "Your music, without the noise. Set it up in a minute, and see what it can do.", steps: &[], long: 1.0, color: 0xFF7FB4E8 },
-    Page { title: "Which language do you speak?", about: "It changes right away. You can pick another one in Settings, Appearance.", steps: &[], long: 1.0, color: 0xFF8C9BEA },
-    Page { title: "Make it yours", about: "Pick a look, dark or light, and a color. Dynamic takes its color from whatever is playing.", steps: &[], long: 1.0, color: 0xFFA99BE8 },
-    Page { title: "Find a song, keep listening", about: "Search finds songs, albums, artists and playlists.", steps: &[(0.0, "Type what you want to hear"), (5.0, "Click a song to play it"), (8.0, "Songs like it line up by themselves")], long: 14.0, color: 0xFF74C2B8 },
-    Page { title: "Every artist is a click away", about: "Names of artists are links, everywhere in Yield.", steps: &[(0.0, "Click an artist under a song"), (4.2, "Their page opens, with all of their music"), (7.6, "Follow them, and Yield says when something new is out")], long: 13.5, color: 0xFF8FB8F0 },
-    Page { title: "Playlists in two clicks", about: "Songs, albums and queue entries all have a menu. Right-click to open it.", steps: &[(0.0, "Right-click a song"), (4.0, "Point at Add to playlist and pick one"), (8.2, "That's it, the song is in there")], long: 13.0, color: 0xFF9ACB9C },
-    Page { title: "Lyrics on the big screen", about: "Cinema fills the window with the cover and the words, moving along with the song.", steps: &[(0.0, "Click the cinema button in the player"), (4.4, "The tab at the top opens its settings"), (8.4, "What you change there shows right away")], long: 14.5, color: 0xFFB59AE0 },
-    Page { title: "Settings that make sense", about: "Everything has its place, and there's a search if you can't find it.", steps: &[(0.0, "Pick a subject on the left"), (4.4, "Change something and see it right away"), (8.8, "Try the miniplayer: it floats over your other windows")], long: 14.5, color: 0xFFE0A98F },
-    Page { title: "Bring your music with you", about: "Paste the share link of a playlist or an album, and it's in your library.", steps: &[], long: 1.0, color: 0xFF7FC4DC },
+const PAGES: [Page; 13] = [
+    Page { kind: Kind::Hello, title: "Welcome to Yield", about: "Your music, without the noise. Set it up in a minute, and see what it can do.", steps: &[], long: 1.0, color: 0xFF7FB4E8 },
+    Page { kind: Kind::Language, title: "Which language do you speak?", about: "It changes right away. You can pick another one in Settings, Appearance.", steps: &[], long: 1.0, color: 0xFF8C9BEA },
+    Page { kind: Kind::Looks, title: "Make it yours", about: "Pick a look, dark or light, and a color. Dynamic takes its color from whatever is playing.", steps: &[], long: 1.0, color: 0xFFA99BE8 },
+    Page { kind: Kind::Icons, title: "Down to the last icon", about: "Icon sets and logos, as big and as thick as you like. Your own icons go in Settings, Icons.", steps: &[], long: 1.0, color: 0xFFC79BE8 },
+    Page { kind: Kind::Parts, title: "Your sidebar, your player", about: "Make them as big as you like. You can even move the buttons, in Settings, Sidebar.", steps: &[], long: 1.0, color: 0xFFE89BC0 },
+    Page { kind: Kind::Find, title: "Find a song, keep listening", about: "Search finds songs, albums, artists and playlists.", steps: &[(0.0, "Type what you want to hear"), (5.0, "Click a song to play it"), (8.0, "Songs like it line up by themselves")], long: 14.0, color: 0xFF74C2B8 },
+    Page { kind: Kind::Artist, title: "Every artist is a click away", about: "Names of artists are links, everywhere in Yield.", steps: &[(0.0, "Click an artist under a song"), (4.2, "Their page opens, with all of their music"), (7.6, "Follow them, and Yield says when something new is out")], long: 13.5, color: 0xFF8FB8F0 },
+    Page { kind: Kind::Playlist, title: "Playlists in two clicks", about: "Songs, albums and queue entries all have a menu. Right-click to open it.", steps: &[(0.0, "Right-click a song"), (4.0, "Point at Add to playlist and pick one"), (8.2, "That's it, the song is in there")], long: 13.0, color: 0xFF9ACB9C },
+    Page { kind: Kind::Cinema, title: "Lyrics on the big screen", about: "Cinema fills the window with the cover and the words, moving along with the song.", steps: &[(0.0, "Click the cinema button in the player"), (4.4, "The tab at the top opens its settings"), (8.4, "What you change there shows right away"), (11.9, "If a song has a video, it can play behind the words")], long: 17.5, color: 0xFFB59AE0 },
+    Page { kind: Kind::Subjects, title: "Settings that make sense", about: "Everything has its place, and there's a search if you can't find it.", steps: &[(0.0, "Pick a subject on the left"), (4.4, "Change something and see it right away"), (8.8, "Try the miniplayer: it floats over your other windows")], long: 14.5, color: 0xFFE0A98F },
+    Page { kind: Kind::Bring, title: "Bring your music with you", about: "Paste the share link of a playlist or an album, and it's in your library.", steps: &[], long: 1.0, color: 0xFF7FC4DC },
+    Page { kind: Kind::Setup, title: "Or start with my setup", about: "This is how I use Yield. Click it to try it, and click yours to go back.", steps: &[], long: 1.0, color: 0xFFFFC27A },
+    Page { kind: Kind::Feedback, title: "Got an idea, or found a bug?", about: "Tell me what's missing, or what doesn't work. It only takes a minute, and it goes straight to me.", steps: &[], long: 1.0, color: 0xFF7ED6A5 },
 ];
 
 /// The very last page. Every way out of the tour leads here first, and only from here does it close.
-const THANKS: Page = Page { title: "Free, like everything I make", about: "No ads, nothing to buy: I don't earn anything from Yield or my other projects. If you like it, you can support me on Ko-fi.", steps: &[], long: 1.0, color: 0xFFFF8A8C };
+const THANKS: Page = Page { kind: Kind::Thanks, title: "Free, like everything I make", about: "No ads, nothing to buy: I don't earn anything from Yield or my other projects. If you like it, you can support me on Ko-fi.", steps: &[], long: 1.0, color: 0xFFFF8A8C };
 const LAST: usize = PAGES.len();
 
 /// Where Yield's maker takes a coffee.
@@ -163,14 +199,15 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
         ui.off = true;
         ui.g.push_move(moved(-70.0 * u * side, 0.0));
         ui.g.push_opacity(all, (1.0 - u).powi(2));
-        page(app, ui, f, 100.0, side);
+        page(app, ui, &mut tour, f, 100.0, side);
         ui.g.pop_layer();
         ui.g.pop_move();
         ui.off = false;
         ui.mouse = mouse;
     }
     let come = tour.ahead + went - if tour.from.is_some() { 0.16 } else { 0.25 };
-    let mut to = page(app, ui, tour.page, come, side);
+    let at = tour.page;
+    let mut to = page(app, ui, &mut tour, at, come, side);
     to = foot(app, ui, &tour, here).or(to);
     let glass = ui.p;
     window(app, ui);
@@ -202,6 +239,9 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
             Some(n) if n != tour.page => {
                 (tour.from, tour.page, tour.since) = (Some(tour.page), n, now);
                 ui.focus = None;
+                if at_page(n).kind == Kind::Setup {
+                    tour.choice = None; // (what there is to pick from may have changed)
+                }
                 if n == LAST {
                     // (Closing Yield here doesn't bring the tour back.)
                     app.overlay = Overlay::Welcome;
@@ -224,7 +264,7 @@ fn back(app: &mut App, ui: &mut Ui, tour: &mut Tour) {
     let all = rect(0.0, 0.0, ui.w, ui.h);
     let own = at_page(tour.page).color;
     // (Where the look is picked, it's in the color that's picked.)
-    let want = if tour.page == 2 { app.accent(false).mix(Color::hex(own), 0.25) } else { Color::hex(own) };
+    let want = if [Kind::Looks, Kind::Icons, Kind::Parts, Kind::Setup].contains(&at_page(tour.page).kind) { app.accent(false).mix(Color::hex(own), 0.25) } else { Color::hex(own) };
     let c = match tour.hue {
         Some(h) => h.mix(want, 1.0 - (-ui.dt * 2.2).exp()),
         None => want,
@@ -285,9 +325,14 @@ fn foot(app: &mut App, ui: &mut Ui, tour: &Tour, here: bool) -> Option<usize> {
         }
     }
     if n < last {
-        let words = t(if n == 0 { "Let's go" } else { "Next" });
+        // (A link that's there is taken along on the way.)
+        let brings = at_page(n).kind == Kind::Bring && links::parse(&app.import.text).is_some();
+        let words = t(if n == 0 { "Let's go" } else if brings { "Import" } else { "Next" });
         let w = ui.pill_width(words, false).max(112.0);
         if ui.pill(id("tour next"), words, None, rect(ui.w - 40.0 - w, y, w, 38.0), true) {
+            if brings {
+                app.import();
+            }
             to = Some(n + 1);
         }
         let skip = t("Skip the tour");
@@ -296,12 +341,9 @@ fn foot(app: &mut App, ui: &mut Ui, tour: &Tour, here: bool) -> Option<usize> {
             to = Some(LAST);
         }
     } else {
-        let words = t(if links::parse(&app.import.text).is_some() { "Import" } else { "Start listening" });
-        let w = ui.pill_width(words, false).max(140.0);
+        let words = t("Next");
+        let w = ui.pill_width(words, false).max(112.0);
         if ui.pill(id("tour next"), words, None, rect(ui.w - 40.0 - w, y, w, 38.0), true) {
-            if links::parse(&app.import.text).is_some() {
-                app.import();
-            }
             to = Some(LAST);
         }
     }
@@ -324,15 +366,19 @@ fn enter(ui: &mut Ui, come: f32, order: f32, side: f32, r: Rect, f: impl FnOnce(
     ui.g.pop_move();
 }
 
-fn page(app: &mut App, ui: &mut Ui, n: usize, come: f32, side: f32) -> Option<usize> {
+fn page(app: &mut App, ui: &mut Ui, tour: &mut Tour, n: usize, come: f32, side: f32) -> Option<usize> {
     let pg = at_page(n);
     let p = ui.p;
-    match n {
-        LAST => return thanks(ui, pg, come),
-        0 => hello(ui, pg, come),
-        1 => language(app, ui, pg, come, side),
-        2 => looks(app, ui, pg, come, side),
-        8 => return bring(app, ui, pg, come, side),
+    match pg.kind {
+        Kind::Thanks => return thanks(ui, pg, come),
+        Kind::Hello => hello(ui, pg, come),
+        Kind::Language => language(app, ui, pg, come, side),
+        Kind::Looks => looks(app, ui, pg, come, side),
+        Kind::Icons => sets(app, ui, pg, come, side),
+        Kind::Parts => parts(app, ui, pg, come, side),
+        Kind::Bring => return bring(app, ui, pg, come, side).then_some(n + 1),
+        Kind::Setup => setup(app, ui, tour, pg, come, side),
+        Kind::Feedback => feedback(ui, pg, come, side),
         _ => {
             // Words on the left, the preview on the right.
             let high = ui.h - 66.0 - 100.0;
@@ -374,7 +420,7 @@ fn page(app: &mut App, ui: &mut Ui, n: usize, come: f32, side: f32) -> Option<us
                 });
                 y += h + 8.0;
             }
-            enter(ui, come, 2.0, side, demo, |ui| show(app, ui, demo, n, t0, pg.long));
+            enter(ui, come, 2.0, side, demo, |ui| show(app, ui, demo, pg.kind, t0, pg.long));
         }
     }
     None
@@ -411,7 +457,7 @@ fn thanks(ui: &mut Ui, pg: &Page, come: f32) -> Option<usize> {
     let (big, small) = (Font { display: true, ..Font::new(36.0, 700) }.center().wrap(0), Font::new(16.0, 500).center().wrap(0));
     let (tw, aw) = (680.0f32.min(ui.w - 80.0), 540.0f32.min(ui.w - 80.0));
     let (th, ah) = (ui.g.measure(t(pg.title), &big, tw).1, ui.g.measure(t(pg.about), &small, aw).1);
-    let tall = 112.0 + 30.0 + th + 14.0 + ah + 34.0 + 46.0 + 26.0 + 20.0;
+    let tall = 112.0 + 30.0 + th + 14.0 + ah + 34.0 + 46.0;
     let mut y = ((ui.h - tall) / 2.0).max(56.0);
     let cx = ui.w / 2.0;
     // Ko-fi's cup, with a few hearts rising from it like steam.
@@ -452,21 +498,6 @@ fn thanks(ui: &mut Ui, pg: &Page, come: f32) -> Option<usize> {
         }
         if ui.pill(id("tour done"), on, None, rect(x + gw + 12.0, y, ow, 46.0), false) {
             to = Some(LAST + 1);
-        }
-    });
-    y += 46.0 + 26.0;
-    // And who has something to say about it can do that too.
-    let (ask, say, f) = (t("Got an idea, or found a bug?"), t("Give feedback"), Font::new(14.0, 500));
-    let (qw, fw) = (ui.g.measure(ask, &f, 0.0).0, ui.g.measure(say, &Font::new(14.0, 600), 0.0).0);
-    let r = rect(cx - (qw + 7.0 + fw) / 2.0, y, qw + 7.0 + fw, 20.0);
-    enter(ui, come, 6.0, 0.0, r, |ui| {
-        ui.g.text(ask, r, &f, p.subtle);
-        let b = rect(r.x + qw + 7.0, y, fw, 20.0);
-        let got = ui.press(id("tour feedback"), b.inset(-4.0));
-        ui.g.text(say, rect(b.x, y, fw + 4.0, 20.0), &Font::new(14.0, 600), p.text);
-        ui.g.fill(rect(b.x, y + 19.0, fw, 1.0), 0.0, p.text.fade(if got.hover { 0.9 } else { 0.35 }));
-        if got.clicked {
-            crate::win::open(FEEDBACK);
         }
     });
     to
@@ -620,8 +651,300 @@ fn looks(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) {
     }
 }
 
+// ---------------------------------------------------------------- everything that can be made one's own
+
+/// How high a row to set something with is, and what's between two of them.
+const ROW: (f32, f32) = (42.0, 8.0);
+
+/// How high a page's title is, with what's under it.
+fn title_high(ui: &mut Ui, pg: &Page) -> f32 {
+    49.0 + ui.g.measure(t(pg.about), &Font::new(15.0, 500).center().wrap(0), 640.0).1
+}
+
+/// Where things go on a page with Yield in small on the left, and `high` of what's to set on the right.
+fn halves(ui: &mut Ui, pg: &Page, come: f32, side: f32, high: f32) -> (Rect, Rect) {
+    let wide = (ui.w - 80.0).min(1240.0);
+    let gap = 34.0;
+    let head = title_high(ui, pg) + 26.0;
+    let room = (ui.h - 66.0 - 44.0 - head - 14.0).max(high);
+    let w = ((wide - gap) * 0.575).min(room / picture::SIZE.1 * picture::SIZE.0);
+    let h = w / picture::SIZE.0 * picture::SIZE.1;
+    let tall = h.max(high);
+    let top = ((ui.h - 66.0 - tall - head) / 2.0).max(44.0);
+    let y = title(ui, pg, come, side, top) + 26.0;
+    let x = (ui.w - wide) / 2.0;
+    (rect(x, y + (tall - h) / 2.0, w, h), rect(x + w + gap, y + (tall - high) / 2.0, wide - gap - w, high))
+}
+
+/// The row at the top of `r`, which is one row shorter then.
+fn next(r: &mut Rect) -> Rect {
+    let b = rect(r.x, r.y, r.w, ROW.0);
+    r.y += ROW.0 + ROW.1;
+    b
+}
+
+/// A row's name; returns where the rest of it is.
+fn named(ui: &mut Ui, b: Rect, name: &str, room: f32) -> Rect {
+    let p = ui.p;
+    ui.g.fill(b, 12.0, p.text.alpha(0.05));
+    ui.g.text_mid(t(name), rect(b.x + 15.0, b.y, (b.w - room - 34.0).max(1.0), b.h), &Font::new(13.5, 600), p.text);
+    rect(b.right() - 12.0 - room, b.y, room, b.h)
+}
+
+fn slide(ui: &mut Ui, b: Rect, name: &str, v: &mut f64, (from, to, step): (f64, f64, f64), unit: &str) -> bool {
+    let r = named(ui, b, name, (b.w * 0.5).min(236.0));
+    let (got, _) = ui.slider(id(("tour slide", name)), rect(r.x, r.mid().1 - 8.0, r.w - 56.0, 16.0), ((*v - from) / (to - from)) as f32);
+    let new = got.map_or(*v, |g| (((from + g as f64 * (to - from)) / step).round() * step).clamp(from, to));
+    let hit = (new - *v).abs() > step / 4.0;
+    if hit {
+        *v = new;
+    }
+    let c = ui.p.text;
+    ui.g.text_mid(&format!("{:.0}{unit}", *v), rect(r.right() - 52.0, r.y, 50.0, r.h), &Font::new(13.0, 700).right(), c);
+    hit
+}
+
+fn turn(ui: &mut Ui, b: Rect, name: &str, on: &mut bool) -> bool {
+    let r = named(ui, b, name, 42.0);
+    let hit = ui.toggle(id(("tour turn", name)), r.right() - 40.0, r.mid().1 - 12.0, *on);
+    *on ^= hit;
+    hit
+}
+
+fn choose(ui: &mut Ui, b: Rect, name: &str, at: &mut String, all: &[(&str, &str)]) -> bool {
+    let w = settings::segments_width(ui, all);
+    let r = named(ui, b, name, w - 8.0);
+    settings::segments(ui, id(("tour choose", name)), r.right() - w + 8.0, b.y + 3.0, at, all)
+}
+
+/// Small pictures side by side to pick from, under their name and what's picked. `draw` draws one in its place.
+fn shelf(ui: &mut Ui, r: Rect, name: &str, all: &[(&str, &str)], at: &mut String, mut draw: impl FnMut(&mut Ui, &str, Rect)) -> bool {
+    let p = ui.p;
+    let now = all.iter().find(|a| a.0 == *at).map_or("", |a| t(a.1));
+    ui.g.text(t(name), rect(r.x + 2.0, r.y, r.w * 0.6, 20.0), &Font::new(13.5, 600), p.text);
+    ui.g.text(now, rect(r.right() - r.w * 0.4 - 2.0, r.y, r.w * 0.4, 20.0), &Font::new(13.0, 500).right(), p.subtle);
+    let gap = 8.0;
+    let w = (r.w - gap * (all.len() - 1) as f32) / all.len() as f32;
+    let mut hit = false;
+    for (i, (key, name)) in all.iter().enumerate() {
+        let b = rect(r.x + i as f32 * (w + gap), r.y + 26.0, w, r.h - 26.0);
+        let k = id(("tour shelf", name, i));
+        let got = ui.press(k, b);
+        let on = ui.glide(k, if at == key { 1.0 } else { 0.0 }, 240.0);
+        let over = ui.glide(k ^ 1, if got.hover { 1.0 } else { 0.0 }, 180.0);
+        ui.g.fill(b, 12.0, p.text.alpha(0.05 + 0.05 * over));
+        ui.g.edge(b, 12.0, 2.0, p.accent.fade(on));
+        draw(ui, key, b);
+        if got.hover {
+            ui.tip(k, b, t(name));
+        }
+        if got.clicked && at != key {
+            *at = key.to_string();
+            hit = true;
+        }
+    }
+    hit
+}
+
+/// The icons and the logo.
+fn sets(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) {
+    let (small, r) = halves(ui, pg, come, side, 78.0 + 12.0 + 72.0 + 12.0 + 3.0 * ROW.0 + 2.0 * ROW.1);
+    let mut s = app.set.clone();
+    let mut hit = false;
+    enter(ui, come, 2.0, side, small, |ui| picture::draw(app, ui, small, &s, come, "tour icons"));
+    enter(ui, come, 3.0, side, r, |ui| {
+        let all: Vec<(&str, &str)> = icon_sets::SETS.iter().map(|s| (s.id, s.name)).collect();
+        let c = ui.p.text;
+        hit |= shelf(ui, rect(r.x, r.y, r.w, 78.0), "Icon sets", &all, &mut s.icon_set, |ui, set, b| {
+            let step = (b.w * 0.42).min(22.0);
+            for (i, key) in ["Home", "Library", "Search", "Settings"].into_iter().enumerate() {
+                let look = icon_sets::of(app, set, key);
+                let at = ((i % 2) as f32 - 0.5, (i / 2) as f32 - 0.5);
+                let (x, y) = b.mid();
+                icon_sets::draw(app, ui, look, rect(x + at.0 * step - 11.0, y + at.1 * 21.0 - 11.0, 22.0, 22.0), 13.0, c, 0.4);
+            }
+        });
+        hit |= shelf(ui, rect(r.x, r.y + 90.0, r.w, 72.0), "Yield's logo", &logo::STYLES, &mut s.logo, |ui, style, b| logo::draw(app, ui, style, b.center(28.6, 26.0)));
+        let mut left = rect(r.x, r.y + 174.0, r.w, r.h);
+        // (One slider for all of them here. Each place has its own in Settings.)
+        let (mut size, mut thick) = (s.sidebar_icons.size, s.sidebar_icons.weight);
+        if slide(ui, next(&mut left), "Icon size", &mut size, icon_sets::SIZES, "%") {
+            (s.sidebar_icons.size, s.player_icons.size, s.control_icons.size) = (size, size, size);
+            hit = true;
+        }
+        if slide(ui, next(&mut left), "Icon thickness", &mut thick, icon_sets::THICK, "%") {
+            (s.sidebar_icons.weight, s.player_icons.weight, s.control_icons.weight) = (thick, thick, thick);
+            hit = true;
+        }
+        let mut colored = look::from_cover(&s.sidebar_icons.color) > 0;
+        if turn(ui, next(&mut left), "Colors from the song's cover", &mut colored) {
+            let c = |v: &str| if colored { v.to_string() } else { String::new() };
+            (s.sidebar_icons.color, s.player_icons.color) = (c("dynamic1"), c("dynamic1"));
+            (s.logo_fill, s.logo_fade_from, s.logo_fade_to) = (if colored { "fade" } else { "flat" }.into(), c("dynamic1"), c("dynamic2"));
+            hit = true;
+        }
+    });
+    if hit {
+        app.set = s;
+        app.save_settings();
+    }
+}
+
+/// The sidebar, the player and what's on Home.
+fn parts(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) {
+    let (small, r) = halves(ui, pg, come, side, 6.0 * ROW.0 + 5.0 * ROW.1);
+    let mut s = app.set.clone();
+    let mut hit = false;
+    enter(ui, come, 2.0, side, small, |ui| picture::draw(app, ui, small, &s, come, "tour parts"));
+    enter(ui, come, 3.0, side, r, |ui| {
+        let mut left = r;
+        let mut now = if s.sidebar_collapsed { "closed" } else { "open" }.to_string();
+        if choose(ui, next(&mut left), "Sidebar", &mut now, &[("open", "With names"), ("closed", "Just icons")]) {
+            s.sidebar_collapsed = now == "closed";
+            hit = true;
+        }
+        hit |= slide(ui, next(&mut left), "Player bar", &mut s.bar_size, bar::SIZES, "%");
+        // (There's no line when the whole bar is one.)
+        let b = next(&mut left);
+        let lined = ui.glide(id("tour lined"), if s.bar_fills { 0.4 } else { 1.0 }, 200.0);
+        ui.g.push_opacity(b, lined);
+        let off = ui.off;
+        ui.off |= s.bar_fills;
+        hit |= slide(ui, b, "Progress bar", &mut s.bar_line, bar::LINES, "");
+        ui.off = off;
+        ui.g.pop_layer();
+        hit |= turn(ui, next(&mut left), "The whole bar is the progress bar", &mut s.bar_fills);
+        hit |= choose(ui, next(&mut left), "Visualizer", &mut s.home_visual, &[("wave", "Waves"), ("bars", "Bars"), ("dots", "Dots")]);
+        hit |= turn(ui, next(&mut left), "Music videos behind Cinema", &mut s.cinema_video);
+    });
+    if hit {
+        app.set = s;
+        app.save_settings();
+    }
+}
+
+/// Theirs next to the one of who makes Yield: a click puts it on, and another one takes it back.
+fn setup(app: &mut App, ui: &mut Ui, tour: &mut Tour, pg: &Page, come: f32, side: f32) {
+    if tour.choice.is_none() {
+        let now = app.usual_settings();
+        let yesdevs = app.has_yesdevs();
+        let [right, came] = config::with_everyones(&now);
+        if !yesdevs {
+            tour.mine = Some(Box::new(now));
+        }
+        let own = tour.mine.is_some();
+        tour.choice = Some(Box::new(Choice { yesdevs, left: tour.mine.as_ref().map_or(came, |m| (**m).clone()), own, right }));
+    }
+    let Some(mut c) = tour.choice.take() else { return };
+    let p = ui.p;
+    let gap = 30.0;
+    const LOOKS: &str = "Solid icons, a bigger player, and colors from every cover";
+    // (What it's about takes two lines in a small window.)
+    let small = Font::new(13.0, 500).center().wrap(2);
+    let head = title_high(ui, pg) + 26.0;
+    let room = |lines: f32| (ui.h - 66.0 - 44.0 - head - 39.0 - lines - 44.0).max(180.0);
+    let wide = |high: f32| ((ui.w - 80.0 - gap) / 2.0).min(high / picture::SIZE.1 * picture::SIZE.0).min(700.0);
+    let guess = wide(room(36.0));
+    let lines = ui.g.measure(t(LOOKS), &small, guess).1.max(18.0);
+    let w = wide(room(lines));
+    let words = 39.0 + lines;
+    let h = w / picture::SIZE.0 * picture::SIZE.1;
+    let top = ((ui.h - 66.0 - head - h - words - 44.0) / 2.0).max(44.0);
+    let y = title(ui, pg, come, side, top) + 26.0;
+    let x = ui.w / 2.0 - w - gap / 2.0;
+    let mut pick = None;
+    for (n, (name, about, s)) in [
+        (if c.own { "Yours" } else { "Yield" }, if c.own { "What you picked so far" } else { "The way it comes" }, &c.left),
+        ("YesDev's", LOOKS, &c.right),
+    ].into_iter().enumerate() {
+        let b = rect(x + n as f32 * (w + gap), y, w, h + words);
+        let k = id(("tour setup", n));
+        let got = ui.press(k, b);
+        let on = ui.glide(k, if c.yesdevs == (n == 1) { 1.0 } else { 0.0 }, 300.0);
+        let over = ui.glide(k ^ 1, if got.hover { 1.0 } else { 0.0 }, 200.0);
+        enter(ui, come, 2.0 + n as f32, side, b, |ui| {
+            let r = rect(b.x, b.y, w, h);
+            ui.g.push_move(scaled(1.0 + 0.012 * over, r.mid().0, r.mid().1));
+            picture::draw(app, ui, r, s, come, ["tour mine", "tour yesdevs"][n]);
+            let round = 18.0 * w / picture::SIZE.0;
+            ui.g.edge(r.inset(-5.0), round + 5.0, 2.4, p.text.fade(on));
+            // A check on the one that's on.
+            ui.g.push_move(scaled(on, r.right() - 4.0, r.y + 4.0));
+            ui.g.circle(r.right() - 4.0, r.y + 4.0, 13.0, p.text);
+            ui.g.icon(&icons::CHECK, rect(r.right() - 17.0, r.y - 9.0, 26.0, 26.0), 12.0, if p.light { Color::rgb(1.0, 1.0, 1.0) } else { Color::hex(0xFF101014) });
+            ui.g.pop_move();
+            ui.g.pop_move();
+            ui.g.text(t(name), rect(b.x, r.bottom() + 15.0, w, 24.0), &Font { display: true, ..Font::new(17.0, 700) }.center(), p.subtle.mix(p.text, on.max(over)));
+            ui.g.text(t(about), rect(b.x, r.bottom() + 39.0, w, lines + 4.0), &small, p.subtle);
+        });
+        if got.clicked && c.yesdevs != (n == 1) {
+            pick = Some(n == 1);
+        }
+    }
+    let r = rect(ui.w / 2.0 - 340.0, y + h + words + 14.0, 680.0, 22.0);
+    enter(ui, come, 5.0, side, r, |ui| { ui.g.text(t("Yours is a config too: save it, share it or import others in Settings, Config."), r, &Font::new(13.0, 500).center(), p.faint); });
+    if let Some(yesdevs) = pick {
+        c.yesdevs = yesdevs;
+        if yesdevs { app.take_yesdevs() } else { app.leave_yesdevs(c.left.clone()) }
+    }
+    tour.choice = Some(c);
+}
+
+/// Who has something to say about it can do that here.
+fn feedback(ui: &mut Ui, pg: &Page, come: f32, side: f32) {
+    let p = ui.p;
+    let green = Color::hex(if p.light { 0xFF1F9D63 } else { 0xFF7ED6A5 });
+    let (big, small) = (Font { display: true, ..Font::new(36.0, 700) }.center().wrap(0), Font::new(16.0, 500).center().wrap(0));
+    let (tw, aw) = (680.0f32.min(ui.w - 80.0), 520.0f32.min(ui.w - 80.0));
+    let (th, ah) = (ui.g.measure(t(pg.title), &big, tw).1, ui.g.measure(t(pg.about), &small, aw).1);
+    let tall = 118.0 + 30.0 + th + 14.0 + ah + 34.0 + 46.0;
+    let mut y = ((ui.h - 66.0 - tall) / 2.0).max(56.0);
+    let cx = ui.w / 2.0;
+    // Somebody writes, and an answer is being typed.
+    let bubble = |ui: &mut Ui, b: Rect, left: bool, there: f32, c: Color| {
+        let (x, y) = (if left { b.x + 12.0 } else { b.right() - 12.0 }, b.bottom());
+        ui.g.push_move(scaled(there, x, y));
+        ui.g.push_opacity(b.inset(-40.0), there.clamp(0.0, 1.0));
+        ui.g.shadow(b, 20.0, 24.0, 9.0, if p.light { 0.14 } else { 0.36 });
+        ui.g.fill(b, 20.0, c);
+        ui.g.fill(rect(if left { b.x } else { b.right() - 20.0 }, b.bottom() - 20.0, 20.0, 20.0), 5.0, c);
+    };
+    let pop = |u: f32| { let v = 1.0 - u.clamp(0.0, 1.0); 1.0 - v * v * (2.4 * v - 1.4) };
+    let bob = (come * 1.4).sin() * 2.0;
+    let a = rect(cx - 104.0, y + bob, 148.0, 52.0);
+    bubble(ui, a, true, pop((come - 0.1) / 0.6), if p.light { Color::rgb(1.0, 1.0, 1.0) } else { Color::hex(0xFF1B1D21) });
+    for (i, w) in [96.0, 62.0].into_iter().enumerate() {
+        ui.g.fill(rect(a.x + 20.0, a.y + 16.0 + 13.0 * i as f32, w * ease_out((come - 0.5 - 0.15 * i as f32) / 0.5), 6.0), 3.0, p.text.alpha(if i == 0 { 0.55 } else { 0.28 }));
+    }
+    ui.g.pop_layer();
+    ui.g.pop_move();
+    let b = rect(cx + 8.0, y + 62.0 - bob, 96.0, 52.0);
+    bubble(ui, b, false, pop((come - 0.75) / 0.6), green);
+    for i in 0..3 {
+        let up = (come * 5.0 - 0.7 * i as f32).sin().max(0.0);
+        ui.g.circle(b.mid().0 + 15.0 * (i as f32 - 1.0), b.mid().1 - 4.0 * up, 4.0, Color::hex(0xFF0C1A13).alpha(0.5 + 0.4 * up));
+    }
+    ui.g.pop_layer();
+    ui.g.pop_move();
+    y += 118.0 + 30.0;
+    let r = rect(cx - tw / 2.0, y, tw, th + 8.0);
+    enter(ui, come, 2.0, side, r, |ui| { ui.g.text(t(pg.title), r, &big, p.text); });
+    y += th + 14.0;
+    let r = rect(cx - aw / 2.0, y, aw, ah + 8.0);
+    enter(ui, come, 3.0, side, r, |ui| { ui.g.text(t(pg.about), r, &small, p.subtle); });
+    y += ah + 34.0;
+    let words = t("Give feedback");
+    let w = ui.pill_width(words, true).max(190.0);
+    let r = rect(cx - w / 2.0, y, w, 46.0);
+    enter(ui, come, 4.5, side, r, |ui| {
+        if ui.pill(id("tour feedback"), words, Some(&icons::OPEN), r, true) {
+            crate::win::open(FEEDBACK);
+        }
+    });
+}
+
 /// The services, and a first link.
-fn bring(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) -> Option<usize> {
+fn bring(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) -> bool {
     let p = ui.p;
     let tall = 78.0 + 40.0 + 118.0 + 40.0 + 48.0 + 40.0;
     let top = ((ui.h - 66.0 - tall) / 2.0).max(52.0);
@@ -673,9 +996,8 @@ fn bring(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) -> Option<
     enter(ui, come, 8.0, side, r, |ui| { ui.g.text(&words, r, &f, if link.is_some() { p.accent } else { p.subtle }); });
     if go {
         app.import();
-        return Some(LAST);
     }
-    None
+    go
 }
 
 // ---------------------------------------------------------------- the previews
@@ -692,7 +1014,7 @@ const SONGS: [(&str, &str, &str, &str); 5] = [
     ("Second Shore", "North Pier", "wave:6:262|", "3:51"),
 ];
 
-fn show(app: &mut App, ui: &mut Ui, r: Rect, n: usize, t0: f32, long: f32) {
+fn show(app: &mut App, ui: &mut Ui, r: Rect, what: Kind, t0: f32, long: f32) {
     let k = r.w / DEMO.0;
     let p = ui.p;
     ui.g.shadow(r, 16.0 * k, 34.0, 16.0, if p.light { 0.22 } else { 0.5 });
@@ -706,11 +1028,11 @@ fn show(app: &mut App, ui: &mut Ui, r: Rect, n: usize, t0: f32, long: f32) {
     // It starts over softly.
     let soft = span(t0, 0.0, 0.5) * (1.0 - span(t0, long - 0.5, long));
     ui.g.push_opacity(all, soft);
-    match n {
-        3 => find(app, ui, t0),
-        4 => artist(app, ui, t0),
-        5 => playlist(app, ui, t0),
-        6 => cinema(app, ui, t0),
+    match what {
+        Kind::Find => find(app, ui, t0),
+        Kind::Artist => artist(app, ui, t0),
+        Kind::Playlist => playlist(app, ui, t0),
+        Kind::Cinema => cinema(app, ui, t0),
         _ => subjects(app, ui, t0),
     }
     ui.g.pop_layer();
@@ -1044,6 +1366,10 @@ fn cinema(app: &mut App, ui: &mut Ui, t0: f32) {
         ui.g.push_opacity(all, opens);
         ui.g.push_move(scaled(1.06 - 0.06 * opens, DEMO.0 / 2.0, DEMO.1 / 2.0));
         ui.g.fill_fade(all, 0.0, (0.0, 0.0), (DEMO.0, DEMO.1), &[(0.0, Color::hex(0xFF1D3A55)), (0.55, Color::hex(0xFF101D30)), (1.0, Color::hex(0xFF0A0F1A))]);
+        let video = span(t0, 11.9, 12.8);
+        if video > 0.0 {
+            film(ui, all, t0, video);
+        }
         let c = rect(46.0, 82.0, 186.0, 186.0);
         ui.g.shadow(c, 14.0, 26.0, 12.0, 0.5);
         art(app, ui, 0, c, 14.0);
@@ -1068,7 +1394,7 @@ fn cinema(app: &mut App, ui: &mut Ui, t0: f32) {
         }
         ui.g.pop_layer();
         // The tab, and the menu it turns into.
-        let menu = stay(t0, 7.3, 12.4, 0.75);
+        let menu = stay(t0, 7.3, 13.6, 0.75);
         let hover = stay(t0, 6.2, 7.4, 0.35);
         if menu > 0.0 {
             ui.g.fill(all, 0.0, Color::rgb(0.0, 0.0, 0.0).alpha(0.38 * menu));
@@ -1087,7 +1413,7 @@ fn cinema(app: &mut App, ui: &mut Ui, t0: f32) {
         if there > 0.0 {
             ui.g.push_opacity(r, there);
             ui.g.text(t("Cinema"), rect(r.x + 20.0, r.y + 15.0, 180.0, 22.0), &Font::new(15.0, 700), white(1.0));
-            for (i, (words, on)) in [("Large lyrics", large), ("Blur the other lines", 0.0), ("Hide the bar when idle", 1.0)].into_iter().enumerate() {
+            for (i, (words, on)) in [("Large lyrics", large), ("The song's video behind it", span(t0, 11.8, 12.1)), ("Hide the bar when idle", 1.0)].into_iter().enumerate() {
                 let y = r.y + 50.0 + 42.0 * i as f32;
                 ui.g.text_mid(t(words), rect(r.x + 20.0, y, r.w - 80.0, 36.0), &Font::new(13.0, 600), white(0.92));
                 switch(ui, r.right() - 56.0, y + 8.0, on, Color::hex(0xFF9FD0FF));
@@ -1097,8 +1423,28 @@ fn cinema(app: &mut App, ui: &mut Ui, t0: f32) {
         ui.g.pop_move();
         ui.g.pop_layer();
     }
-    let at = along(t0, &[(0.0, 0.8, 330.0, 250.0), (2.0, 3.5, DEMO.0 - 36.0, DEMO.1 - 39.0), (5.0, 5.2, 440.0, 250.0), (6.3, 7.6, 308.0, 18.0), (9.0, 10.6, 393.0, 69.0), (12.0, 15.0, 470.0, 320.0)]);
-    pointer(ui, at, t0, &[2.7, 7.1, 9.5], 1.0);
+    let at = along(t0, &[(0.0, 0.8, 330.0, 250.0), (2.0, 3.5, DEMO.0 - 36.0, DEMO.1 - 39.0), (5.0, 5.2, 440.0, 250.0), (6.3, 7.6, 308.0, 18.0), (9.0, 10.6, 393.0, 69.0), (11.4, 12.4, 393.0, 111.0), (14.0, 18.0, 470.0, 340.0)]);
+    pointer(ui, at, t0, &[2.7, 7.1, 9.5, 11.7], 1.0);
+}
+
+/// A music video that doesn't exist: the sun goes down over the sea. `o` is how much of it is there.
+fn film(ui: &mut Ui, r: Rect, t0: f32, o: f32) {
+    let c = |hex: u32, a: f32| Color::hex(hex).alpha(a * o);
+    let sea = r.y + r.h * 0.60;
+    ui.g.fill_fade(r, 0.0, (0.0, r.y), (0.0, sea), &[(0.0, c(0xFF2A1C4E, 1.0)), (0.55, c(0xFFB2486C, 1.0)), (1.0, c(0xFFF7B267, 1.0))]);
+    let (x, y) = (r.x + r.w * 0.60, sea - 34.0 + 3.0 * (t0 - 11.9));
+    ui.g.glow(x, y, 190.0, 150.0, rect(r.x, r.y, r.w, sea - r.y), c(0xFFFFE3A8, 0.8));
+    ui.g.push_clip(rect(r.x, r.y, r.w, sea - r.y));
+    ui.g.circle(x, y, 40.0, c(0xFFFFF0CF, 1.0));
+    ui.g.pop_clip();
+    ui.g.fill_fade(rect(r.x, sea, r.w, r.bottom() - sea), 0.0, (0.0, sea), (0.0, r.bottom()), &[(0.0, c(0xFF8A3F63, 1.0)), (1.0, c(0xFF160F2A, 1.0))]);
+    // Its light on the water, in waves that come closer.
+    for i in 0..15 {
+        let deep = ((i as f32 + t0 * 0.9) % 15.0) / 15.0;
+        let (y, w) = (sea + 4.0 + (r.bottom() - sea) * deep * deep, (30.0 + 120.0 * deep) * (0.7 + 0.3 * (i as f32 * 2.3 + t0 * 2.0).sin()));
+        ui.g.fill(rect(x - w / 2.0 + 9.0 * (i as f32 * 1.7 + t0 * 1.3).sin(), y, w, 1.6 + 3.0 * deep), 1.5, c(0xFFFFD79A, 0.75 * (1.0 - deep) * (deep * 8.0).min(1.0)));
+    }
+    ui.g.fill(r, 0.0, Color::rgb(0.0, 0.0, 0.0).alpha(0.34 * o)); // the words have to be read
 }
 
 fn switch(ui: &mut Ui, x: f32, y: f32, on: f32, c: Color) {
@@ -1218,6 +1564,13 @@ mod tests {
             assert!(p.steps.windows(2).all(|w| w[0].0 < w[1].0), "{}", p.title);
             assert!(p.steps.iter().all(|s| s.0 < p.long), "{}", p.title);
         }
+    }
+
+    #[test]
+    fn it_ends_with_a_setup_then_feedback_then_thanks() {
+        let kinds: Vec<Kind> = (0..=LAST).map(|n| at_page(n).kind).collect();
+        assert!(kinds.ends_with(&[Kind::Bring, Kind::Setup, Kind::Feedback, Kind::Thanks]));
+        assert!(kinds.iter().enumerate().all(|(i, k)| !kinds[..i].contains(k)), "a page is there twice");
     }
 
     #[test]

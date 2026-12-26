@@ -507,12 +507,12 @@ pub enum Normal {
     Fades(Color, &'static str),
 }
 
-fn segments_width(ui: &mut Ui, all: &[(&str, &str)]) -> f32 {
+pub fn segments_width(ui: &mut Ui, all: &[(&str, &str)]) -> f32 {
     let f = Font::new(13.0, 600);
     all.iter().map(|c| ui.g.measure(t(c.1), &f, 0.0).0 + 28.0).sum::<f32>() + 6.0
 }
 
-fn segments(ui: &mut Ui, k: Id, x: f32, y: f32, at: &mut String, all: &[(&str, &str)]) -> bool {
+pub fn segments(ui: &mut Ui, k: Id, x: f32, y: f32, at: &mut String, all: &[(&str, &str)]) -> bool {
     let p = ui.p;
     let f = Font::new(13.0, 600);
     let widths: Vec<f32> = all.iter().map(|c| ui.g.measure(t(c.1), &f, 0.0).0 + 28.0).collect();

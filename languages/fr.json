@@ -1757,5 +1757,21 @@
   "Configs: save your settings and share them": "Configs : enregistrez vos réglages et partagez-les",
   "Music videos behind Cinema": "Clips vidéo derrière Cinéma",
   "Search bars and badges match your theme": "Les barres de recherche et les badges suivent votre thème",
-  "The note on songs without a cover is smooth": "La note des titres sans pochette est bien lisse"
+  "The note on songs without a cover is smooth": "La note des titres sans pochette est bien lisse",
+  "YesDev's config in the welcome tour, with a preview": "La config de YesDev's dans la visite, avec un aperçu",
+  "Icons, logo, sidebar and player in the tour": "Icônes, logo, barre latérale et lecteur dans la visite",
+  "Feedback has its own page in the tour": "Les avis ont leur propre page dans la visite",
+  "Down to the last icon": "Jusqu'à la dernière icône",
+  "Icon sets and logos, as big and as thick as you like. Your own icons go in Settings, Icons.": "Jeux d'icônes et logos, aussi grands et épais que vous voulez. Vos propres icônes vont dans Réglages, Icônes.",
+  "Your sidebar, your player": "Votre barre latérale, votre lecteur",
+  "Make them as big as you like. You can even move the buttons, in Settings, Sidebar.": "Aussi grands que vous voulez. Vous pouvez même déplacer les boutons, dans Réglages, Barre latérale.",
+  "If a song has a video, it can play behind the words": "Si un morceau a un clip, il peut passer derrière les paroles",
+  "Or start with my setup": "Ou commencez avec ma config",
+  "This is how I use Yield. Click it to try it, and click yours to go back.": "Voici comment j'utilise Yield. Cliquez dessus pour l'essayer, et sur la vôtre pour revenir.",
+  "Tell me what's missing, or what doesn't work. It only takes a minute, and it goes straight to me.": "Dites-moi ce qui manque ou ce qui ne marche pas. Ça prend une minute, et ça m'arrive directement.",
+  "Colors from the song's cover": "Couleurs de la pochette du morceau",
+  "What you picked so far": "Ce que vous avez choisi jusqu'ici",
+  "Solid icons, a bigger player, and colors from every cover": "Icônes pleines, lecteur plus grand et couleurs de chaque pochette",
+  "Yours is a config too: save it, share it or import others in Settings, Config.": "La vôtre est aussi une config : enregistrez-la, partagez-la ou importez-en d'autres dans Réglages, Config.",
+  "Visualizer": "Visualiseur"
 }

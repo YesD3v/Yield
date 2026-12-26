@@ -1757,5 +1757,21 @@
   "Configs: save your settings and share them": "Configuraciones: guarda tus ajustes y compártelos",
   "Music videos behind Cinema": "Videoclips detrás de Cine",
   "Search bars and badges match your theme": "Las barras de búsqueda y las insignias siguen tu tema",
-  "The note on songs without a cover is smooth": "La nota de las canciones sin portada ya es suave"
+  "The note on songs without a cover is smooth": "La nota de las canciones sin portada ya es suave",
+  "YesDev's config in the welcome tour, with a preview": "La configuración de YesDev's en la visita, con vista previa",
+  "Icons, logo, sidebar and player in the tour": "Iconos, logo, barra lateral y reproductor en la visita",
+  "Feedback has its own page in the tour": "Los comentarios tienen su propia página en la visita",
+  "Down to the last icon": "Hasta el último icono",
+  "Icon sets and logos, as big and as thick as you like. Your own icons go in Settings, Icons.": "Conjuntos de iconos y logos, tan grandes y gruesos como quieras. Los tuyos van en Ajustes, Iconos.",
+  "Your sidebar, your player": "Tu barra lateral, tu reproductor",
+  "Make them as big as you like. You can even move the buttons, in Settings, Sidebar.": "Hazlos tan grandes como quieras. Hasta puedes mover los botones, en Ajustes, Barra lateral.",
+  "If a song has a video, it can play behind the words": "Si una canción tiene vídeo, puede verse detrás de la letra",
+  "Or start with my setup": "O empieza con mi configuración",
+  "This is how I use Yield. Click it to try it, and click yours to go back.": "Así uso yo Yield. Haz clic para probarla y haz clic en la tuya para volver.",
+  "Tell me what's missing, or what doesn't work. It only takes a minute, and it goes straight to me.": "Dime qué falta o qué no funciona. Solo lleva un minuto y me llega directamente.",
+  "Colors from the song's cover": "Colores de la portada de la canción",
+  "What you picked so far": "Lo que has elegido hasta ahora",
+  "Solid icons, a bigger player, and colors from every cover": "Iconos rellenos, un reproductor más grande y colores de cada portada",
+  "Yours is a config too: save it, share it or import others in Settings, Config.": "La tuya también es una configuración: guárdala, compártela o importa otras en Ajustes, Configuración.",
+  "Visualizer": "Visualizador"
 }
