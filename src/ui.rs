@@ -171,6 +171,10 @@ pub struct Ui {
     /// What small things that float are made of: the look's own color, dark or light enough to read on.
     pub tint: Color,
     pub dark: Palette,
+    /// The cover's two colors (see `look::dynamic`), and the three a colorful logo comes with. Like the accent, they glide
+    /// from one cover's to the next.
+    pub cover: [Color; 2],
+    pub three: [Color; 3],
     pub w: f32,
     pub h: f32,
     pub mouse: (f32, f32),
@@ -233,6 +237,8 @@ impl Ui {
             p,
             tint: Color::hex(0xFF1A1A1E),
             dark: p,
+            cover: [p.accent; 2],
+            three: [p.accent; 3],
             w: 0.0,
             h: 0.0,
             mouse: (-1.0, -1.0),

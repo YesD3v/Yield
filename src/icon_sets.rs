@@ -34,7 +34,7 @@ pub struct IconLook {
     pub weight: f64,
     /// "flat", or a "fade" from the first to the last.
     pub fill: String,
-    /// "" is what the look has, "dynamic" the cover's.
+    /// "" is what the look has, "dynamic1" and "dynamic2" are the cover's (see `look::picked`).
     pub color: String,
     pub fade_to: String,
     /// The one that's open, and what's behind it.
@@ -69,17 +69,17 @@ pub struct Tone {
 }
 
 impl Inks {
-    /// `cover` is the playing song's colors (see `App::dynamic`).
-    pub fn of(look: &IconLook, p: &Palette, cover: [Color; 3]) -> Inks {
-        let from = look::picked(&look.color, p.subtle, cover[0]);
-        let to = if look.fill == "fade" { look::picked(&look.fade_to, from.fade(FAINT), cover[1]) } else { from };
+    /// `cover` is the cover's colors (see `Ui::cover`).
+    pub fn of(look: &IconLook, p: &Palette, cover: &[Color; 2]) -> Inks {
+        let from = look::picked(&look.color, p.subtle, cover);
+        let to = if look.fill == "fade" { look::picked(&look.fade_to, from.fade(FAINT), cover) } else { from };
         Inks {
             from,
             to,
-            over: (look.color.is_empty() && look.fill != "fade").then_some(p.text),
+            over: (look::untouched(&look.color) && look.fill != "fade").then_some(p.text),
             text: p.text.alpha(1.0),
-            on: look::picked(&look.on, p.accent, cover[0]),
-            back: look::picked(&look.back, p.selected, cover[0].alpha(0.2)),
+            on: look::picked(&look.on, p.accent, cover),
+            back: look::picked(&look.back, p.selected, &behind(cover)),
         }
     }
 
@@ -88,6 +88,11 @@ impl Inks {
         let rest = self.from.mix(self.to, (n as f32 / all.saturating_sub(1).max(1) as f32).min(1.0));
         Tone { rest, over: self.over.unwrap_or(rest.mix(self.text, 0.35)), on: self.on, back: self.back }
     }
+}
+
+/// The cover's colors for what's behind an icon.
+pub fn behind(cover: &[Color; 2]) -> [Color; 2] {
+    cover.map(|c| c.alpha(0.2))
 }
 
 /// What's left of a color at the end of a fade into nothing: the last button still has to be found.

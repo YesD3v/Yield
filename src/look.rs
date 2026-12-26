@@ -172,10 +172,13 @@ pub fn hex_of(c: Color) -> String {
 /// The less a cover is about color, the closer it gets to the soft white (or ink) of a black and white one.
 pub fn accent_from_cover(main: Option<(Color, f32)>, light: bool) -> Color {
     let plain = Color::hex(if light { 0xFF2C2D2B } else { 0xFFECECE8 });
-    let Some((c, much)) = main else { return plain };
+    main.map_or(plain, |(c, much)| plain.mix(readable(c, light), much))
+}
+
+/// A color of a cover, light or deep enough to read.
+fn readable(c: Color, light: bool) -> Color {
     let (h, s, _) = to_hsl(c);
-    let full = if light { from_hsl(h, (s * 1.15).clamp(0.45, 0.8), if h > 40.0 && h < 190.0 { 0.29 } else { 0.4 }) } else { from_hsl(h, (s * 1.2).clamp(0.45, 0.88), 0.81) };
-    plain.mix(full, much)
+    if light { from_hsl(h, (s * 1.15).clamp(0.45, 0.8), if h > 40.0 && h < 190.0 { 0.29 } else { 0.4 }) } else { from_hsl(h, (s * 1.2).clamp(0.45, 0.88), 0.81) }
 }
 
 /// The hue covers are drawn in to go along with a picture. Below 0 is grey, for a black and white one: black has a hue of 0
@@ -203,6 +206,7 @@ pub struct Mood {
     pub b: Color,
     pub c: Color,
     pub main: Option<(Color, f32)>,
+    pub second: Second,
     /// Its brightness, with the contrast stretched (0..1).
     pub grey: Vec<f32>,
     pub side: (usize, usize),
@@ -229,30 +233,93 @@ fn soft(x: f32, a: f32, b: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// What a picture is made of: how much there is of each hue (36 of them), and of what's plain.
+struct Hues {
+    bins: [[f32; 6]; 36],
+    plain: f32,
+    /// How bright what's plain is, going by its brightest parts.
+    bright: f32,
+    n: f32,
+}
+
+impl Hues {
+    fn of(p: &Pixels) -> Hues {
+        let mut bins = [[0f32; 6]; 36];
+        let n = (p.w * p.h) as usize;
+        let (mut plain, mut lit, mut much) = (0.0, 0.0, 0.0);
+        for i in 0..n {
+            let c = px(p, i);
+            let chroma = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+            let on = soft(chroma, 0.05, 0.17);
+            let lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+            plain += (1.0 - on) * lum.powf(1.5);
+            let w = (1.0 - on) * lum.powi(4);
+            (lit, much) = (lit + w * lum, much + w);
+            if on > 0.0 {
+                // How much it fills picks the hue (vivid counts a little more); its most vivid parts say how it looks.
+                let w = on * chroma * chroma;
+                let b = &mut bins[(to_hsl(c).0 / 10.0) as usize % 36];
+                [c.r * w, c.g * w, c.b * w, w, on * (0.2 + 0.8 * chroma), on].iter().zip(b).for_each(|(v, b)| *b += v);
+            }
+        }
+        Hues { bins, plain, bright: if much > 0.0 { lit / much } else { 0.0 }, n: n as f32 }
+    }
+
+    fn around(&self, k: usize, reach: usize, c: usize) -> f32 {
+        (36 - reach..=36 + reach).map(|d| self.bins[(k + d) % 36][c]).sum()
+    }
+
+    fn color(&self, k: usize) -> Option<Color> {
+        let total = self.around(k, 1, 3);
+        (total > 0.0).then(|| Color::rgb(self.around(k, 1, 0) / total, self.around(k, 1, 1) / total, self.around(k, 1, 2) / total))
+    }
+
+    /// The hue there's most of, its color, and how much it dominates.
+    fn main(&self) -> Option<(usize, Color, f32)> {
+        let best = (0..36).max_by(|a, b| self.around(*a, 1, 4).total_cmp(&self.around(*b, 1, 4)))?;
+        let fills = self.around(best, 2, 5);
+        let c = self.color(best).filter(|_| fills / self.n > 0.004)?;
+        Some((best, c, soft(fills / (fills + self.plain), 0.3, 0.62)))
+    }
+
+    /// What there's most of next to that. Nothing that isn't in the picture: a red and white one has red and white.
+    fn second(&self) -> Second {
+        const LEAST: f32 = 0.03; // of the picture
+        let Some((first, c, much)) = self.main() else { return Second::None };
+        if much < 0.5 {
+            // It's more of a white one, so the color comes second.
+            return if self.around(first, 2, 5) / self.n > LEAST { Second::Color(c) } else { Second::None };
+        }
+        let apart = |k: usize| { let d = (k + 36 - first) % 36; d.min(36 - d) };
+        // (The further from the first one, the more it's a color of its own.)
+        let worth = |k: usize| self.around(k, 1, 4) * (0.5 + 0.5 * (apart(k) as f32 / 9.0).min(1.0));
+        let other = (0..36).filter(|k| apart(*k) >= 4).max_by(|a, b| worth(*a).total_cmp(&worth(*b))).unwrap_or(first);
+        let fills = (34..=38).map(|d| (other + d) % 36).filter(|k| apart(*k) >= 3).map(|k| self.bins[k][5]).sum::<f32>() / self.n;
+        let plain = 0.7 * self.plain / self.n;
+        match self.color(other) {
+            Some(c) if fills > LEAST && fills >= plain => Second::Color(c),
+            _ if plain > LEAST => Second::Plain(self.bright),
+            _ => Second::None,
+        }
+    }
+}
+
+/// A cover's second color.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Second {
+    Color(Color),
+    /// White or a gray, and how bright.
+    Plain(f32),
+    /// It has only one.
+    None,
+}
+
 /// A picture's dominant color, and how much it dominates (0..1). It's the range of hues that fills most of it, set
 /// against everything white and grey around it: Yeezus is a white cover, whatever the red on it and the shimmer of its
 /// disc. (What's black hardly counts: on a black cover the little there is to see gives it its color.) None if it's black
 /// and white.
 pub fn main_color(p: &Pixels) -> Option<(Color, f32)> {
-    let mut bins = [[0f32; 6]; 36];
-    let n = (p.w * p.h) as usize;
-    let mut plain = 0.0;
-    for i in 0..n {
-        let c = px(p, i);
-        let chroma = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
-        let on = soft(chroma, 0.05, 0.17);
-        plain += (1.0 - on) * (0.299 * c.r + 0.587 * c.g + 0.114 * c.b).powf(1.5);
-        if on > 0.0 {
-            // How much it fills picks the hue (vivid counts a little more); its most vivid parts say how it looks.
-            let w = on * chroma * chroma;
-            let b = &mut bins[(to_hsl(c).0 / 10.0) as usize % 36];
-            [c.r * w, c.g * w, c.b * w, w, on * (0.2 + 0.8 * chroma), on].iter().zip(b).for_each(|(v, b)| *b += v);
-        }
-    }
-    let around = |k: usize, reach: usize, c: usize| (36 - reach..=36 + reach).map(|d| bins[(k + d) % 36][c]).sum::<f32>();
-    let best = (0..36).max_by(|a, b| around(*a, 1, 4).total_cmp(&around(*b, 1, 4)))?;
-    let (total, fills) = (around(best, 1, 3), around(best, 2, 5));
-    (fills / n as f32 > 0.004 && total > 0.0).then(|| (Color::rgb(around(best, 1, 0) / total, around(best, 1, 1) / total, around(best, 1, 2) / total), soft(fills / (fills + plain), 0.3, 0.62)))
+    Hues::of(p).main().map(|(_, c, much)| (c, much))
 }
 
 pub fn greys(p: &Pixels) -> Vec<f32> {
@@ -268,7 +335,8 @@ pub fn greys(p: &Pixels) -> Vec<f32> {
 
 pub fn mood(mut p: Pixels) -> Mood {
     let (w, h) = (p.w as usize, p.h as usize);
-    let main = main_color(&p);
+    let hues = Hues::of(&p);
+    let (main, second) = (hues.main().map(|(_, c, much)| (c, much)), hues.second());
     let much = main.map_or(0.0, |m| m.1);
     let (mut a, mut b, mut all) = ([0f32; 4], [0f32; 4], [0f32; 4]);
     for y in 0..h {
@@ -301,31 +369,50 @@ pub fn mood(mut p: Pixels) -> Mood {
             }
         }
     }
-    Mood { blur: p, a: tune(a, much), b: tune(b, much), c: tune(all, much), main, grey, side: (w, h) }
+    Mood { blur: p, a: tune(a, much), b: tune(b, much), c: tune(all, much), main, second, grey, side: (w, h) }
 }
 
-/// A color somebody picked: "" is `auto`, "dynamic" the cover's.
-pub fn picked(v: &str, auto: Color, dynamic: Color) -> Color {
-    if v == "dynamic" { dynamic } else { parse_color(v).unwrap_or(auto) }
+/// Which of the cover's colors was picked: 1 and 2 for "dynamic1" and "dynamic2", 0 for none of them.
+pub fn from_cover(v: &str) -> usize {
+    if v.starts_with("dynamic2") { 2 } else { usize::from(v.starts_with("dynamic")) }
 }
 
-/// Three colors out of a cover: its main one, as strong as it can be read, and the ones of its two halves next to that. Of
-/// a gray one, and without one, three grays.
-pub fn dynamic(m: Option<&Mood>, light: bool) -> [Color; 3] {
+/// The color of their own in what somebody picked: "#FF8800", also when it only waits behind one of the cover's
+/// ("dynamic1#FF8800").
+pub fn own_color(v: &str) -> Option<&str> {
+    v.find('#').map(|at| &v[at..])
+}
+
+/// Whether nothing was picked, so it's the one it comes with.
+pub fn untouched(v: &str) -> bool {
+    from_cover(v) == 0 && own_color(v).is_none()
+}
+
+/// A color somebody picked: "" is `auto`, and the cover's two are in `cover`.
+pub fn picked(v: &str, auto: Color, cover: &[Color]) -> Color {
+    match from_cover(v) {
+        0 => own_color(v).and_then(parse_color).unwrap_or(auto),
+        n => cover[n - 1],
+    }
+}
+
+/// A cover's two colors: its main one, as strong as it can be read, and what there's most of next to that. Where there's
+/// nothing else, it's a deeper shade of the first.
+pub fn dynamic(m: Option<&Mood>, light: bool) -> [Color; 2] {
     let first = accent_from_cover(m.and_then(|m| m.main), light);
-    let (h, s, l) = to_hsl(first);
-    let Some(m) = m.filter(|_| s >= 0.18) else {
-        let ground = if light { Color::rgb(1.0, 1.0, 1.0) } else { Color::rgb(0.0, 0.0, 0.0) };
-        return [first, first.mix(ground, 0.6), first.mix(ground, 0.35)];
+    let plain = |l: f32| {
+        let l = if light { l.clamp(0.17, 0.62) } else { l.clamp(0.55, 0.925) };
+        Color::rgb(l, l, l * 0.985)
     };
-    let away = |a: f32, b: f32| ((a - b + 540.0).rem_euclid(360.0) - 180.0).abs();
-    // A half that's hardly another color doesn't make a fade: then it's one from further round.
-    let half = |c: Color, by: f32| {
-        let (hue, much, _) = to_hsl(c);
-        from_hsl(if much > 0.12 && away(hue, h) > 18.0 { hue } else { (h + by).rem_euclid(360.0) }, s.max(0.45), l)
+    let second = match m.map_or(Second::None, |m| m.second) {
+        Second::Color(c) => readable(c, light),
+        Second::Plain(l) => plain(l),
+        Second::None => match to_hsl(first) {
+            (h, s, _) if s >= 0.18 => from_hsl(h, s * 0.75, if light { 0.58 } else { 0.5 }),
+            _ => plain(0.5),
+        },
     };
-    let (a, b) = (half(m.a, -45.0), half(m.b, 50.0));
-    if away(to_hsl(b).0, h) >= away(to_hsl(a).0, h) { [first, b, a] } else { [first, a, b] }
+    [first, second]
 }
 
 /// Halftone's wash behind a page: the cover in one color, fading out down the page.
@@ -437,6 +524,45 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_color_or_the_covers() {
+        let (auto, own, cover) = (Color::rgb(0.5, 0.5, 0.5), Color::hex(0xFFFF8800), [Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0)]);
+        let hex = |v: &str| hex_of(picked(v, auto, &cover));
+        for (v, c) in [("", auto), ("junk", auto), ("#nonsense", auto), ("#FF8800", own), ("dynamic1", cover[0]), ("dynamic2", cover[1]), ("dynamic1#FF8800", cover[0]), ("dynamic2#FF8800", cover[1])] {
+            assert_eq!(hex(v), hex_of(c), "{v}");
+        }
+        // The one of their own waits behind the cover's.
+        assert_eq!((own_color("dynamic2#FF8800"), own_color("dynamic2"), own_color("#FF8800")), (Some("#FF8800"), None, Some("#FF8800")));
+        assert!(untouched("") && !untouched("dynamic1") && !untouched("#FF8800"));
+    }
+
+    #[test]
+    fn the_second_color_is_in_the_cover_too() {
+        let (red, white, black, blue) = ([214, 30, 40], [255; 3], [6; 3], [40, 80, 220]);
+        let is_red = |c: Color| { let h = to_hsl(c).0; c.r - c.g.max(c.b) > 0.2 && (h < 15.0 || h > 345.0) };
+        let is_plain = |c: Color| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b) < 0.06;
+        let of = |ground, bars, rows: std::ops::Range<usize>| mood(cover(ground, bars, &rows.collect::<Vec<_>>()));
+        for light in [false, true] {
+            let two = |m: &Mood| dynamic(Some(m), light);
+            // Red with white is red and white, whichever there's more of; it was red and yellow once.
+            let [a, b] = two(&of(red, white, 20..40));
+            assert!(is_red(a) && is_plain(b) && (light || b.g > 0.9), "{a:?} {b:?}");
+            let [a, b] = two(&of(white, red, 20..40));
+            assert!(is_plain(a) && is_red(b), "{a:?} {b:?}");
+            // With blue, it's that. Black can't be seen on black: then it's a deeper red, as on one that's all red.
+            assert!(to_hsl(two(&of(red, blue, 20..40))[1]).0 > 200.0);
+            for m in [of(red, black, 20..40), of(red, red, 0..1)] {
+                let [a, b] = two(&m);
+                assert!(is_red(a) && is_red(b) && (to_hsl(a).2 - to_hsl(b).2).abs() > 0.1, "{a:?} {b:?}");
+            }
+            // And without any color it's two grays.
+            for m in [None, Some(&of(white, black, 20..40))] {
+                let [a, b] = dynamic(m, light);
+                assert!(is_plain(a) && is_plain(b) && (a.r - b.r).abs() > 0.1, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_little_color_doesnt_make_a_cover() {
         let grey = |c: Color| c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
         // White with three thin red stripes is a white cover.
@@ -448,14 +574,6 @@ mod tests {
         let less = main_color(&cover([255; 3], [214, 30, 40], &(10..45).collect::<Vec<_>>())).unwrap().1;
         assert!((0.1..0.6).contains(&less), "{less}");
         assert!(red.main.unwrap().1 > 0.95 && grey(accent_from_cover(red.main, false)) > 0.2);
-        // Three colors that differ, or three grays; and no gray half turns red.
-        for light in [true, false] {
-            let hues = dynamic(Some(&red), light).map(|c| to_hsl(c).0);
-            assert!((0..3).all(|i| (i + 1..3).all(|j| ((hues[i] - hues[j] + 540.0).rem_euclid(360.0) - 180.0).abs() > 15.0)), "{hues:?}");
-            for m in [None, Some(&white)] {
-                assert!(dynamic(m, light).iter().all(|c| grey(*c) < 0.13));
-            }
-        }
         // On black, the little there is to see still shows a bit.
         let black = main_color(&cover([8; 3], [220, 30, 40], &[28, 29, 30, 31, 32, 33])).unwrap();
         assert!(black.1 > white.main.unwrap().1 + 0.2, "{black:?}");

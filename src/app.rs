@@ -104,7 +104,8 @@ pub struct Settings {
     pub logo_size: f64,
     /// How many letters, dots or stripes it's made of, in percent of the most there's room for.
     pub logo_detail: f64,
-    /// "flat", "fade" or "colorful", and the colors for those ("" is the one it comes with, "dynamic" the cover's).
+    /// "flat", "fade" or "colorful", and the colors for those ("" is the one it comes with, "dynamic1" and "dynamic2" are
+    /// the cover's; see `look::picked`).
     pub logo_fill: String,
     pub logo_color: String,
     pub logo_colors: Vec<String>,
@@ -422,6 +423,27 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// What 2026.12.25 kept differently: a logo written in letters, and one "dynamic", where it depended on the place
+    /// which of the cover's colors that was.
+    pub fn from_before(&mut self) {
+        if self.logo == "ascii" {
+            self.logo = "plain".into();
+        }
+        let firsts = [&mut self.logo_color, &mut self.logo_fade_from];
+        let icons = [&mut self.sidebar_icons, &mut self.player_icons].map(|i| ([&mut i.color, &mut i.on, &mut i.back], &mut i.fade_to));
+        let (mut one, mut two) = (Vec::from(firsts), vec![&mut self.logo_fade_to]);
+        for (first, second) in icons {
+            one.extend(first);
+            two.push(second);
+        }
+        for (n, c) in self.logo_colors.iter_mut().enumerate() {
+            if n == 0 { &mut one } else { &mut two }.push(c);
+        }
+        for (all, now) in [(one, "dynamic1"), (two, "dynamic2")] {
+            all.into_iter().filter(|v| *v == "dynamic").for_each(|v| *v = now.into());
+        }
+    }
+
     pub fn fx(&self) -> Fx {
         let mut eq = [0.0; 5];
         eq.iter_mut().zip(&self.eq_gains).for_each(|(e, g)| *e = g.clamp(-12.0, 12.0));
@@ -890,6 +912,7 @@ pub struct App {
     pub drag_button: Option<(usize, f32)>,
     pub icon_edit: Option<IconEdit>,
     pub color_edit: Option<ColorEdit>,
+    pub logo_covers: crate::logo::Covers,
     /// The sound for every song, while one with its own plays (the settings hold that one's, then).
     pub missing: Vec<Missing>,
     pub doubtful: Vec<Doubtful>,
@@ -969,6 +992,7 @@ impl App {
         let carried = carry_over();
         let mut set: Settings = store::load("settings.json");
         set.welcomed |= used; // (whoever had Yield before there was a tour knows it already)
+        set.from_before();
         crate::lang::set(&set.language);
         let player = Arc::new(Player::new(|e| post(move |app| app.on_audio(e))));
         let liked: Vec<Song> = store::load("liked.json");
@@ -1073,6 +1097,7 @@ impl App {
             drag_button: None,
             icon_edit: None,
             color_edit: None,
+            logo_covers: Default::default(),
             missing: store::load("missing-songs.json"),
             doubtful: vec![],
             review_out: None,
@@ -3215,8 +3240,13 @@ impl App {
         look::accent_from_cover(main, light)
     }
 
-    /// Three colors from the playing song's cover, whatever theme is on.
-    pub fn dynamic(&mut self, light: bool) -> [Color; 3] {
+    /// Whether the app's main color is the cover's first one anyway.
+    pub fn follows_cover(&self) -> bool {
+        self.set.halftone() && self.set.look_color_mode != "theme"
+    }
+
+    /// The cover's two colors, whatever theme is on. (What's drawn takes `Ui::cover`, which glides there.)
+    pub fn dynamic(&mut self, light: bool) -> [Color; 2] {
         look::dynamic(self.mood(), light)
     }
 

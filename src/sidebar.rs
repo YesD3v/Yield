@@ -12,7 +12,7 @@ use crate::lang::{t, tf};
 use crate::logo;
 use crate::look;
 use crate::screens::{Stage, library_cover, library_items, library_menu};
-use crate::settings::{Rows, glass_top};
+use crate::settings::{Normal, Rows, glass_top};
 use crate::ui::{Got, Ui, id};
 
 /// How wide it is when it's open.
@@ -162,8 +162,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect, open: f32) {
     let margin = size.margin(open);
     let (x, w) = (r.x + margin, r.w - 2.0 * margin);
     let has_fold = shown(&app.set, "Fold");
-    let cover = app.dynamic(ui.p.light);
-    let inks = Inks::of(&app.set.sidebar_icons, &ui.p, cover);
+    let inks = Inks::of(&app.set.sidebar_icons, &ui.p, &ui.cover);
     let buttons: Vec<&'static str> = order(&app.set).into_iter().filter(|k| shown(&app.set, k)).collect();
     let all = usize::from(has_fold) + buttons.len() + app.set.pinned_library.len().min(PINS) + 1;
     if has_fold {
@@ -274,18 +273,19 @@ fn sizes(ui: &mut Ui, r: &mut Rows, look: &mut IconLook, about: &str, set: &str)
 
 /// The colors of the icons in one place.
 fn paints(app: &mut App, ui: &mut Ui, r: &mut Rows, look: &mut IconLook, name: &str) -> bool {
-    let p = ui.p;
-    let cover = app.dynamic(p.light);
+    let (p, cover) = (ui.p, ui.cover);
+    let main = |c: Color| if app.follows_cover() { Normal::Cover(c) } else { Normal::Color(c) };
+    let (on, back) = (main(p.accent), main(p.selected));
     let mut hit = r.choice(ui, &icons::PALETTE, name, "A fade goes from the first one to the last", &mut look.fill, &logo::FILLS[..2]);
     if look.fill == "fade" {
-        hit |= r.color(app, ui, &icons::PALETTE, "Starts with", "", &mut look.color, (p.subtle, "Automatic"), cover[0]);
-        let first = look::picked(&look.color, p.subtle, cover[0]);
-        hit |= r.color(app, ui, &icons::PALETTE, "Fades into", "", &mut look.fade_to, (first.fade(FAINT), "Almost nothing"), cover[1]);
+        hit |= r.color(app, ui, &icons::PALETTE, "Starts with", "", &mut look.color, Normal::Color(p.subtle), &cover);
+        let first = look::picked(&look.color, p.subtle, &cover);
+        hit |= r.color(app, ui, &icons::PALETTE, "Fades into", "", &mut look.fade_to, Normal::Fades(first.fade(FAINT), "Almost nothing"), &cover);
     } else {
-        hit |= r.color(app, ui, &icons::PALETTE, "Their color", "", &mut look.color, (p.subtle, "Automatic"), cover[0]);
+        hit |= r.color(app, ui, &icons::PALETTE, "Their color", "", &mut look.color, Normal::Color(p.subtle), &cover);
     }
-    hit |= r.color(app, ui, &icons::CHECK, "The one that's open", "", &mut look.on, (p.accent, "Automatic"), cover[0]);
-    hit | r.color(app, ui, &icons::LAYERS, "Behind the one that's open", "", &mut look.back, (p.selected, "Automatic"), cover[0].alpha(0.2))
+    hit |= r.color(app, ui, &icons::CHECK, "The one that's open", "", &mut look.on, on, &cover);
+    hit | r.color(app, ui, &icons::LAYERS, "Behind the one that's open", "", &mut look.back, back, &icon_sets::behind(&cover))
 }
 
 /// The icons in one place as they look now, side by side: the ones next to the player on a bit of its bar.
@@ -298,7 +298,7 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, s: &Settings, player: bool) {
     if player {
         ui.g.fill(r, 0.0, p.bar);
     }
-    let inks = Inks::of(look, &p, app.dynamic(p.light));
+    let inks = Inks::of(look, &p, &ui.cover);
     let all = place.len();
     let step = wide + if player { 2.0 } else { 14.0 };
     let x = r.mid().0 - (all as f32 * step - (step - wide)) / 2.0;
@@ -385,7 +385,7 @@ pub fn icons_page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.card(ui);
     hit |= logos(app, ui, r, &mut s);
     hit |= r.slide(ui, &icons::FULL_SCREEN, "Logo size", "", &mut s.logo_size, logo::SIZES, |v| format!("{v:.0}%"));
-    if ["stripes", "dots", "pixels", "ascii"].contains(&s.logo.as_str()) {
+    if ["stripes", "dots", "pixels"].contains(&s.logo.as_str()) {
         hit |= r.slide(ui, &icons::GRID, "Detail", "Few large pieces, or many small ones", &mut s.logo_detail, (0.0, 100.0, 5.0), |v| format!("{v:.0}%"));
     }
     if s.logo != "cover" {
@@ -517,7 +517,7 @@ pub fn logo_now(app: &mut App, ui: &mut Ui, r: Rect) {
 /// The closed sidebar next to a bit of the page, as large as it is.
 fn rail(app: &mut App, ui: &mut Ui, r: Rect, s: &Settings, all: &[&'static str]) {
     let p = ui.p;
-    let (size, inks) = (Size::of(s), Inks::of(&s.sidebar_icons, &p, app.dynamic(p.light)));
+    let (size, inks) = (Size::of(s), Inks::of(&s.sidebar_icons, &p, &ui.cover));
     let first = usize::from(shown(s, "Fold"));
     let count = first + all.iter().filter(|k| shown(s, k)).count() + s.pinned_library.len().min(PINS) + 1;
     ui.g.push_round(r, 13.0, 1.0);
@@ -641,7 +641,7 @@ fn logos(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings) -> bool {
         let c = rect(b.x + 9.0, b.y + 9.0, cell - 18.0, 74.0);
         ui.g.fill(c, 11.0, p.text.alpha(0.05));
         ui.g.edge(c.inset(-3.3), 14.0, 2.2, p.accent.fade(on));
-        logo::draw(app, ui, style, c.center(44.0, 40.0), 64.0);
+        logo::draw(app, ui, style, c.center(44.0, 40.0));
         ui.g.text(t(name), rect(b.x + 10.0, b.y + 92.0, cell - 20.0, 18.0), &Font::new(12.5, 600), p.text);
         if got.clicked && s.logo != *style {
             s.logo = style.to_string();
@@ -656,14 +656,13 @@ fn logos(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings) -> bool {
 
 /// What the logo is filled with, and the colors for that.
 fn logo_colors(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings) -> bool {
-    let p = ui.p;
-    let (one, clear, three) = logo::automatic(app, &p);
-    let cover = app.dynamic(p.light);
+    let (one, cover) = (ui.p.accent, ui.cover);
+    let main = if app.follows_cover() { Normal::Cover(one) } else { Normal::Color(one) };
     let mut hit = r.choice(ui, &icons::PALETTE, "Logo color", "", &mut s.logo_fill, &logo::FILLS);
     match s.logo_fill.as_str() {
         "fade" => {
-            hit |= r.color(app, ui, &icons::PALETTE, "Starts with", "", &mut s.logo_fade_from, (one, "Automatic"), cover[0]);
-            hit |= r.color(app, ui, &icons::PALETTE, "Fades into", "Nothing lets what's behind it show through", &mut s.logo_fade_to, (clear, "Nothing"), cover[1]);
+            hit |= r.color(app, ui, &icons::PALETTE, "Starts with", "", &mut s.logo_fade_from, main, &cover);
+            hit |= r.color(app, ui, &icons::PALETTE, "Fades into", "Nothing lets what's behind it show through", &mut s.logo_fade_to, Normal::Fades(one.alpha(0.0), "Nothing"), &cover);
             let ways = logo::WAYS;
             let now = ways.iter().find(|w| w.0 == s.logo_fade_way).map_or(t(ways[0].1), |w| t(w.1));
             r.pick(app, ui, &icons::SORT, "Direction", "", now, |_| ways.into_iter().map(|(key, name)| Item::Do(&icons::SORT, t(name).into(), Box::new(move |a: &mut App| {
@@ -671,17 +670,17 @@ fn logo_colors(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings) -> bo
                 a.save_settings();
             }))).collect());
             hit |= r.slide(ui, &icons::EQUALIZER, "Middle of the fade", "Early or late on the way", &mut s.logo_fade_middle, (5.0, 95.0, 5.0), |v| format!("{v:.0}%"));
-            if s.logo_fade_to.is_empty() {
+            if look::untouched(&s.logo_fade_to) {
                 hit |= r.slide(ui, &icons::SHOW, "Left at the end", "How much of it can still be seen there", &mut s.logo_fade_rest, (0.0, 70.0, 5.0), |v| format!("{v:.0}%"));
             }
         }
         "colorful" => {
             s.logo_colors.resize(3, String::new());
             for (n, name) in ["Top", "Right", "Left"].into_iter().enumerate() {
-                hit |= r.color(app, ui, &icons::PALETTE, name, "", &mut s.logo_colors[n], (three[n], "Automatic"), cover[n]);
+                hit |= r.color(app, ui, &icons::PALETTE, name, "", &mut s.logo_colors[n], Normal::Color(ui.three[n]), &cover);
             }
         }
-        _ => hit |= r.color(app, ui, &icons::PALETTE, "Its color", "", &mut s.logo_color, (one, "Automatic"), cover[0]),
+        _ => hit |= r.color(app, ui, &icons::PALETTE, "Its color", "", &mut s.logo_color, main, &cover),
     }
     hit
 }
@@ -830,6 +829,19 @@ fn editor(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings, mut e: ico
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_2026_12_25_kept_still_works() {
+        let v = || "dynamic".to_string();
+        let mut s = Settings { logo: "ascii".into(), logo_color: v(), logo_fade_from: "#FF8800".into(), logo_fade_to: v(), logo_colors: vec![v(), v(), String::new()], ..Default::default() };
+        s.sidebar_icons = IconLook { color: v(), fade_to: v(), on: v(), ..Default::default() };
+        s.from_before();
+        assert_eq!(s.logo, "plain");
+        assert_eq!((s.logo_color.as_str(), s.logo_fade_from.as_str(), s.logo_fade_to.as_str()), ("dynamic1", "#FF8800", "dynamic2"));
+        assert_eq!(s.logo_colors, ["dynamic1", "dynamic2", ""]);
+        let i = &s.sidebar_icons;
+        assert_eq!([&i.color, &i.fade_to, &i.on, &i.back], ["dynamic1", "dynamic2", "dynamic1", ""]);
+    }
 
     #[test]
     fn it_comes_as_it_always_was() {

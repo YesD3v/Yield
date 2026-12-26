@@ -7,13 +7,13 @@
 use crate::app::{App, Settings};
 use crate::gfx::*;
 use crate::icons::MARK;
-use crate::look::{self, Palette};
+use crate::look;
 use crate::ui::Ui;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The styles, and what they're called.
-pub const STYLES: [(&str, &str); 7] = [("plain", "Plain"), ("outline", "Outline"), ("stripes", "Stripes"), ("dots", "Dotted"), ("pixels", "Pixels"), ("ascii", "ASCII"), ("cover", "Song's cover")];
+pub const STYLES: [(&str, &str); 6] = [("plain", "Plain"), ("outline", "Outline"), ("stripes", "Stripes"), ("dots", "Dotted"), ("pixels", "Pixels"), ("cover", "Song's cover")];
 
 /// What it can be filled with.
 pub const FILLS: [(&str, &str); 3] = [("flat", "Flat color"), ("fade", "Fade"), ("colorful", "Colorful")];
@@ -64,26 +64,18 @@ enum Fill {
 }
 
 /// Three colors that go together, around the one the app is in. In gray, three of Yield's own.
-fn three(app: &mut App, light: bool) -> [Color; 3] {
-    let (h, much, _) = look::to_hsl(app.accent(light));
+pub fn three(accent: Color, light: bool) -> [Color; 3] {
+    let (h, much, _) = look::to_hsl(accent);
     let (s, l) = if light { (0.72, 0.5) } else { (0.85, 0.66) };
     if much < 0.18 { [348.0, 38.0, 222.0].map(|h| look::from_hsl(h, s, l)) } else { [h, h + 52.0, h - 58.0].map(|h| look::from_hsl(h.rem_euclid(360.0), s, l)) }
 }
 
-/// What the colors are that weren't picked: the flat one and the fade's first, what the fade ends in, and the three.
-pub fn automatic(app: &mut App, p: &Palette) -> (Color, Color, [Color; 3]) {
-    let one = p.accent;
-    (one, one.alpha(0.0), three(app, p.light))
-}
-
-fn fill(app: &mut App, p: &Palette, area: Rect) -> Fill {
-    let (one, _, three) = automatic(app, p);
-    let cover = app.dynamic(p.light);
-    let s = &app.set;
+fn fill(s: &Settings, ui: &Ui, area: Rect) -> Fill {
+    let (one, cover) = (ui.p.accent, &ui.cover);
     match s.logo_fill.as_str() {
         "fade" => {
-            let a = look::picked(&s.logo_fade_from, one, cover[0]);
-            let b = look::picked(&s.logo_fade_to, a.alpha((s.logo_fade_rest.clamp(0.0, 100.0) / 100.0) as f32), cover[1]);
+            let a = look::picked(&s.logo_fade_from, one, cover);
+            let b = look::picked(&s.logo_fade_to, a.alpha((s.logo_fade_rest.clamp(0.0, 100.0) / 100.0) as f32), cover);
             let (l, t, r, b_) = (area.x, area.y, area.right(), area.bottom());
             let (from, to) = match s.logo_fade_way.as_str() {
                 "up" => ((l, b_), (l, t)),
@@ -95,11 +87,11 @@ fn fill(app: &mut App, p: &Palette, area: Rect) -> Fill {
             Fill::Fade { from, to, stops: [(0.0, a), ((s.logo_fade_middle.clamp(5.0, 95.0) / 100.0) as f32, a.mix(b, 0.5)), (1.0, b)] }
         }
         "colorful" => {
-            let colors = std::array::from_fn(|i| look::picked(s.logo_colors.get(i).map_or("", String::as_str), three[i], cover[i]));
+            let colors = std::array::from_fn(|i| look::picked(s.logo_colors.get(i).map_or("", String::as_str), ui.three[i], cover));
             let k = area.w / BOX.w;
             Fill::Three { colors, k, mid: (area.x - BOX.x * k, area.y - BOX.y * k) }
         }
-        _ => Fill::One(look::picked(&s.logo_color, one, cover[0])),
+        _ => Fill::One(look::picked(&s.logo_color, one, cover)),
     }
 }
 
@@ -159,39 +151,48 @@ fn count(set: &Settings, wide: f32, room: f32, (least, most): (f32, f32)) -> usi
     ((least + (most - least) * (set.logo_detail.clamp(0.0, 100.0) / 100.0) as f32 + 0.01) as usize - 1) | 1
 }
 
-/// The letters it's written with, from hardly there to full.
-const RAMP: [char; 8] = [' ', '.', ':', '-', '+', '=', '*', '#'];
+/// The covers in the logo: the one that shows, the one it fades in over, and since when.
+#[derive(Default)]
+pub struct Covers {
+    now: Option<String>,
+    before: Option<String>,
+    since: f64,
+}
 
-/// The same letters where a line is only a few points of the screen high: nothing but whole points stays clear there.
-/// Each is three points wide; a number is a row, and its bits are the points.
-const TINY: [[u8; 4]; 8] = [[0, 0, 0, 0], [0, 0, 0, 2], [0, 2, 0, 2], [0, 0, 7, 0], [0, 2, 7, 2], [0, 7, 0, 7], [5, 2, 7, 5], [5, 7, 5, 7]];
-const SMALL: [[u8; 5]; 8] = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 2], [0, 2, 0, 2, 0], [0, 0, 7, 0, 0], [0, 2, 7, 2, 0], [0, 7, 0, 7, 0], [5, 2, 7, 2, 5], [5, 7, 5, 7, 5]];
-
-/// Which letter goes where, line after line. The light comes from the top left.
-fn written(across: usize, down: usize) -> Vec<usize> {
-    fields(across, down).iter().enumerate().map(|(i, on)| {
-        let (x, y) = ((i % across) as f32 / (across - 1) as f32, (i / across) as f32 / (down - 1) as f32);
-        let light = 1.2 - 0.62 * (0.35 * x + 0.65 * y);
-        // (Where only a little of the mark is, a thin letter; nothing for less than that.)
-        if *on < 0.12 { 0 } else { ((on.sqrt() * light).min(1.0) * (RAMP.len() - 1) as f32).round() as usize }
-    }).collect()
+/// The playing song's cover. The last one's stays until it's there, and then fades into it.
+fn song(app: &mut App, ui: &mut Ui, r: Rect) {
+    const LONG: f64 = 0.5;
+    let Some(s) = app.current.clone() else { return };
+    let Some(url) = crate::links::cover(&s) else { return app.want_cover(&s) };
+    let new = app.images.get(&ui.g, &url, r.w, ui.now).is_some();
+    let c = &mut app.logo_covers;
+    if new && c.now.as_ref() != Some(&url) {
+        *c = Covers { before: c.now.take(), now: Some(url), since: ui.now };
+    }
+    let part = crate::ui::ease_out(((ui.now - c.since) / LONG).clamp(0.0, 1.0) as f32);
+    for (url, o) in [(c.before.clone().filter(|_| part < 1.0), 1.0), (c.now.clone(), part)] {
+        if let Some((img, _)) = url.and_then(|u| app.images.get(&ui.g, &u, r.w, ui.now)) {
+            ui.g.image(&img, r, 0.0, o);
+        }
+    }
+    ui.busy |= part < 1.0;
 }
 
 /// The logo as it's set, in the middle of `at` as large as it is in the title bar.
 pub fn draw_now(app: &mut App, ui: &mut Ui, at: (f32, f32)) {
     let k = (app.set.logo_size.clamp(SIZES.0, SIZES.1) / 100.0) as f32;
     let style = app.set.logo.clone();
-    draw(app, ui, &style, rect(at.0 - 11.0, at.1 - 10.0, 22.0, 20.0).center(22.0 * k, 20.0 * k), 44.0);
+    draw(app, ui, &style, rect(at.0 - 11.0, at.1 - 10.0, 22.0, 20.0).center(22.0 * k, 20.0 * k));
 }
 
-/// Draws the logo in `r`, which is 22 wide for 20 high. Written in letters it can be larger, up to `most` high.
-pub fn draw(app: &mut App, ui: &mut Ui, style: &str, r: Rect, most: f32) {
+/// Draws the logo in `r`, which is 22 wide for 20 high.
+pub fn draw(app: &mut App, ui: &mut Ui, style: &str, r: Rect) {
     let p = ui.p;
     let k = (r.w / BOX.w).min(r.h / BOX.h);
     let area = r.center(BOX.w * k, BOX.h * k);
     let s = ui.g.scale;
     let snap = |v: f32| (v * s).round() / s;
-    let ink = fill(app, &p, area);
+    let ink = fill(&app.set, ui, area);
     match style {
         "outline" => {
             ui.g.push_mark(OUTLINE, r);
@@ -231,41 +232,10 @@ pub fn draw(app: &mut App, ui: &mut Ui, style: &str, r: Rect, most: f32) {
                 ui.g.fill(b, 0.0, ink.at(b.mid().0, b.mid().1));
             }
         }
-        "ascii" => {
-            // Larger than the others: there have to be letters enough to make out the shape.
-            let area = { let g = (most / area.h).clamp(1.0, 2.02); area.center(area.w * g, area.h * g) };
-            let ink = fill(app, &p, area);
-            let across = count(&app.set, area.w * s, (2.6 * s).max(4.0), (7.0, 25.0));
-            // In points of the screen: how wide a letter's place is, and how high for that.
-            let w = (area.w * s / across as f32).floor().max(4.0);
-            let h = if w < 5.0 { 5.0 } else if w < 6.0 { 6.0 } else { (w * 1.45).round() };
-            let down = ((area.h * s / h).round() as usize).max(4);
-            let (x, y) = (snap(area.mid().0 - w * across as f32 / 2.0 / s), snap(area.mid().1 - h * down as f32 / 2.0 / s));
-            let f = Font::new(h * 1.04 / s, 700).center();
-            for (i, letter) in written(across, down).into_iter().enumerate().filter(|(_, l)| *l > 0) {
-                let b = rect(x + (i % across) as f32 * w / s, y + (i / across) as f32 * h / s, w / s, h / s);
-                let c = ink.at(b.mid().0, b.mid().1);
-                if w >= 6.0 {
-                    let mut one = [0; 4];
-                    ui.g.text_mid(RAMP[letter].encode_utf8(&mut one), rect(b.x - b.w, b.y, b.w * 3.0, b.h), &f, c);
-                    continue;
-                }
-                let rows: &[u8] = if w < 5.0 { &TINY[letter] } else { &SMALL[letter] };
-                for (n, bits) in rows.iter().enumerate() {
-                    // Points next to each other in one go.
-                    for (from, long) in match bits { 7 => vec![(0, 3)], 5 => vec![(0, 1), (2, 1)], 2 => vec![(1, 1)], _ => vec![] } {
-                        ui.g.fill(rect(b.x + from as f32 / s, b.y + n as f32 / s, long as f32 / s, 1.0 / s), 0.0, c);
-                    }
-                }
-            }
-        }
         "cover" if app.current.is_some() => {
-            let song = app.current.clone();
             ui.g.push_mark(MARK, r);
             ui.g.fill(area, 0.0, p.accent);
-            if let Some(s) = song {
-                crate::screens::song_cover(app, ui, &s, area.center(area.w, area.w), 0.0);
-            }
+            song(app, ui, area.center(area.w, area.w));
             ui.g.pop_layer();
         }
         _ => match ink {
@@ -296,18 +266,6 @@ mod tests {
             let low = &f[(h - 1) * w..];
             // (On a fine grid the round tip covers half of its field.)
             assert!(f[w / 2] > 0.4 && f[0] < 0.1 && low[w / 2] < low[w / 4], "{w} by {h}: {low:?}");
-        }
-    }
-
-    #[test]
-    fn letters_from_thin_to_full() {
-        // Each has more to it than the one before, also when it's only a few points large.
-        let points = |rows: &[u8]| rows.iter().map(|r| r.count_ones()).sum::<u32>();
-        assert!(TINY.windows(2).all(|t| points(&t[0]) <= points(&t[1])) && SMALL.windows(2).all(|t| points(&t[0]) <= points(&t[1])));
-        for (w, h) in [(7, 5), (11, 10), (15, 9), (25, 16)] {
-            let all = written(w, h);
-            println!("{}\n", all.chunks(w).map(|l| l.iter().map(|n| RAMP[*n]).collect::<String>()).collect::<Vec<_>>().join("\n"));
-            assert!(all.contains(&7) && all.iter().filter(|n| **n > 0).count() * 10 > w * h * 4);
         }
     }
 

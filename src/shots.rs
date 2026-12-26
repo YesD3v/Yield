@@ -57,6 +57,8 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
             "offline" => app.go(View::Downloads),
             "bare" => app.bare = true,
             "silent" => app.current = None,
+            // Another song, without playing it.
+            "song" => app.current = app.every_song().into_iter().find(|s| s.title.contains(with)),
             "new" => app.edit_playlist(None, vec![]),
             "edit" => {
                 let id = app.playlists.iter().find(|p| p.name.contains(with)).map(|p| p.id.clone());

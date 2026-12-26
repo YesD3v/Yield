@@ -81,7 +81,7 @@ const FINDS: [(&str, &str, &str); 63] = [
     ("icons", "Icon size", "bigger smaller large small thickness thick thin bold sidebar"),
     ("icons", "Sidebar colors", "icons names own custom picked highlight background accent"),
     ("icons", "Buttons at the bottom right", "icons lyrics queue cinema miniplayer speed effects sound volume size color thickness player"),
-    ("icons", "Yield's logo", "icon mark top left corner ascii color gradient monochrome fade direction outline pixels dots cover"),
+    ("icons", "Yield's logo", "icon mark top left corner color gradient monochrome fade direction outline pixels dots cover"),
     ("covers", "Mix covers", "photo full dotted dynamic color background custom own picture name text"),
     ("covers", "Playlist covers", "presets waves dotted dynamic color name text own library"),
     ("covers", "Genre cards", "dotted dynamic color background icons names text explore"),
@@ -356,12 +356,21 @@ impl Rows {
         self.done(ui, ());
     }
 
-    /// A color. "" is the one it comes with, `auto`, and what that's called; "dynamic" is the cover's. A click opens what
-    /// it's picked with, under the row.
+    /// A color, kept the way `look::picked` reads it. A click opens what it's picked with, under the row: any color, and a
+    /// switch for each of the cover's two. Switched off, it's the color of one's own again, or the normal one.
     #[allow(clippy::too_many_arguments)]
-    pub fn color(&mut self, app: &mut App, ui: &mut Ui, icon: &Icon, title: &str, about: &str, v: &mut String, auto: (Color, &str), dynamic: Color) -> bool {
-        let now = if v == "dynamic" { Some(dynamic) } else { look::parse_color(v) };
-        let words = if v == "dynamic" { t("Dynamic").to_string() } else { now.map_or(t(auto.1).to_string(), look::hex_of) };
+    pub fn color(&mut self, app: &mut App, ui: &mut Ui, icon: &Icon, title: &str, about: &str, v: &mut String, normal: Normal, cover: &[Color; 2]) -> bool {
+        let (Normal::Color(auto) | Normal::Cover(auto) | Normal::Fades(auto, _)) = normal;
+        let c = look::picked(v, auto, cover);
+        // Which of the cover's it is; also where that's the normal one.
+        let lit = if look::untouched(v) && matches!(normal, Normal::Cover(_)) { 1 } else { look::from_cover(v) };
+        let numbered = |n: usize| format!("{} {n}", t("Dynamic Color"));
+        let words = match (lit, look::own_color(v), normal) {
+            (0, Some(own), _) => own.to_string(),
+            (0, None, Normal::Fades(_, name)) => t(name).to_string(),
+            (0, None, _) => t("Normal").to_string(),
+            _ => numbered(lit),
+        };
         let f = Font::new(13.0, 600);
         let w = ui.g.measure(&words, &f, 0.0).0 + 68.0;
         let (right, mid) = self.row(ui, icon, title, about, w);
@@ -373,7 +382,6 @@ impl Rows {
         let h = ui.glide(k, if got.hover { 1.0 } else { 0.0 }, 160.0);
         ui.g.fill(b, 12.0, p.raised);
         ui.g.fill(b, 12.0, p.hover.fade(h));
-        let c = now.unwrap_or(auto.0);
         ui.g.circle(b.x + 20.0, mid, 8.5, c);
         ui.g.edge(rect(b.x + 11.0, mid - 9.0, 18.0, 18.0), 9.0, 1.0, p.text.alpha(0.25));
         ui.g.text_mid(&words, rect(b.x + 37.0, b.y, w, b.h), &f, p.text);
@@ -386,10 +394,8 @@ impl Rows {
         if got.clicked {
             open = if open.is_some() { None } else {
                 let mut typed = Edit::default();
-                if v.starts_with('#') {
-                    typed.set(v);
-                }
-                Some(crate::app::ColorEdit { row: k, hsv: look::to_hsv(c), typed })
+                typed.set(look::own_color(v).unwrap_or(""));
+                Some(crate::app::ColorEdit { row: k, hsv: look::to_hsv(look::own_color(v).and_then(look::parse_color).unwrap_or(c)), typed })
             };
         }
         let mut hit = false;
@@ -398,7 +404,7 @@ impl Rows {
             let (x, y) = (self.x + 69.0, self.y + 4.0);
             let was = e.hsv;
             // (With the brightness all the way down there'd be nothing on the wheel to pick from.)
-            if !v.starts_with('#') {
+            if look::own_color(v).is_none() {
                 e.hsv[2] = e.hsv[2].max(0.85);
             }
             let was = [was[0], was[1], e.hsv[2]];
@@ -422,32 +428,56 @@ impl Rows {
             if let Some(n) = &new {
                 e.typed.set(n);
             }
-            let (typed, _) = ui.input(id((k, "typed")), rect(x, y + 80.0, 216.0, 36.0), &mut e.typed, "#RRGGBB", 14.0, None);
+            // Back to the one it comes with, where none of the switches is that.
+            let back = matches!(normal, Normal::Color(_)) && !look::untouched(v);
+            let room = 216.0 - 44.0 * ui.glide(k ^ 4, if back { 1.0 } else { 0.0 }, 200.0);
+            let (typed, _) = ui.input(id((k, "typed")), rect(x, y + 80.0, room, 36.0), &mut e.typed, "#RRGGBB", 14.0, None);
             if let Some(c) = look::parse_color(e.typed.text.trim()).filter(|_| typed) {
                 new = Some(look::hex_of(c));
                 e.hsv = look::to_hsv(c);
             }
-            // The two that aren't one color: the cover's, and the one it comes with.
-            let mut at = x;
-            let mut named = None;
-            for (key, words, icon, c) in [("dynamic", t("Dynamic"), &icons::ALBUM, dynamic), ("", t(auto.1), &icons::UNDO, auto.0)] {
-                let w = ui.small_width(words, true);
-                let on = v == key;
-                if ui.small(id((k, "named", key)), words, Some(if on { &icons::CHECK } else { icon }), rect(at, y + 126.0, w, 36.0), on, false) && !on {
-                    named = Some((key, c));
-                }
-                at += w + 8.0;
-            }
-            if let Some((key, c)) = named {
-                *v = key.into();
-                hit = true;
+            if back && ui.icon_button(k ^ 5, &icons::UNDO, rect(x + 180.0, y + 80.0, 36.0, 36.0), 14.0, t("Back to normal"), false) {
+                new = Some(String::new());
                 e.typed.set("");
-                e.hsv = look::to_hsv(c);
-            } else if let Some(n) = new.filter(|n| n != v) {
+                e.hsv = look::to_hsv(auto);
+            }
+            // The cover's two, and what a fade can end in.
+            let own = look::own_color(v).unwrap_or("").to_string();
+            let mut rows = vec![(1, numbered(1), cover[0]), (2, numbered(2), cover[1])];
+            if let Normal::Fades(c, name) = normal {
+                rows.push((0, t(name).to_string(), c));
+            }
+            for (i, (n, words, c)) in rows.iter().enumerate() {
+                let top = y + 126.0 + 32.0 * i as f32;
+                let on = if *n == 0 { look::untouched(v) } else { lit == *n };
+                ui.g.circle(x + 9.0, top + 12.0, 8.0, *c);
+                ui.g.edge(rect(x + 0.5, top + 3.5, 17.0, 17.0), 8.5, 1.0, p.text.alpha(0.25));
+                ui.g.text_mid(words, rect(x + 27.0, top, 142.0, 24.0), &f, p.text);
+                if !ui.toggle(id((k, "switch", n)), x + 176.0, top, on) {
+                    continue;
+                }
+                new = Some(match (n, on) {
+                    (0, false) => String::new(),
+                    (0, true) => "dynamic2".into(),
+                    (_, false) => format!("dynamic{n}{own}"),
+                    // Where the cover's is the normal one, the color stays as it is now.
+                    (_, true) if own.is_empty() && matches!(normal, Normal::Cover(_)) => {
+                        let c = look::hex_of(p.window.mix(look::picked(v, auto, cover).alpha(1.0), look::picked(v, auto, cover).a));
+                        e.typed.set(&c);
+                        e.hsv = look::to_hsv(look::parse_color(&c).unwrap_or_default());
+                        c
+                    }
+                    (_, true) => own.clone(),
+                });
+                if *n == 0 {
+                    e.typed.set("");
+                }
+            }
+            if let Some(n) = new.filter(|n| n != v) {
                 *v = n;
                 hit = true;
             }
-            self.y += 192.0;
+            self.y += 132.0 + 32.0 * rows.len() as f32;
             app.color_edit = Some(e);
         }
         self.done(ui, hit)
@@ -458,6 +488,17 @@ impl Rows {
         self.y += top;
         self.y += ui.g.text(text, rect(self.x + left, self.y, self.w - left - 20.0, 400.0), &f, c).1;
     }
+}
+
+/// What a color is as long as none was picked.
+#[derive(Clone, Copy)]
+pub enum Normal {
+    /// One of the look's.
+    Color(Color),
+    /// The cover's first one, with the theme that's on now.
+    Cover(Color),
+    /// The end of a fade that lets go of it, and what that's called.
+    Fades(Color, &'static str),
 }
 
 fn segments_width(ui: &mut Ui, all: &[(&str, &str)]) -> f32 {

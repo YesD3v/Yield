@@ -54,6 +54,8 @@ pub struct Stage {
     pub main: Rect,
     queue: crate::queue::QueueView,
     accent: Option<Color>,
+    /// The cover's two colors, and a colorful logo's three.
+    colors: Option<[Color; 5]>,
     /// The tiles' outlines while speed and effects are open, for where they were worked out.
     tiles: Option<(crate::outline::Corner, f32, Tiles)>,
     /// Where the mouse last went down, so a click next to speed and effects closes them once.
@@ -158,10 +160,17 @@ pub fn draw(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     let halftone = app.set.halftone();
     let want = app.accent(light);
     let dark_want = if light { app.accent(false) } else { want };
-    // The accent glides from one cover's to the next.
-    let from = st.accent.unwrap_or(want);
-    let accent = if (from.r - want.r).abs() + (from.g - want.g).abs() + (from.b - want.b).abs() < 0.01 { want } else { ui.busy = true; from.mix(want, 1.0 - (-ui.dt * 9.0).exp()) };
+    // The accent glides from one cover's to the next, and so do the cover's own colors.
+    let part = 1.0 - (-ui.dt * 9.0).exp();
+    let mut glide = |from: Color, want: Color| if (from.r - want.r).abs() + (from.g - want.g).abs() + (from.b - want.b).abs() < 0.01 { want } else { ui.busy = true; from.mix(want, part) };
+    let accent = glide(st.accent.unwrap_or(want), want);
     st.accent = Some(accent);
+    let ([a, b], [c, d, e]) = (app.dynamic(light), logo::three(want, light));
+    let want = [a, b, c, d, e];
+    let from = st.colors.unwrap_or(want);
+    let [a, b, c, d, e] = std::array::from_fn(|n| glide(from[n], want[n]));
+    st.colors = Some([a, b, c, d, e]);
+    (ui.cover, ui.three) = ([a, b], [c, d, e]);
     ui.p = palette(halftone, light, accent);
     ui.dark = palette(halftone, false, if light { dark_want } else { accent });
     let white = Color::rgb(1.0, 1.0, 1.0);
@@ -2230,8 +2239,7 @@ pub fn volume(app: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, key: &str) {
     let i = id((key, "mute"));
     // Next to those buttons, it's in their size and color.
     let (size, c) = if key == "bar" {
-        let cover = app.dynamic(ui.p.light);
-        let tone = Inks::of(&app.set.player_icons, &ui.p, cover).at(5, 6);
+        let tone = Inks::of(&app.set.player_icons, &ui.p, &ui.cover).at(5, 6);
         (14.0 * app.set.player_icons.large(), if tone.rest == ui.p.subtle { tone.rest } else { tone.rest.mix(tone.over, ui.lit(i)) })
     } else {
         (14.0, ui.p.subtle)
@@ -2315,8 +2323,7 @@ fn player_bar(app: &mut App, ui: &mut Ui, r: Rect) {
     ui.slide(id("bar right"), (x, r.y), p.raised, true);
     let look = &app.set.player_icons;
     let (size, thick) = (15.0 * look.large(), look.thick());
-    let cover = app.dynamic(p.light);
-    let inks = Inks::of(&app.set.player_icons, &p, cover);
+    let inks = Inks::of(&app.set.player_icons, &p, &ui.cover);
     for (n, (key, tip, on)) in [
         ("Lyrics", if gone { "No internet" } else if none { "This song has no lyrics" } else { "Lyrics" }, app.set.show_lyrics && !app.set.show_queue),
         ("Queue", "Queue", app.set.show_queue),
