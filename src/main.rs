@@ -6,8 +6,11 @@
 mod account;
 mod app;
 mod audio;
+mod bar;
 mod basics;
 mod care;
+mod clip;
+mod config;
 mod covers;
 mod decode;
 mod discord;
@@ -19,6 +22,8 @@ mod gfx;
 #[cfg(any(not(windows), feature = "skia"))]
 #[path = "linux/gfx.rs"]
 mod gfx;
+#[cfg_attr(not(windows), path = "linux/h264.rs")]
+mod h264;
 mod hash;
 mod home;
 mod icon_sets;
@@ -61,6 +66,7 @@ mod taste;
 mod tray;
 mod ui;
 mod update;
+mod video;
 mod waves;
 mod welcome;
 mod services;
@@ -201,6 +207,8 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("--probe") => probe(song()),
         Some("--probe-play") => probe_play(song()),
+        // --video "Artist - Title" [folder]: the video that belongs to it, and pictures of it.
+        Some("--video") => video::probe(song(), args.get(2).map(String::as_str)),
         // --shot picture.png 1440x900 1 home library ...: a screen as a picture, without a window.
         Some("--shot") => {
             let (w, h) = args.get(2).and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1440, 900));

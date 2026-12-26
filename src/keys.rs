@@ -132,6 +132,11 @@ fn chord(set: &Settings, a: &Action) -> Option<Chord> {
     Chord::parse(set.shortcuts.get(a.id).and_then(|s| s.keys.as_deref()).unwrap_or(a.keys))
 }
 
+/// Whether there's something of this name that can have keys.
+pub fn known(id: &str) -> bool {
+    ALL.iter().any(|a| a.id == id)
+}
+
 /// What Settings shows: the keys, whether they work everywhere, and whether that's different from how it came.
 pub fn of(set: &Settings, id: &str) -> (Option<String>, bool, bool) {
     let a = ALL.iter().find(|a| a.id == id).unwrap_or(&ALL[0]);

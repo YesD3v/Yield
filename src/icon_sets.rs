@@ -271,6 +271,11 @@ fn number(button: &str) -> usize {
     BUTTONS.iter().position(|b| b.0 == button).unwrap_or(0)
 }
 
+/// Whether "pixels/Home" and the like is one of Yield's.
+pub fn known(what: &str) -> bool {
+    what.split_once('/').is_some_and(|(from, name)| SETS.iter().any(|s| s.id == from) && BUTTONS.iter().any(|b| b.0 == name) || from == "yield" && MORE.iter().any(|m| m.0 == name))
+}
+
 /// What's meant by "pixels/Home" and the like.
 pub fn find(app: &App, what: &str, plain: bool) -> Option<Look> {
     let (from, name) = what.split_once('/')?;
@@ -328,6 +333,35 @@ pub fn button(app: &mut App, ui: &mut Ui, i: crate::ui::Id, look: Look, r: Rect,
     hit
 }
 
+/// One of Yield's own icons.
+fn yields(ui: &mut Ui, i: &Icon, r: Rect, size: f32, c: Color, bold: f32, thick: f32) {
+    // (With a filled shape and a line, a see-through color would be twice as strong where they meet.)
+    if thick == 1.0 && i.fill.is_empty() {
+        return ui.g.icon_bold(i, r, size, c, bold);
+    }
+    let pen = i.weight.max(1.45 / (size * 1.25 / 24.0)) + bold;
+    let all = [fill(i.fill), line(i.stroke, pen)];
+    let from = usize::from(i.fill.is_empty());
+    if i.mirror {
+        ui.g.push_move(Matrix3x2 { m11: -1.0, m31: r.mid().0 * 2.0, ..IDENTITY });
+    }
+    ui.g.parts(&all[from..if i.stroke.is_empty() { 1 } else { 2 }], r, size, c, false, thick, bold);
+    if i.mirror {
+        ui.g.pop_move();
+    }
+}
+
+/// A round button with one of Yield's own icons, lit up when it's `on`: how big it is, and how thick its lines are.
+pub fn round_button(ui: &mut Ui, i: crate::ui::Id, icon: &Icon, r: Rect, (size, thick): (f32, f32), tip: &str, on: bool) -> bool {
+    if thick == 1.0 {
+        return ui.icon_button(i, icon, r, size, tip, on);
+    }
+    let hit = ui.icon_button(i, &icons::NOTHING, r, size, tip, on);
+    let c = if on { ui.p.accent } else { ui.p.subtle.mix(ui.p.text, ui.lit(i)) };
+    yields(ui, icon, r, size, c, 0.0, thick);
+    hit
+}
+
 /// Draws one in the middle of `r`, as big as an icon of this size, the way it comes. `bold` makes Yield's own a little
 /// stronger.
 pub fn draw(app: &mut App, ui: &mut Ui, look: Look, r: Rect, size: f32, c: Color, bold: f32) {
@@ -338,14 +372,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, look: Look, r: Rect, size: f32, c: Color
 #[allow(clippy::too_many_arguments)]
 pub fn draw_now(app: &mut App, ui: &mut Ui, look: Look, r: Rect, size: f32, c: Color, bold: f32, thick: f32) {
     match look {
-        // (With a filled shape and a line, a see-through color would be twice as strong where they meet.)
-        Look::Icon(i) if thick == 1.0 && i.fill.is_empty() => ui.g.icon_bold(i, r, size, c, bold),
-        Look::Icon(i) => {
-            let pen = i.weight.max(1.45 / (size * 1.25 / 24.0)) + bold;
-            let all = [fill(i.fill), line(i.stroke, pen)];
-            let from = usize::from(i.fill.is_empty());
-            ui.g.parts(&all[from..if i.stroke.is_empty() { 1 } else { 2 }], r, size, c, false, thick, bold);
-        }
+        Look::Icon(i) => yields(ui, i, r, size, c, bold, thick),
         Look::Parts(p) => ui.g.parts(p, r, size, c, false, thick, 0.0),
         Look::Squares(rows) => {
             // Whole points of the screen, or they'd be blurred.
@@ -392,7 +419,7 @@ pub fn draw_now(app: &mut App, ui: &mut Ui, look: Look, r: Rect, size: f32, c: C
 
 // ---------------------------------------------------------------- people's own
 
-fn folder() -> PathBuf {
+pub fn folder() -> PathBuf {
     DATA.join("icons")
 }
 
@@ -436,22 +463,32 @@ fn bring(path: &str) -> Option<OwnIcon> {
     }
     let bytes = std::fs::read(from).ok()?;
     let name = from.file_stem().map(|n| n.to_string_lossy().chars().take(40).collect()).unwrap_or_default();
-    let new = |end: &str| format!("{:016x}.{end}", crate::app::dice());
+    let svg = from.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    keep(&bytes, svg, name, &format!("{:016x}.{}", crate::app::dice(), if svg { "svg" } else { "png" }), false)
+}
+
+/// Keeps a drawing or a picture in the folder as `file`, if an icon can be made out of it. `ready`: it may be one that
+/// Yield made already, somewhere else; that stays as it is.
+pub fn keep(bytes: &[u8], drawing: bool, name: String, file: &str, ready: bool) -> Option<OwnIcon> {
     std::fs::create_dir_all(folder()).ok()?;
-    if from.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+    let (path, file) = (folder().join(file), file.to_string());
+    if drawing {
         if bytes.len() > 1 << 20 {
             return None;
         }
-        let found = svg::read(&String::from_utf8_lossy(&bytes))?;
-        let file = new("svg");
-        std::fs::write(folder().join(&file), &bytes).ok()?;
+        let found = svg::read(&String::from_utf8_lossy(bytes))?;
+        std::fs::write(path, bytes).ok()?;
         return Some(OwnIcon { file, name, colorful: svg::colorful(&found), full: false });
     }
-    let seen = gfx::decode(&bytes, 256);
+    let seen = gfx::decode(bytes, 256);
     gfx::done_decoding();
-    let (picture, colorful, full) = trimmed(&seen?)?;
-    let file = new("png");
-    gfx::save_png(&picture, &folder().join(&file).to_string_lossy()).ok()?;
+    let seen = seen?;
+    let (picture, colorful, full) = trimmed(&seen)?;
+    if ready && (seen.w as usize, seen.h as usize) == (KEPT, KEPT) && bytes.starts_with(b"\x89PNG") {
+        std::fs::write(path, bytes).ok()?;
+    } else {
+        gfx::save_png(&picture, &path.to_string_lossy()).ok()?;
+    }
     Some(OwnIcon { file, name, colorful, full })
 }
 

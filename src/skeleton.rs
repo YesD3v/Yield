@@ -106,7 +106,7 @@ pub fn page(app: &App, ui: &mut Ui, r: Rect) {
             }
             let mut cx = x;
             for cw in if album { [58.0, 92.0, 70.0] } else { [98.0, 80.0, 0.0] } {
-                ui.ghost(rect(cx, y + 92.0 + about, cw, 27.0), 9.0);
+                ui.ghost(rect(cx, y + 92.0 + about, cw, 27.0), 10.0);
                 cx += cw + 6.0;
             }
             let y = r.y + 51.0 + high;
@@ -227,7 +227,7 @@ pub fn section(ui: &mut Ui, x: f32, top: f32, w: f32, about: bool, edge: Rect) -
 pub fn spotlight(ui: &mut Ui, x: f32, top: f32, w: f32) {
     let floor = top + 248.0;
     for (n, cw) in [66.0, 92.0, 78.0].into_iter().enumerate() {
-        ui.ghost(rect(x + [0.0, 72.0, 170.0][n], floor - 134.0, cw, 27.0), 9.0);
+        ui.ghost(rect(x + [0.0, 72.0, 170.0][n], floor - 134.0, cw, 27.0), 10.0);
     }
     ui.ghost(rect(x, floor - 90.0, 400.0f32.min(w - 20.0), 50.0), 12.0);
     ui.ghost(rect(x + 1.0, floor - 20.0, 150.0, 15.0), 7.0);

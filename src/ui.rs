@@ -217,6 +217,8 @@ pub struct Ui {
     /// What's drawn now can't be used (a setting that another one rules out).
     pub off: bool,
     bare: bool,
+    /// The box that's typed in is made of what the quiet buttons next to it are.
+    plated: bool,
     /// How high things were the last time they were drawn.
     pub sizes: HashMap<Id, f32>,
     /// Whether something was on, and since when.
@@ -276,6 +278,7 @@ impl Ui {
             wants_paste: false,
             off: false,
             bare: false,
+            plated: false,
             sizes: HashMap::new(),
             asking: None,
             turns: HashMap::new(),
@@ -951,6 +954,20 @@ impl Ui {
         p.accent.mix(p.on_accent, h).fade(v)
     }
 
+    /// A few words about something, on a small plate of what quiet buttons are made of. Returns how wide it is.
+    pub fn badge(&mut self, text: &str, icon: Option<&Icon>, x: f32, y: f32, o: f32) -> f32 {
+        let f = Font::new(12.5, 600);
+        let lead = if icon.is_some() { 20.0 } else { 0.0 };
+        let r = rect(x, y, self.g.measure(text, &f, 0.0).0 + 23.0 + lead, 27.0);
+        self.quiet(r, 10.0, 0.0, o);
+        let p = self.p;
+        if let Some(i) = icon {
+            self.g.icon(i, rect(x + 11.0, y, 14.0, r.h), 11.0, p.accent.fade(o));
+        }
+        self.g.text_mid(text, rect(x + 11.0 + lead, y, r.w, r.h), &f, p.text.fade(o));
+        r.w
+    }
+
     /// A quiet button with an icon.
     pub fn glass_button(&mut self, i: Id, icon: &Icon, r: Rect, tip: &str, on: bool) -> bool {
         let got = self.press(i, r);
@@ -1172,6 +1189,11 @@ impl Ui {
 
     /// A thin slider. Returns where it was dragged to (0..1), and whether it was let go of.
     pub fn slider(&mut self, i: Id, r: Rect, value: f32) -> (Option<f32>, bool) {
+        self.slider_of(i, r, value, 4.0)
+    }
+
+    /// The same, this thick.
+    pub fn slider_of(&mut self, i: Id, r: Rect, value: f32, thick: f32) -> (Option<f32>, bool) {
         let wide = rect(r.x - 4.0, r.y, r.w + 8.0, r.h);
         let got = self.press(i, wide);
         let was = self.scrolls.get(&i).copied();
@@ -1187,11 +1209,11 @@ impl Ui {
         let h = self.glide(i, if got.hover || got.down { 1.0 } else { 0.0 }, 160.0);
         let v = out.unwrap_or(value).clamp(0.0, 1.0);
         let p = self.p;
-        let (y, thick) = (r.mid().1, 4.0 + h);
+        let (y, knob, thick) = (r.mid().1, 6.5f32.max(thick / 2.0 + 2.5), thick + h);
         self.g.fill(rect(r.x, y - thick / 2.0, r.w, thick), thick / 2.0, p.rail);
         self.g.fill(rect(r.x, y - thick / 2.0, (r.w * v).max(0.0), thick), thick / 2.0, p.accent);
         if h > 0.01 {
-            self.g.circle(r.x + r.w * v, y, 6.5 * h, p.knob);
+            self.g.circle(r.x + r.w * v, y, knob * h, p.knob);
         }
         (out, !got.down && was.is_some())
     }
@@ -1201,6 +1223,14 @@ impl Ui {
         self.bare = true;
         let out = self.input(i, r, e, hint, size, None);
         self.bare = false;
+        out
+    }
+
+    /// A box among quiet buttons, and made of the same.
+    pub fn input_quiet(&mut self, i: Id, r: Rect, e: &mut Edit, hint: &str, size: f32, icon: Option<&Icon>) -> (bool, bool) {
+        self.plated = true;
+        let out = self.input(i, r, e, hint, size, icon);
+        self.plated = false;
         out
     }
 
@@ -1314,7 +1344,11 @@ impl Ui {
         }
         let p = self.p;
         let lit = self.glide(i, if on { 1.0 } else if got.hover { 0.5 } else { 0.0 }, 180.0);
-        if !self.bare {
+        if self.plated {
+            self.quiet(r, 12.0, 0.0, 1.0);
+            self.g.fill(r, 12.0, p.hover.fade(lit * 0.4));
+            self.g.edge(r, 12.0, 1.0, p.accent.fade(0.7 * if on { lit } else { 0.0 }));
+        } else if !self.bare {
             let r = r.inset(1.0);
             self.g.fill(r, 11.0, p.chip);
             self.g.fill(r, 12.0, p.hover.fade(lit * 0.4));
@@ -1327,7 +1361,7 @@ impl Ui {
         }
         let room = rect(left, r.y, r.right() - left - 12.0, r.h);
         if e.text.is_empty() {
-            self.g.text_mid(hint, room, &f, p.faint);
+            self.g.text_mid(hint, room, &f, if self.plated { p.subtle } else { p.faint });
         }
         // Long words move so the caret stays in sight.
         let caret = self.g.caret(&e.text, &f, e.at);

@@ -18,7 +18,7 @@ const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
 #[cfg(not(windows))]
 const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES-LINUX.txt");
 
-const PAGES: [Page; 17] = [
+const PAGES: [Page; 19] = [
     ("you", "You", "", &icons::ARTIST, 9),
     ("playback", "Playback", "How songs sound and how fast they go.", &icons::PLAY, 0),
     ("equalizer", "Equalizer", "Shape the sound, or pick a curve that's ready.", &icons::EQUALIZER, 0),
@@ -27,8 +27,10 @@ const PAGES: [Page; 17] = [
     ("mini", "Miniplayer", "The small player that floats over your other windows.", &icons::MINI, 0),
     ("appearance", "Appearance", "Choose the overall appearance of the app.", &icons::PALETTE, 1),
     ("sidebar", "Sidebar", "Its buttons, their order, and how wide it is.", &icons::SIDEBAR, 1),
+    ("bar", "Player bar", "How big the bar at the bottom is, and how it shows where the song is.", &icons::TASKBAR, 1),
     ("icons", "Icons", "Icon sets and your own icons, how big, how thick and in which colors, and Yield's logo.", &icons::GRID, 1),
     ("covers", "Covers", "How mixes, playlists and genres are drawn.", &icons::PICTURE, 1),
+    ("config", "Config", "All of your settings in one: save them, share them, or use somebody else's. Your music, accounts and folders are never in it.", &icons::DOCS, 1),
     ("taste", "Recommendations", "How Yield picks music for you: Home, Explore, mixes, radio and what plays next.", &icons::SPARK, 2),
     ("local", "Your files", "Play music you already have on this PC.", &icons::FOLDER, 2),
     ("linked", "Music services", "Link your accounts, and the playlists you have there are in your library.", &icons::LAYERS, 2),
@@ -40,7 +42,7 @@ const PAGES: [Page; 17] = [
 const GROUPS: [&str; 4] = ["Player", "Interface", "Music", "Application"];
 
 /// What the search finds: (page, name, other words for it).
-const FINDS: [(&str, &str, &str); 63] = [
+const FINDS: [(&str, &str, &str); 67] = [
     ("you", "Your listening", "stats top artists songs hours played wrapped styles favorite album"),
     ("playback", "Speed", "faster slower tempo"),
     ("playback", "Slowed, nightcore", "reverb style edit sped up"),
@@ -77,14 +79,18 @@ const FINDS: [(&str, &str, &str); 63] = [
     ("appearance", "Tint, brightness and motion", "background fps frame rate darker"),
     ("sidebar", "Sidebar buttons", "order move reorder hide remove home library explore search open close"),
     ("sidebar", "Sidebar size", "width closed collapsed narrow wide names"),
+    ("bar", "Bar size", "player bottom height bigger smaller large small"),
+    ("bar", "Progress bar", "seek timeline line thickness thick thin whole bar double click skip drag"),
     ("icons", "Icon sets", "icons pack own custom change svg png solid thin pixels"),
     ("icons", "Icon size", "bigger smaller large small thickness thick thin bold sidebar"),
     ("icons", "Sidebar colors", "icons names own custom picked highlight background accent"),
+    ("icons", "Player buttons", "icons shuffle previous play pause next repeat heart size thickness"),
     ("icons", "Buttons at the bottom right", "icons lyrics queue cinema miniplayer speed effects sound volume size color thickness player"),
     ("icons", "Yield's logo", "icon mark top left corner color gradient monochrome fade direction outline pixels dots cover"),
     ("covers", "Mix covers", "photo full dotted dynamic color background custom own picture name text"),
     ("covers", "Playlist covers", "presets waves dotted dynamic color name text own library"),
     ("covers", "Genre cards", "dotted dynamic color background icons names text explore"),
+    ("config", "Configs", "import export share save load settings profile preset json backup yesdev"),
     ("taste", "Familiar or new", "algorithm recommendations discover mix known fresh taste"),
     ("taste", "Hits or deep cuts", "algorithm popular underground"),
     ("taste", "How far it looks", "algorithm similar artists reach"),
@@ -226,7 +232,7 @@ impl Rows {
     }
 
     /// One setting. `room` is how wide its control is. Returns where that goes: its right edge, and the row's middle.
-    fn row(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, room: f32) -> (f32, f32) {
+    pub fn row(&mut self, ui: &mut Ui, icon: &Icon, title: &str, about: &str, room: f32) -> (f32, f32) {
         if self.rows > 0 {
             self.line(ui, 68.0);
         }
@@ -542,6 +548,7 @@ fn segments(ui: &mut Ui, k: Id, x: f32, y: f32, at: &mut String, all: &[(&str, &
 pub fn draw(app: &mut App, ui: &mut Ui) {
     let r = rect(40.0, 52.0, ui.w - 80.0, ui.h - 92.0);
     let r = rect(0.0, 0.0, ui.w, ui.h).center(r.w.min(960.0), r.h.min(690.0));
+    let r = crate::bar::make_room(app, ui, r);
     frame(ui, r);
     let p = ui.p;
     pages(app, ui, rect(r.x + 1.0, r.y + 1.0, 232.0, r.h - 2.0));
@@ -634,8 +641,10 @@ fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         "mini" => mini(app, ui, r),
         "appearance" => appearance(app, ui, r),
         "sidebar" => crate::sidebar::page(app, ui, r),
+        "bar" => crate::bar::page(app, ui, r),
         "icons" => crate::sidebar::icons_page(app, ui, r),
         "covers" => covers(app, ui, r),
+        "config" => crate::config::page(app, ui, r),
         "taste" => taste(app, ui, r),
         "local" => files(app, ui, r),
         "linked" => linked(app, ui, r),
@@ -1449,9 +1458,6 @@ fn appearance(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let mut s = app.set.clone();
     let mut hit = false;
     r.card(ui);
-    if s.home_visual == "circle" {
-        s.home_visual = "wave".into(); // there was a ring once
-    }
     hit |= r.choice(ui, &icons::TUNE, "Visualizer on Home", "Moves with what plays, in your color", &mut s.home_visual, &[("wave", "Waves"), ("bars", "Bars"), ("dots", "Dots")]);
     hit |= r.choice(ui, &icons::VOLUME, "Next to the playing song", "In lists and in the queue", &mut s.playing_mark, &[("wave", "Waveform"), ("bars", "Bars"), ("speaker", "Speaker")]);
     r.card(ui);

@@ -745,6 +745,15 @@ impl Yield {
                         app.take_icon(f);
                     }
                 }),
+                WindowAction::PickConfig => desktop::pick(desktop::Pick::Config, owner, |app, mut f| {
+                    if let Some(f) = f.pop() {
+                        app.import_config(f);
+                    }
+                }),
+                WindowAction::SaveConfig => {
+                    let name = self.app.config_out.as_ref().map(|c| c.0.clone()).unwrap_or_default();
+                    desktop::save(name, owner, |app, f| app.write_config(&f));
+                }
                 WindowAction::PickMix => desktop::pick(desktop::Pick::Picture, owner, |app, mut f| {
                     (app.set.mix_image, app.set.mix_own) = (f.pop(), true);
                     app.save_settings();

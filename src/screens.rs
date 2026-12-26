@@ -3,9 +3,9 @@
 
 //! What the window shows: the background, the sidebar, the pages, the player bar.
 
-use crate::app::{App, Item, Overlay, Repeat, Tone, View, WindowAction};
+use crate::app::{App, Item, Overlay, Tone, View, WindowAction};
 use crate::gfx::*;
-use crate::icon_sets::{self, Inks, Look};
+use crate::icon_sets::{self, Inks};
 use crate::icons::{self, Icon};
 use crate::lang::{t, tf};
 use crate::look::{self, palette};
@@ -17,7 +17,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub const TITLE: f32 = 46.0;
-const BAR: f32 = 96.0;
 const ROW: f32 = skeleton::ROW;
 const TILE: f32 = 184.0;
 const TILE_H: f32 = 231.0;
@@ -142,6 +141,15 @@ pub fn cover(app: &mut App, ui: &mut Ui, url: Option<&str>, r: Rect, radius: f32
         if o < 1.0 {
             ui.busy = true;
         }
+    }
+}
+
+/// How much of a cover is there already. Its shadow comes with it: through what's shown until then, it would be seen.
+pub fn cover_there(app: &mut App, ui: &Ui, url: Option<&str>, r: Rect) -> f32 {
+    match url {
+        Some(u) if u.starts_with("wave:") => 1.0,
+        Some(u) => app.images.get(&ui.g, u, r.w.max(r.h), ui.now).map_or(0.0, |i| i.1),
+        None => 0.0,
     }
 }
 
@@ -329,6 +337,20 @@ fn background(app: &mut App, ui: &mut Ui, st: &mut Stage, cinema: f32) {
             }
         }
     }
+    if cinema > 0.0 && app.set.cinema_video {
+        if let Some(s) = app.current.clone() {
+            let mut video = std::mem::take(&mut app.video);
+            video.draw(ui, &s, app.position(), app.playing(), app.set.cinema_video_blur, cinema);
+            app.video = video;
+            if app.playing() && app.length - app.position() < 40.0 {
+                if let Some((next, ..)) = app.coming(1).pop() {
+                    crate::video::look_ahead(&next);
+                }
+            }
+        }
+    } else {
+        app.video.close();
+    }
     // Once the newest has faded in, the ones under it go.
     if st.back.len() > 1 {
         ui.busy = true;
@@ -346,7 +368,8 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     // Without a song there's nothing to show in the player bar: it goes, and the page takes its room.
     let has = app.current.as_ref().is_some_and(|s| !app.is_away(s));
     let up = ui.drift(id("bar up"), if has { 1.0 } else { 0.0 }, 520.0);
-    let low = 8.0 + (BAR - 8.0) * up;
+    let high = crate::bar::high(&app.set);
+    let low = 8.0 + (high + 8.0) * up;
     if !has {
         app.sound_open = false;
     }
@@ -361,7 +384,7 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     st.main = main;
     let p = ui.p;
     let inner = main.inset(1.0);
-    let bar = rect(8.0, ui.h - low + 8.0, ui.w - 16.0, BAR - 16.0);
+    let bar = rect(8.0, ui.h - low + 8.0, ui.w - 16.0, high);
     // Speed and effects: a tile that grows out of the corner between the side panel and the bar. The three become one,
     // and the page makes room. Without a side panel, the window's edge is in its place.
     let wall = rect(ui.w - right, TITLE, wide, main.h);
@@ -490,7 +513,7 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
         ui.g.fill(bar.inset(1.0), 15.0, p.bar);
         ui.pane_edge(bar, 16.0);
     }
-    player_bar(app, ui, bar);
+    crate::bar::draw(app, ui, bar);
     if part > 0.0 {
         let (w, h) = corner.size;
         crate::sound::tile(app, ui, rect(wall.x - w, bar.y - h, w, h), corner.room(), part);
@@ -1016,13 +1039,7 @@ fn spotlight(app: &mut App, ui: &mut Ui, spots: &[crate::explore::Spot], x: f32,
     let mut cx = sx;
     let cy = name.y - 10.0 - 27.0;
     for words in [&a.kind, &a.when, &a.style].into_iter().filter(|s| !s.is_empty()) {
-        let f = Font::new(12.5, 600);
-        let cw = ui.g.measure(words, &f, 0.0).0 + 23.0;
-        let b = rect(cx, cy, cw, 27.0);
-        ui.g.fill(b, 9.0, p.chip.fade(o));
-        ui.pane_edge(b, 9.0);
-        ui.g.text_mid(words, b, &f.center(), p.text.fade(o));
-        cx += cw + 6.0;
+        cx += ui.badge(words, None, cx, cy, o) + 6.0;
     }
     if link(ui, id("spot by"), &a.tile.by, by, 17.0) {
         app.go(View::NamedArtist(a.tile.by.split(',').next().unwrap_or("").trim().into()));
@@ -1490,13 +1507,13 @@ fn library(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
             }
         }
         if up {
-            rx = x + w - 2.0;
+            rx = x + w - 4.0;
         }
         let room = (rx - 10.0 - cx + 8.0 - 12.0).min(260.0);
         let room = if room < 280.0 { (room / 2.0).clamp(140.0, 260.0) } else { room };
         if rx - 10.0 - room > cx {
             let mut e = std::mem::take(&mut app.library_search);
-            ui.input(id("library search"), rect(rx - 10.0 - room, cy, room, 33.0), &mut e, t("Search library"), 13.0, Some(&icons::SEARCH));
+            ui.input_quiet(id("library search"), rect(rx - 8.0 - room, cy, room, 34.0), &mut e, t("Search library"), 13.0, Some(&icons::SEARCH));
             app.library_search = e;
         }
     }
@@ -1678,7 +1695,11 @@ fn song_row(app: &mut App, ui: &mut Ui, s: &Song, n: usize, r: Rect, place: &str
 }
 
 pub fn heart(ui: &mut Ui, i: u64, r: Rect, on: bool, size: f32) -> bool {
-    let p = ui.p;
+    heart_now(ui, i, r, on, (size, 1.0))
+}
+
+/// The same with lines that are thicker, or thinner.
+pub fn heart_now(ui: &mut Ui, i: u64, r: Rect, on: bool, size: (f32, f32)) -> bool {
     // Just filled, it swells, then settles back with a little bounce.
     let since = ui.turned(i ^ 0x55, on);
     let s = if !on || since > 0.44 {
@@ -1691,7 +1712,7 @@ pub fn heart(ui: &mut Ui, i: u64, r: Rect, on: bool, size: f32) -> bool {
     };
     ui.busy |= on && since < 0.46;
     ui.g.push_move(scaled(s, r.mid().0, r.mid().1));
-    let hit = ui.icon_button_in(i, if on { &icons::HEART_FULL } else { &icons::HEART }, r, size, t(if on { "Remove from Liked Songs" } else { "Add to Liked Songs" }), if on { p.accent } else { p.subtle }, r.h / 2.0);
+    let hit = icon_sets::round_button(ui, i, if on { &icons::HEART_FULL } else { &icons::HEART }, r, size, t(if on { "Remove from Liked Songs" } else { "Add to Liked Songs" }), on);
     ui.g.pop_move();
     hit
 }
@@ -1793,7 +1814,11 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
             page_buttons(app, ui, &page, &whole, &mine, r.x + 28.0, top + 382.0 + about_h + 4.0, r);
         } else {
             let c = rect(r.x + 25.0, top + 29.0, 176.0, 176.0);
-            ui.g.shadow(c, 12.0, 30.0, 6.0, 0.45);
+            let there = if matches!(view, View::Liked | View::Downloads) { 1.0 } else {
+                let url = page.image.as_deref().map(|u| app.tile_picture(u));
+                cover_there(app, ui, url.as_deref(), c)
+            };
+            ui.g.shadow(c, 12.0, 30.0, 6.0, 0.45 * there);
             match view {
                 View::Liked => liked_tile(ui, c, 12.0, &icons::HEART_FULL),
                 View::Downloads => liked_tile(ui, c, 12.0, &icons::DOWNLOAD),
@@ -1835,17 +1860,7 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
                 if words.is_empty() {
                     continue;
                 }
-                let f = Font::new(12.5, 600);
-                let iw = if icon.is_some() { 20.0 } else { 0.0 };
-                let bw = ui.g.measure(&words, &f, 0.0).0 + 23.0 + iw;
-                let b = rect(bx, y, bw, 27.0);
-                ui.g.fill(b, 9.0, p.chip);
-                ui.pane_edge(b, 9.0);
-                if let Some(ic) = icon {
-                    ui.g.icon(ic, rect(bx + 11.0, y, 14.0, 27.0), 11.0, p.subtle);
-                }
-                ui.g.text_mid(&words, rect(bx + 11.0 + iw, y, bw, 27.0), &f, p.text);
-                bx += bw + 6.0;
+                bx += ui.badge(&words, icon, bx, y, 1.0) + 6.0;
             }
             page_buttons(app, ui, &page, &whole, &mine, r.x + 25.0, top + 29.0 + high + 22.0, r);
         }
@@ -2157,46 +2172,13 @@ fn page_buttons(app: &mut App, ui: &mut Ui, page: &Page, songs: &[Song], mine: &
         let w = (right - 105.0 - x - 20.0).min(234.0);
         if w > 120.0 {
             let mut e = std::mem::take(&mut app.open.filter);
-            ui.input(id("page filter"), rect(right - 105.0 - w, y + 1.0, w, 38.0), &mut e, t(if album { "Find in album" } else { "Find a song" }), 13.5, Some(&icons::SEARCH));
+            ui.input_quiet(id("page filter"), rect(right - 105.0 - w, y + 1.0, w, 38.0), &mut e, t(if album { "Find in album" } else { "Find a song" }), 13.5, Some(&icons::SEARCH));
             app.open.filter = e;
         }
     }
 }
 
 // ---------------------------------------------------------------- the player bar
-
-/// Shuffle, back, play, on and repeat, around `x`. `k` is how big they are.
-pub fn transport(app: &mut App, ui: &mut Ui, x: f32, y: f32, k: f32, key: &str) {
-    let p = ui.p;
-    let s = if k > 1.0 { k / 1.5 } else { 1.0 };
-    let (small, icon, big) = if k > 1.0 { (44.0 * s, 18.0 * s, 64.0 * s) } else { (36.0, 16.0, 42.0) };
-    let (step, step_icon) = if k > 1.0 { (52.0 * s, 22.0 * s) } else { (36.0, 17.0) };
-    let gaps = if k > 1.0 { (14.0 * s, 18.0 * s) } else { (8.0, 12.0) };
-    let at = |cx: f32, s: f32| rect(cx - s / 2.0, y - s / 2.0, s, s);
-    let one = big / 2.0 + gaps.1 + step / 2.0;
-    let two = one + step / 2.0 + gaps.0 + small / 2.0;
-    let quiet = if k > 1.0 { p.text } else { p.subtle };
-    let b = at(x - two, small);
-    ui.slide(id((key, "transport")), (x, y), p.hover, true);
-    if ui.icon_button(id((key, "shuffle")), &icons::SHUFFLE, b, icon, t(if app.smart { "Smart shuffle: songs like these are mixed in. Click to stop shuffling" } else if app.shuffle && app.set.taste.smart_shuffle { "Shuffle is on. Click again for smart shuffle, which mixes in songs like these" } else { "Shuffle (songs you haven't heard lately come first)" }), app.shuffle) {
-        app.toggle_shuffle();
-    }
-    if app.smart {
-        ui.g.icon(&icons::SPARKLE, rect(b.right() - 12.0, b.y + 4.0, 8.0, 8.0), 6.4, p.accent);
-    }
-    if ui.icon_button_in(id((key, "back")), &icons::PREVIOUS, at(x - one, step), step_icon, t("Previous"), quiet, step / 2.0) {
-        app.previous();
-    }
-    play_button(app, ui, id((key, "play")), at(x, big), if k > 1.0 { 24.0 * s } else { 17.0 });
-    if ui.icon_button_in(id((key, "on")), &icons::NEXT, at(x + one, step), step_icon, t("Next"), quiet, step / 2.0) {
-        app.skip(true);
-    }
-    let icon_r = if app.repeat == Repeat::One { &icons::REPEAT_ONE } else { &icons::REPEAT };
-    if ui.icon_button(id((key, "repeat")), icon_r, at(x + two, small), icon, t("Repeat"), app.repeat != Repeat::Off) {
-        app.cycle_repeat();
-    }
-    ui.slide_end();
-}
 
 /// Play and pause, in a circle.
 pub fn play_button(app: &mut App, ui: &mut Ui, i: u64, b: Rect, size: f32) {
@@ -2224,140 +2206,42 @@ pub fn play_button(app: &mut App, ui: &mut Ui, i: u64, b: Rect, size: f32) {
 
 /// The song's line: drag it to another moment. Returns the moment shown.
 pub fn seek_line(app: &mut App, ui: &mut Ui, r: Rect, key: &str) -> f64 {
+    seek_line_of(app, ui, r, key, 4.0)
+}
+
+/// The same, this thick.
+pub fn seek_line_of(app: &mut App, ui: &mut Ui, r: Rect, key: &str, thick: f32) -> f64 {
     let at = app.position();
     let length = app.length.max(0.001);
-    let (dragged, dropped) = ui.slider(id((key, "seek")), r, (at / length) as f32);
+    let (dragged, dropped) = ui.slider_of(id((key, "seek")), r, (at / length) as f32, thick);
     if let (Some(v), true) = (dragged, dropped) {
         app.seek(v as f64 * length);
     }
     dragged.map_or(at, |v| v as f64 * length)
 }
 
-pub fn volume(app: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, key: &str) {
+/// `k` is how big it is.
+pub fn volume(app: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, k: f32, key: &str) {
     let v = app.set.volume;
     let icon = if v <= 0.001 { &icons::MUTED } else if v < 0.5 { &icons::VOLUME_LOW } else { &icons::VOLUME };
     let i = id((key, "mute"));
     // Next to those buttons, it's in their size and color.
     let (size, c) = if key == "bar" {
         let tone = Inks::of(&app.set.player_icons, &ui.p, &ui.cover).at(5, 6);
-        (14.0 * app.set.player_icons.large(), if tone.rest == ui.p.subtle { tone.rest } else { tone.rest.mix(tone.over, ui.lit(i)) })
+        (14.0 * k * app.set.player_icons.large(), if tone.rest == ui.p.subtle { tone.rest } else { tone.rest.mix(tone.over, ui.lit(i)) })
     } else {
-        (14.0, ui.p.subtle)
+        (14.0 * k, ui.p.subtle)
     };
-    if ui.icon_button_in(i, icon, rect(x, y - 14.0, 28.0, 28.0), size, t("Mute / unmute"), c, 14.0) {
+    if ui.icon_button_in(i, icon, rect(x, y - 14.0 * k, 28.0 * k, 28.0 * k), size, t("Mute / unmute"), c, 14.0 * k) {
         let was = ui.scrolls.get(&(i ^ 9)).map_or(0.5, |s| s.at as f64);
         if v > 0.001 {
             ui.scrolls.insert(i ^ 9, crate::ui::Scroll { at: v as f32, ..Default::default() });
         }
         app.set_volume(if v > 0.001 { 0.0 } else { was.max(0.05) });
     }
-    if let (Some(v), _) = ui.slider(id((key, "volume")), rect(x + 32.0, y - 8.0, w, 16.0), v as f32) {
+    if let (Some(v), _) = ui.slider(id((key, "volume")), rect(x + 32.0 * k, y - 8.0, w, 16.0), v as f32) {
         app.set_volume(v as f64);
     }
-}
-
-fn player_bar(app: &mut App, ui: &mut Ui, r: Rect) {
-    let p = ui.p;
-    let inner = rect(r.x + 11.0, r.y, r.w - 29.0, r.h);
-    let part = inner.w / 10.0;
-    let (left, middle) = ((part * 3.0).max(220.0), part * 4.0);
-    if let Some(s) = app.current.clone() {
-        let c = rect(inner.x, r.y + 12.0, 56.0, 56.0);
-        song_cover(app, ui, &s, c, 10.0);
-        let i = id("bar cover");
-        let got = ui.press(i, c);
-        if got.clicked {
-            app.cinema = true;
-        }
-        if got.right {
-            let items = app.song_menu(&s, None);
-            app.show_menu(ui.mouse, items);
-        }
-        let x = c.right() + 14.0;
-        let room = (left - 70.0 - 50.0).min(260.0);
-        let mark = if s.is_explicit == Some(true) { 19.0 } else { 0.0 };
-        // A new song's words come in from the side.
-        let k = id(("bar words", s.key()));
-        let fresh = ui.glide(id("bar song"), (k % 9973) as f32, 1.0) != (k % 9973) as f32;
-        if fresh {
-            ui.launch(id("bar swap"), 1.0, 0.0, 420.0);
-        }
-        let v = ui.glide(id("bar swap"), 0.0, 420.0);
-        let f = Font::new(14.0, 700);
-        let tw = ui.g.measure(&s.title, &f, 0.0).0.min(room - mark);
-        let tb = rect(x + 14.0 * v, r.y + 20.0, room - mark, 20.0);
-        let got = ui.press(id("bar title"), rect(tb.x, tb.y, tw, 20.0));
-        ui.g.text(&s.title, tb, &f, p.text.fade(1.0 - v));
-        if got.hover {
-            ui.g.fill(rect(tb.x, tb.y + 18.5, tw, 1.0), 0.0, p.text);
-        }
-        if got.clicked {
-            app.open_album(&s);
-        }
-        if mark > 0.0 {
-            ui.explicit_mark(tb.x + tw + 6.0, tb.y + 3.5);
-        }
-        // Everyone on it, with their photos.
-        let aw = crate::artists::line(app, ui, "bar", &s, rect(x + 14.0 * v, r.y + 42.0, room, 20.0), 12.0, 1.0 - v);
-        let liked = app.is_liked(&s);
-        if heart(ui, id("bar heart"), rect(x + (tw + mark).max(aw) + 10.0, r.y + 22.0, 36.0, 36.0), liked, 16.0) {
-            app.toggle_like(&s);
-        }
-    }
-    let cx = inner.x + left + (inner.w - left - (part * 3.0).max(240.0)) / 2.0;
-    // lyrics, queue, cinema, miniplayer, speed and effects, the volume
-    let loud = if inner.w < 1150.0 { 60.0 } else { 92.0 };
-    let buttons = inner.right() - 6.0 - loud - 32.0 - 10.0 - 5.0 * 40.0;
-    let w = middle.min(640.0).min((buttons - 24.0 - cx) * 2.0);
-    transport(app, ui, cx, r.y + 28.0, 1.0, "bar");
-    let y = r.y + 63.0;
-    let shown = seek_line(app, ui, rect(cx - w / 2.0 + 44.0, y - 8.0, w - 88.0, 16.0), "bar");
-    let f = Font::new(11.0, 500);
-    ui.g.text_mid(&clock(shown), rect(cx - w / 2.0 - 12.0, y - 8.0, 48.0, 16.0), &f.right(), p.subtle);
-    ui.g.text_mid(&clock(app.length), rect(cx + w / 2.0 - 36.0, y - 8.0, 48.0, 16.0), &f, p.subtle);
-
-    volume(app, ui, inner.right() - 6.0 - loud - 32.0, r.mid().1, loud, "bar");
-    let mut x = buttons;
-    let gone = app.lyrics_offline();
-    let none = app.no_lyrics() && !gone;
-    ui.slide(id("bar right"), (x, r.y), p.raised, true);
-    let look = &app.set.player_icons;
-    let (size, thick) = (15.0 * look.large(), look.thick());
-    let inks = Inks::of(&app.set.player_icons, &p, &ui.cover);
-    for (n, (key, tip, on)) in [
-        ("Lyrics", if gone { "No internet" } else if none { "This song has no lyrics" } else { "Lyrics" }, app.set.show_lyrics && !app.set.show_queue),
-        ("Queue", "Queue", app.set.show_queue),
-        ("Cinema", "Cinema: full-window cover and lyrics (Esc to leave)", app.cinema),
-        ("Mini", "Open miniplayer", app.mini),
-        ("Sound", "Speed and effects", app.sound_open),
-    ].into_iter().enumerate() {
-        let b = rect(x, r.mid().1 - 16.0, 38.0, 32.0);
-        let i = id(("bar", n));
-        let lit = ui.glide(i ^ 2, if on { 1.0 } else { 0.0 }, 220.0);
-        let ink = inks.at(n, 6);
-        ui.g.fill(b, 9.0, ink.back.fade(lit));
-        let icon = if n == 0 && gone { Look::Icon(&icons::OFFLINE) } else { icon_sets::now(app, key) };
-        if icon_sets::button(app, ui, i, icon, b, (size, thick), t(tip), ink, on, n == 0 && none) {
-            match n {
-                0 => {
-                    app.set.show_lyrics = !(app.set.show_lyrics && !app.set.show_queue);
-                    app.set.show_queue = false;
-                }
-                1 => {
-                    app.set.show_queue = !app.set.show_queue;
-                    if app.set.show_queue {
-                        app.set.show_lyrics = false;
-                    }
-                }
-                2 => app.cinema = true,
-                3 => app.mini = !app.mini,
-                _ => app.sound_open = !app.sound_open,
-            }
-            app.save_settings();
-        }
-        x += 40.0;
-    }
-    ui.slide_end();
 }
 
 /// The small pill at the top: a circle while something is being done, which turns into a check mark.

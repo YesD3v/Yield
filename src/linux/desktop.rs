@@ -498,6 +498,9 @@ pub enum Pick {
     Picture,
     /// A picture or a drawing, for a button.
     Icon,
+    Config,
+    /// Where a config goes.
+    Save,
 }
 
 const MUSIC: [&str; 6] = ["*.mp3", "*.m4a", "*.aac", "*.flac", "*.wav", "*.ogg"];
@@ -506,10 +509,24 @@ const ICONS: [&str; 6] = ["*.svg", "*.png", "*.webp", "*.jpg", "*.jpeg", "*.bmp"
 
 /// Asks for files with the desktop's own window. Yield goes on meanwhile; `then` gets what was picked, if anything was.
 pub fn pick(what: Pick, owner: Option<u32>, then: impl FnOnce(&mut App, Vec<String>) + Send + 'static) {
+    ask(what, String::new(), owner, then);
+}
+
+/// Asks where a file goes that would be called `name`.
+pub fn save(name: String, owner: Option<u32>, then: impl FnOnce(&mut App, String) + Send + 'static) {
+    ask(Pick::Save, name, owner, |app, mut f| {
+        if let Some(f) = f.pop() {
+            // (These windows don't add it by themselves.)
+            then(app, if f.to_lowercase().ends_with(".json") { f } else { f + ".json" });
+        }
+    });
+}
+
+fn ask(what: Pick, name: String, owner: Option<u32>, then: impl FnOnce(&mut App, Vec<String>) + Send + 'static) {
     std::thread::spawn(move || {
-        let found = by_portal(what, owner).or_else(|e| {
+        let found = by_portal(what, &name, owner).or_else(|e| {
             crate::store::log(&format!("picking a file: {e}"));
-            by_program(what)
+            by_program(what, &name)
         });
         if let Some(files) = found.ok().filter(|f| !f.is_empty()) {
             app::post(move |a| then(a, files));
@@ -517,7 +534,7 @@ pub fn pick(what: Pick, owner: Option<u32>, then: impl FnOnce(&mut App, Vec<Stri
     });
 }
 
-fn by_portal(what: Pick, owner: Option<u32>) -> zbus::Result<Vec<String>> {
+fn by_portal(what: Pick, name: &str, owner: Option<u32>) -> zbus::Result<Vec<String>> {
     let bus = Connection::session()?;
     let token = format!("yield{:x}", app::dice());
     let me = bus.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
@@ -543,10 +560,17 @@ fn by_portal(what: Pick, owner: Option<u32>) -> zbus::Result<Vec<String>> {
         Pick::Icon => {
             how.insert("filters", kinds(t("Pictures"), &ICONS));
         }
+        Pick::Config => {
+            how.insert("filters", kinds(t("Configs"), &["*.json"]));
+        }
+        Pick::Save => {
+            how.insert("filters", kinds(t("Configs"), &["*.json"]));
+            how.insert("current_name", Value::from(name.to_string()));
+        }
     }
     let over = owner.map_or(String::new(), |w| format!("x11:{w:x}"));
     let p = Proxy::new(&bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser")?;
-    let _: zbus::zvariant::OwnedObjectPath = p.call("OpenFile", &(over, title(what), how))?;
+    let _: zbus::zvariant::OwnedObjectPath = p.call(if what == Pick::Save { "SaveFile" } else { "OpenFile" }, &(over, title(what), how))?;
     for m in answers {
         let body = m.body();
         let (no, mut found): (u32, HashMap<String, OwnedValue>) = body.deserialize()?;
@@ -561,14 +585,17 @@ fn title(what: Pick) -> &'static str {
         Pick::Music => t("Pick music"),
         Pick::Folder => t("Pick a folder"),
         Pick::Picture | Pick::Icon => t("Pick a picture"),
+        Pick::Config => t("Import a config"),
+        Pick::Save => t("Export"),
     }
 }
 
 /// A desktop without portals may still have one of these.
-fn by_program(what: Pick) -> zbus::Result<Vec<String>> {
+fn by_program(what: Pick, name: &str) -> zbus::Result<Vec<String>> {
     let kinds = match what {
         Pick::Picture => PICTURES.join(" "),
         Pick::Icon => ICONS.join(" "),
+        Pick::Config | Pick::Save => "*.json".into(),
         _ => MUSIC.join(" "),
     };
     let mut z = Command::new("zenity");
@@ -576,14 +603,16 @@ fn by_program(what: Pick) -> zbus::Result<Vec<String>> {
     match what {
         Pick::Folder => { z.arg("--directory"); }
         Pick::Music => { z.args(["--multiple", "--file-filter", &kinds]); }
-        Pick::Picture | Pick::Icon => { z.args(["--file-filter", &kinds]); }
+        Pick::Picture | Pick::Icon | Pick::Config => { z.args(["--file-filter", &kinds]); }
+        Pick::Save => { z.args(["--save", "--confirm-overwrite", "--filename", name]); }
     }
     let mut k = Command::new("kdialog");
     k.args(["--title", title(what)]);
     match what {
         Pick::Folder => { k.args(["--getexistingdirectory", "."]); }
         Pick::Music => { k.args(["--multiple", "--separate-output", "--getopenfilename", ".", &kinds]); }
-        Pick::Picture | Pick::Icon => { k.args(["--getopenfilename", ".", &kinds]); }
+        Pick::Picture | Pick::Icon | Pick::Config => { k.args(["--getopenfilename", ".", &kinds]); }
+        Pick::Save => { k.args(["--getsavefilename", name, &kinds]); }
     }
     for mut c in [z, k] {
         if let Ok(o) = c.stdin(Stdio::null()).stderr(Stdio::null()).output() {

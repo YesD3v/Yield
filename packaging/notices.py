@@ -33,7 +33,7 @@ def read(name): return open(os.path.join(root, 'packaging', 'licenses', name + '
 # Not crates: (what, which license)
 MORE = {'windows': [], 'linux': [('Skia', 'BSD-3-Clause'), ('libjpeg-turbo (in Skia)', 'IJG AND BSD-3-Clause AND Zlib'), ('libpng (in Skia)', 'libpng-2.0'), ('zlib (in Skia)', 'Zlib'), ('Wuffs (in Skia)', 'MIT OR Apache-2.0'), ('Expat (in Skia)', 'MIT'),
                                  ('Fluent UI System Icons', 'MIT'), ('Inter', 'OFL-1.1'), ('Noto Emoji', 'OFL-1.1'), ('AppImage runtime (Yield.AppImage)', 'MIT')]}
-OWN = {n: f for f in ('lofty, lofty_attr, ogg_pager', 'skia-safe, skia-bindings') for n in f.split(', ')}
+OWN = {n: f for f in ('lofty, lofty_attr, ogg_pager', 'skia-safe, skia-bindings', 'openh264, openh264-sys2') for n in f.split(', ')}
 
 for system, target in TARGETS.items():
     every = crates(target)

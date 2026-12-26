@@ -23,6 +23,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, shade: f32) {
         ui.g.frost(all, 0.0, shade);
         let dim = if ui.p.light { 0.2 } else { 0.45 };
         ui.g.fill(all, 0.0, Color::rgb(0.0, 0.0, 0.0).alpha(dim * shade));
+        crate::bar::show(app, ui, shade);
         // It rises into place.
         ui.g.push_move(moved(0.0, 40.0 * (1.0 - shade)));
         ui.g.push_opacity(all, shade);

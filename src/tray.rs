@@ -222,5 +222,5 @@ fn player(app: &mut App, ui: &mut Ui, r: Rect) {
     let f = Font::new(11.0, 500);
     ui.g.text(&clock(at), rect(r.x, y + 16.0, 60.0, 15.0), &f, p.subtle);
     ui.g.text(&clock(app.length), rect(r.right() - 60.0, y + 16.0, 60.0, 15.0), &f.right(), p.subtle);
-    screens::transport(app, ui, r.mid().0, y + 16.0 + 16.0 + 8.0 + 21.0, 1.0, "tray");
+    crate::bar::transport(app, ui, (r.mid().0, y + 16.0 + 16.0 + 8.0 + 21.0), &crate::bar::Keys::usual(1.0), "tray");
 }

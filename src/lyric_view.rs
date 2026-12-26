@@ -795,7 +795,7 @@ pub fn tab(app: &mut App, ui: &mut Ui, v: &mut LyricView, there: f32) {
 
 /// How high the head of cinema's settings is, and what's in them about lyrics and the tab itself.
 const HEAD: f32 = 66.0;
-const LOOK_H: f32 = 65.0 * 4.0 + 49.0 * 2.0 + 41.0 + 49.0 + 65.0 + 14.0;
+const LOOK_H: f32 = 65.0 * 5.0 + 49.0 * 3.0 + 41.0 + 49.0 + 65.0 + 14.0;
 
 /// Cinema's settings: how the lyrics look, where they come from, the tab itself, and speed and effects.
 fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
@@ -815,6 +815,7 @@ fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
     } else if hit {
         l = Default::default();
         (app.set.cinema_bar_hides, app.set.cinema_bar_seconds, app.set.cinema_cover) = (true, 2.5, 75.0);
+        (app.set.cinema_video, app.set.cinema_video_blur) = (true, 15.0);
     }
     let view = rect(r.x, r.y + HEAD - 6.0, r.w, (r.h - HEAD + 6.0 - 8.0).max(0.0));
     if view.h < 8.0 {
@@ -857,6 +858,27 @@ fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
         app.set.cinema_cover = cover;
         app.save_settings();
     }
+    line(ui, y + 64.0);
+    y += 65.0;
+    // The song's video, if it has one.
+    ui.g.text_mid(t("The song's video behind it"), rect(x, y + 12.0, w - 60.0, 24.0), &f, p.text);
+    if ui.toggle(id("cinema video"), x + w - 40.0, y + 12.0, app.set.cinema_video) {
+        app.set.cinema_video = !app.set.cinema_video;
+        app.save_settings();
+    }
+    line(ui, y + 48.0);
+    y += 49.0;
+    let on = ui.glide(id("cinema video on"), if app.set.cinema_video { 1.0 } else { 0.38 }, 220.0);
+    ui.g.push_opacity(rect(r.x, y, r.w, 64.0), on);
+    let was = std::mem::replace(&mut ui.off, !app.set.cinema_video || !app.cinema_look);
+    let mut soft = app.set.cinema_video_blur;
+    let said = if soft == 0.0 { t("Off").to_string() } else { format!("{soft:.0}%") };
+    if slide(ui, "Video blur", &mut soft, (0.0, 100.0, 5.0), said, y) {
+        app.set.cinema_video_blur = soft;
+        app.save_settings();
+    }
+    ui.off = was;
+    ui.g.pop_layer();
     line(ui, y + 64.0);
     y += 65.0;
     for (name, value, from, to, step) in [("Distance between lines", &mut l.gap, 20.0, 300.0, 5.0), ("Text size", &mut l.size, 60.0, 160.0, 1.0), ("Blur strength", &mut l.blur, 0.0, 200.0, 5.0)] {
@@ -950,8 +972,9 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
     let plays = app.playing() || app.resolving && !app.hold;
     let near = ui.drift(id("cinema near"), if plays { 1.0 } else { 0.0 }, 620.0);
     ui.g.push_move(scaled(0.84 + 0.16 * near, c.mid().0, c.mid().1));
-    ui.g.shadow(c, 18.0 * k, 60.0, 14.0, 0.35 + 0.2 * near);
     let shown = v.cover.clone().unwrap_or_else(|| s.clone());
+    let there = if v.cover_old.is_some() { 1.0 } else { screens::cover_there(app, ui, crate::links::cover(&shown).as_deref(), c) };
+    ui.g.shadow(c, 18.0 * k, 60.0, 14.0, (0.35 + 0.2 * near) * there);
     screens::song_cover(app, ui, &shown, c, 18.0 * k);
     let old = ui.glide(id("cinema cover"), 0.0, 460.0);
     if old <= 0.002 {
@@ -991,10 +1014,10 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
     ui.g.text(&crate::model::clock(shown), rect(lx, ly + 19.0, 80.0, 20.0), &f, p.subtle);
     ui.g.text(&crate::model::clock(app.length), rect(lx + w * k - 80.0, ly + 19.0, 80.0, 20.0), &f.right(), p.subtle);
     let (px, py) = at(w / 2.0, w + 190.0);
-    screens::transport(app, ui, px, py.max(ly + 70.0), if k > 0.7 { 1.5 * k.max(0.8) } else { 1.0 }, "cinema");
+    crate::bar::transport(app, ui, (px, py.max(ly + 70.0)), &crate::bar::Keys::usual(if k > 0.7 { 1.5 * k.max(0.8) } else { 1.0 }), "cinema");
     let (_, vy) = at(0.0, w + 250.0);
     let long = 170.0 * k.max(0.8);
-    screens::volume(app, ui, px - (long + 32.0) / 2.0 - 6.0, vy.max(ly + 122.0), long, "cinema");
+    screens::volume(app, ui, px - (long + 32.0) / 2.0 - 6.0, vy.max(ly + 122.0), long, 1.0, "cinema");
 }
 
 /// For the settings: what the lyrics say about themselves.

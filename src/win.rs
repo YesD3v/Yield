@@ -203,19 +203,27 @@ fn pick_music(owner: HWND, folder: bool) -> Vec<String> {
 }
 
 fn pick_picture(owner: HWND, icon: bool) -> Option<String> {
+    pick_file(owner, t("Pictures"), if icon { "*.svg;*.png;*.webp;*.jpg;*.jpeg;*.bmp" } else { "*.jpg;*.jpeg;*.png;*.webp;*.bmp" }, None)
+}
+
+/// Asks for a file of these kinds, or with a name to start with where one goes.
+fn pick_file(owner: HWND, what: &str, kinds: &str, save_as: Option<&str>) -> Option<String> {
     let mut file = [0u16; 1024];
-    let kinds = if icon { "*.svg;*.png;*.webp;*.jpg;*.jpeg;*.bmp" } else { "*.jpg;*.jpeg;*.png;*.webp;*.bmp" };
-    let filter: Vec<u16> = format!("Pictures\0{kinds}\0\0").encode_utf16().collect();
+    let filter: Vec<u16> = format!("{what}\0{kinds}\0\0").encode_utf16().collect();
+    if let Some(name) = save_as {
+        file.iter_mut().zip(name.encode_utf16().take(200)).for_each(|(to, c)| *to = c);
+    }
     let mut o = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
         lpstrFilter: PCWSTR(filter.as_ptr()),
         lpstrFile: PWSTR(file.as_mut_ptr()),
         nMaxFile: 1024,
-        Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+        lpstrDefExt: if save_as.is_some() { w!("json") } else { PCWSTR::null() },
+        Flags: OFN_NOCHANGEDIR | if save_as.is_some() { OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY } else { OFN_FILEMUSTEXIST },
         ..Default::default()
     };
-    unsafe { GetOpenFileNameW(&mut o).as_bool().then(|| PCWSTR(file.as_ptr()).to_string().ok()).flatten() }
+    unsafe { if save_as.is_some() { GetSaveFileNameW(&mut o) } else { GetOpenFileNameW(&mut o) }.as_bool().then(|| PCWSTR(file.as_ptr()).to_string().ok()).flatten() }
 }
 
 // ---------------------------------------------------------------- the window
@@ -1082,6 +1090,18 @@ fn act(win: &mut Window, hwnd: HWND) {
                 WindowAction::PickIcon => {
                     if let Some(f) = pick_picture(hwnd, true) {
                         win.app.take_icon(f);
+                    }
+                }
+                WindowAction::PickConfig => {
+                    if let Some(f) = pick_file(hwnd, t("Configs"), "*.json", None) {
+                        win.app.import_config(f);
+                    }
+                }
+                WindowAction::SaveConfig => {
+                    let name = win.app.config_out.as_ref().map(|c| c.0.clone()).unwrap_or_default();
+                    match pick_file(hwnd, t("Configs"), "*.json", Some(&name)) {
+                        Some(f) => win.app.write_config(&f),
+                        None => win.app.config_out = None,
                     }
                 }
                 WindowAction::PickMix => {

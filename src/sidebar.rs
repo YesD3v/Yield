@@ -261,7 +261,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect, open: f32) {
 /// Everything on that page that "Start over" puts back.
 fn looks(s: &Settings) -> impl PartialEq + '_ {
     let logo = (&s.logo, s.logo_size, s.logo_detail, &s.logo_fill, &s.logo_color, &s.logo_colors, &s.logo_fade_from, &s.logo_fade_to, s.logo_fade_rest, &s.logo_fade_way, s.logo_fade_middle);
-    ((&s.icon_set, &s.sidebar_icons, &s.player_icons), logo)
+    ((&s.icon_set, &s.sidebar_icons, &s.player_icons, &s.control_icons), logo)
 }
 
 /// How big and how thick the icons in one place are.
@@ -369,8 +369,23 @@ pub fn icons_page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         hit |= editor(app, ui, r, &mut s, e);
     }
 
-    // The same for the two places they're in.
+    // The same for the two places they're in, and between them the ones that play.
     for player in [false, true] {
+        if player {
+            r.label(ui, "Player buttons");
+            r.card(ui);
+            let b = rect(r.x() + 19.0, r.y() + 13.0, r.w() - 38.0, 58.0);
+            ui.g.push_round(b, 13.0, 1.0);
+            ground(app, ui, b);
+            crate::bar::strip(app, ui, b);
+            ui.g.pop_layer();
+            ui.g.edge(b, 13.0, 1.0, ui.p.text.alpha(0.12));
+            r.go(84.0);
+            r.line(ui, 16.0);
+            let look = &mut s.control_icons;
+            hit |= r.slide(ui, &icons::GRID, "Icon size", "Shuffle, back, play, next, repeat and the heart", &mut look.size, icon_sets::SIZES, |v| format!("{v:.0}%"));
+            hit |= r.slide(ui, &icons::EDIT, "Icon thickness", "", &mut look.weight, icon_sets::THICK, |v| format!("{v:.0}%"));
+        }
         r.label(ui, if player { "Buttons at the bottom right" } else { "Buttons in the sidebar" });
         r.card(ui);
         strip(app, ui, rect(r.x() + 19.0, r.y() + 13.0, r.w() - 38.0, 58.0), &s, player);
@@ -398,7 +413,7 @@ pub fn icons_page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     if r.only(ui, changed).sure(ui, &icons::UNDO, "Start over", "Everything here goes back to how it came. Your own icon sets stay", (Some(&icons::UNDO), "Reset"), "Sure?") {
         let d = came;
         s = Settings {
-            icon_set: d.icon_set, sidebar_icons: d.sidebar_icons, player_icons: d.player_icons,
+            icon_set: d.icon_set, sidebar_icons: d.sidebar_icons, player_icons: d.player_icons, control_icons: d.control_icons,
             logo: d.logo, logo_size: d.logo_size, logo_detail: d.logo_detail, logo_fill: d.logo_fill, logo_color: d.logo_color, logo_colors: d.logo_colors,
             logo_fade_from: d.logo_fade_from, logo_fade_to: d.logo_fade_to, logo_fade_rest: d.logo_fade_rest, logo_fade_way: d.logo_fade_way, logo_fade_middle: d.logo_fade_middle,
             ..s

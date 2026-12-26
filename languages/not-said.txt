@@ -91,3 +91,9 @@ Super
 Yield.AppImage
 Fold
 Mini
+String::is_empty
+BTreeMap::is_empty
+IconSet
+ThemeId
+Main
+Second

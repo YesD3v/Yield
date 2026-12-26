@@ -722,6 +722,27 @@ impl Gfx {
         });
     }
 
+    /// Fills all of `r` with a picture, cut to fit, and as soft as `sigma` (in points of the window). `bars` is how much of
+    /// its height is left out, at the top and at the bottom.
+    pub fn image_blurred(&mut self, img: &Image, r: Rect, bars: f32, sigma: f32, opacity: f32) {
+        let s = (r.w / img.w).max(r.h / (img.h * (1.0 - 2.0 * bars)));
+        self.push_opacity(r, opacity);
+        if sigma / s < 0.15 {
+            self.image(img, rect(r.x + (r.w - img.w * s) / 2.0, r.y + (r.h - img.h * s) / 2.0, img.w * s, img.h * s), 0.0, 1.0);
+            return self.pop_layer();
+        }
+        self.push_move(Matrix3x2 { m11: s, m12: 0.0, m21: 0.0, m22: s, m31: r.x + (r.w - img.w * s) / 2.0, m32: r.y + (r.h - img.h * s) / 2.0 });
+        self.set_blur(&img.bitmap, sigma / s, true);
+        unsafe {
+            if let Ok(out) = self.blur.GetOutput() {
+                self.ctx.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            }
+            self.blur.SetInput(0, None, false);
+        }
+        self.pop_move();
+        self.pop_layer();
+    }
+
     /// Stretched over everything, as smooth as can be (a tiny picture, as a background).
     pub fn image_smooth(&self, img: &Image, r: Rect, opacity: f32) {
         unsafe { self.ctx.DrawBitmap(&img.bitmap, Some(&r.d2d()), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) };

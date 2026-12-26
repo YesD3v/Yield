@@ -98,6 +98,12 @@ pub struct Settings {
     /// How its icons look, and the ones next to the player.
     pub sidebar_icons: IconLook,
     pub player_icons: IconLook,
+    /// The same for play and the ones around it, and the heart: only their size and thickness.
+    pub control_icons: IconLook,
+    /// The player bar: how big it is in percent, how thick its line is, and whether it's all one progress bar instead.
+    pub bar_size: f64,
+    pub bar_line: f64,
+    pub bar_fills: bool,
     pub icon_set: String,
     /// How Yield's logo above it is drawn, and how big, in percent.
     pub logo: String,
@@ -155,6 +161,9 @@ pub struct Settings {
     /// How big the song is there, with its cover and controls, in percent of the most there's room for.
     pub cinema_cover: f64,
     pub cinema_bar_seconds: f64,
+    /// The song's video behind it all, and how soft that is, in percent.
+    pub cinema_video: bool,
+    pub cinema_video_blur: f64,
     pub translate_lyrics: bool,
     pub translate_to: String,
     // the rest
@@ -295,6 +304,10 @@ impl Default for Settings {
             sidebar_width: 72.0,
             sidebar_icons: IconLook::default(),
             player_icons: IconLook::default(),
+            control_icons: IconLook::default(),
+            bar_size: 100.0,
+            bar_line: 4.0,
+            bar_fills: false,
             icon_set: s("yield"),
             logo: s("plain"),
             logo_size: 100.0,
@@ -318,7 +331,7 @@ impl Default for Settings {
             language: s("windows"),
             backdrop_tint: 50.0,
             backdrop_brightness: 50.0,
-            home_visual: s("circle"),
+            home_visual: s("wave"),
             playing_mark: s("wave"),
             audio_quality: s("normal"),
             speed: 1.0,
@@ -340,6 +353,8 @@ impl Default for Settings {
             cinema_bar_hides: true,
             cinema_cover: 75.0,
             cinema_bar_seconds: 2.5,
+            cinema_video: true,
+            cinema_video_blur: 15.0,
             translate_lyrics: false,
             translate_to: s("en"),
             recent_searches: vec![],
@@ -426,6 +441,9 @@ impl Settings {
     /// What 2026.12.25 kept differently: a logo written in letters, and one "dynamic", where it depended on the place
     /// which of the cover's colors that was.
     pub fn from_before(&mut self) {
+        if self.home_visual == "circle" {
+            self.home_visual = "wave".into(); // there was a ring once
+        }
         if self.logo == "ascii" {
             self.logo = "plain".into();
         }
@@ -913,6 +931,13 @@ pub struct App {
     pub icon_edit: Option<IconEdit>,
     pub color_edit: Option<ColorEdit>,
     pub logo_covers: crate::logo::Covers,
+    pub video: crate::video::Video,
+    /// The configs, the name that's typed for the next one, one on its way into a file (what that's called, and what's in
+    /// it), and which of them are what's on (with the settings that was found out for).
+    pub configs: crate::config::Configs,
+    pub config_name: Edit,
+    pub config_out: Option<(String, String)>,
+    pub config_seen: (String, Vec<bool>),
     /// The sound for every song, while one with its own plays (the settings hold that one's, then).
     pub missing: Vec<Missing>,
     pub doubtful: Vec<Doubtful>,
@@ -969,6 +994,9 @@ pub enum WindowAction {
     PickCover,
     /// A file to make a button's icon out of.
     PickIcon,
+    /// A config to read, and where the one in `config_out` goes.
+    PickConfig,
+    SaveConfig,
     /// The picture for every mix; music files or a folder of them; the keys to listen for; the window itself.
     PickMix,
     /// Another folder for the storage; starting again.
@@ -1098,6 +1126,11 @@ impl App {
             icon_edit: None,
             color_edit: None,
             logo_covers: Default::default(),
+            video: Default::default(),
+            configs: crate::config::load(),
+            config_name: Default::default(),
+            config_out: None,
+            config_seen: Default::default(),
             missing: store::load("missing-songs.json"),
             doubtful: vec![],
             review_out: None,
@@ -1210,11 +1243,35 @@ impl App {
     }
 
     fn write_settings(&self) {
+        store::save("settings.json", &self.usual_settings());
+    }
+
+    /// The settings without what's only for the song that's playing.
+    pub fn usual_settings(&self) -> Settings {
         let mut set = self.set.clone();
         if let Some(u) = &self.usual {
             set.take_sound(u.clone());
         }
-        store::save("settings.json", &set);
+        set
+    }
+
+    /// Other settings all at once. A song with a sound of its own keeps it.
+    pub fn take_settings(&mut self, new: Settings) {
+        let picks = |s: &Settings| serde_json::to_string(&s.taste).unwrap_or_default();
+        if picks(&self.set) != picks(&new) {
+            self.taste_changed = Some(Instant::now());
+        }
+        let own = self.usual.is_some().then(|| self.set.sound());
+        self.set = new;
+        if let Some(own) = own {
+            self.usual = Some(self.set.sound());
+            self.set.take_sound(own);
+        }
+        (self.icon_edit, self.color_edit, self.theme_edit) = (None, None, None);
+        self.apply_sound();
+        self.mini_changed = true;
+        self.actions.push(WindowAction::Keys);
+        self.reload_look();
     }
 
     // ---------------------------------------------------------------- offline, storage

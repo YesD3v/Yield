@@ -59,6 +59,7 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
             "silent" => app.current = None,
             // Another song, without playing it.
             "song" => app.current = app.every_song().into_iter().find(|s| s.title.contains(with)),
+            "find" => app.current = crate::ytm::search_songs(with).ok().and_then(|s| s.into_iter().next()),
             "new" => app.edit_playlist(None, vec![]),
             "edit" => {
                 let id = app.playlists.iter().find(|p| p.name.contains(with)).map(|p| p.id.clone());
@@ -231,6 +232,14 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                     app.take_icon(path.into());
                 }
             }
+            // A config from a file, and the one that would be exported now into one: "export=C:/night.json,Night".
+            "import" => app.import_config(with.into()),
+            "export" => {
+                let (path, name) = with.split_once(',').unwrap_or((with, "Test"));
+                app.export_config_as(name);
+                app.actions.clear();
+                app.write_config(path);
+            }
             "key" => {
                 if let Some(c) = crate::keys::Chord::parse(with) {
                     crate::keys::shortcut(&mut app, &mut ui, c);
@@ -247,6 +256,15 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                 ui.mouse_down(false);
                 ui.mouse_up();
             }
+            // This many seconds, whether anything moves or not.
+            "watch" => {
+                let since = Instant::now();
+                while since.elapsed().as_secs_f64() < with.parse().unwrap_or(3.0) {
+                    last = frames(&mut app, &mut ui, &mut stage, Duration::from_millis(60)).or(last);
+                }
+            }
+            // The second click of a double one, held until "up".
+            "twice" => ui.mouse_down(true),
             "right" => ui.right_click(),
             "wheel" => ui.turn_wheel(0.0, with.parse().unwrap_or(0.0)),
             _ => eprintln!("what's {what}?"),

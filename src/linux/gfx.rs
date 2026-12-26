@@ -663,6 +663,23 @@ impl Gfx {
         self.picture(&img.image, m, opacity, |c, p| { if radius > 0.0 { c.draw_rrect(rounded(r, radius), p) } else { c.draw_rect(area(&r), p) }; });
     }
 
+    /// Fills all of `r` with a picture, cut to fit, and as soft as `sigma` (in points of the window). `bars` is how much of
+    /// its height is left out, at the top and at the bottom.
+    pub fn image_blurred(&mut self, img: &Image, r: Rect, bars: f32, sigma: f32, opacity: f32) {
+        let s = (r.w / img.w).max(r.h / (img.h * (1.0 - 2.0 * bars)));
+        self.push_opacity(r, opacity);
+        if sigma / s < 0.15 {
+            self.image(img, rect(r.x + (r.w - img.w * s) / 2.0, r.y + (r.h - img.h * s) / 2.0, img.w * s, img.h * s), 0.0, 1.0);
+            return self.pop_layer();
+        }
+        self.push_move(Matrix3x2 { m11: s, m12: 0.0, m21: 0.0, m22: s, m31: r.x + (r.w - img.w * s) / 2.0, m32: r.y + (r.h - img.h * s) / 2.0 });
+        let mut p = Paint::default();
+        p.set_image_filter(image_filters::blur((sigma / s, sigma / s), TileMode::Clamp, None, None));
+        self.canvas().draw_image_with_sampling_options(&img.image, (0.0, 0.0), SMOOTH, Some(&p));
+        self.pop_move();
+        self.pop_layer();
+    }
+
     /// Stretched over everything, as smooth as can be (a tiny picture, as a background).
     pub fn image_smooth(&self, img: &Image, r: Rect, opacity: f32) {
         self.canvas().draw_image_rect_with_sampling_options(&img.image, None, area(&r), CubicResampler::mitchell(), &paint(Color::rgb(0.0, 0.0, 0.0).alpha(opacity)));

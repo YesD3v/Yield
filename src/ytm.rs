@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 const SONGS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA==";
+const VIDEOS: &str = "EgWKAQIQAWoKEAkQBRAKEAMQBA==";
 const ARTISTS: &str = "EgWKAQIgAWoKEAkQBRAKEAMQBA==";
 const ALBUMS: &str = "EgWKAQIYAWoKEAkQBRAKEAMQBA==";
 const FEATURED: &str = "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ=";
@@ -312,6 +313,25 @@ fn search_raw(query: &str, filter: &str) -> Result<Value> {
 pub fn search_songs(query: &str) -> Result<Vec<Song>> {
     let v = search_raw(query, SONGS)?;
     Ok(find_all(&v, "musicResponsiveListItemRenderer").into_iter().filter_map(|n| to_track("musicResponsiveListItemRenderer", n, &Around::default())).take(30).map(Arc::new).collect())
+}
+
+/// Official music videos: what they're called, by whom, and how long.
+pub fn search_official(query: &str) -> Result<Vec<crate::yt::Candidate>> {
+    let v = search_raw(query, VIDEOS)?;
+    Ok(find_all(&v, "musicResponsiveListItemRenderer").into_iter().filter_map(|n| {
+        find(n, "musicVideoType").filter(|k| *k == "MUSIC_VIDEO_TYPE_OMV")?;
+        let column = |i: usize| &n["flexColumns"][i]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"];
+        let about: Vec<String> = segments(column(1)).iter().map(|s| joined(s)).collect();
+        Some(crate::yt::Candidate {
+            id: n["playlistItemData"]["videoId"].as_str()?.into(),
+            title: column(0)[0]["text"].as_str()?.into(),
+            artists: about.first().cloned().unwrap_or_default(),
+            duration: about.last().and_then(|d| duration(d)).unwrap_or(0.0),
+            explicit: None,
+            music: false,
+            image: None,
+        })
+    }).take(12).collect())
 }
 
 fn search_tiles(query: &str, filter: &str, kind: TileKind, max: usize) -> Vec<Tile> {

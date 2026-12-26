@@ -351,6 +351,17 @@ impl Stream {
     }
 }
 
+/// One of the pictures' files of a video, without sound, in pieces of a few seconds.
+#[derive(Clone, Debug)]
+pub struct Moving {
+    pub url: String,
+    pub height: u64,
+    pub length: u64,
+    pub seconds: f64,
+    /// Where the list of its pieces ends in the file.
+    pub index: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Quality {
     High = 0,
@@ -369,6 +380,8 @@ pub struct YouTube {
     visitor: Mutex<Option<String>>,
     streams: Once<String, Vec<Stream>>,
     quick: Once<String, Option<Stream>>,
+    /// The pictures of the videos in `streams`.
+    moving: Mutex<HashMap<String, Vec<Moving>>>,
     buffers: Once<String, Arc<Buffer>>,
     matching: Once<String, String>,
     matches: Mutex<HashMap<String, String>>,
@@ -385,6 +398,7 @@ pub static YT: LazyLock<YouTube> = LazyLock::new(|| YouTube {
     visitor: Mutex::new(None),
     streams: Once::new(Duration::from_secs(4 * 3600)),
     quick: Once::new(Duration::from_secs(3600)),
+    moving: Mutex::new(HashMap::new()),
     buffers: Once::new(Duration::from_secs(24 * 3600)),
     matching: Once::new(Duration::from_secs(1)),
     matches: Mutex::new(store::load("matches-v4.json")),
@@ -407,6 +421,11 @@ impl YouTube {
             self.quick.clear();
             self.buffers.clear();
         }
+    }
+
+    /// Whether as little as possible should be downloaded.
+    pub fn saves(&self) -> bool {
+        self.quality.load(Ordering::Relaxed) == Quality::Saver as usize
     }
 
     pub fn loudness_of(&self, id: &str) -> Option<f64> {
@@ -468,6 +487,89 @@ impl YouTube {
         formats.into_iter().flatten().filter_map(read).collect()
     }
 
+    /// The files with H.264 in them: every system can read that.
+    fn read_moving(v: &Value) -> Vec<Moving> {
+        let read = |f: &Value| {
+            let mime = text(f, "/mimeType").filter(|m| m.starts_with("video/mp4") && m.contains("avc1"))?;
+            debug_assert!(!mime.is_empty());
+            Some(Moving {
+                url: text(f, "/url")?.into(),
+                height: f["height"].as_u64()?,
+                length: text(f, "/contentLength")?.parse().ok()?,
+                seconds: text(f, "/approxDurationMs").and_then(|s| s.parse::<f64>().ok())? / 1000.0,
+                index: text(f, "/indexRange/end")?.parse().ok()?,
+            })
+        };
+        v.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array).into_iter().flatten().filter_map(read).collect()
+    }
+
+    /// The pictures of a video, at addresses that work.
+    pub fn moving(&self, id: &str) -> Result<Vec<Moving>> {
+        self.streams(id)?;
+        if let Some(m) = self.moving.lock().unwrap().get(id) {
+            return Ok(m.clone());
+        }
+        self.streams.forget(&id.to_string());
+        self.streams(id)?;
+        Ok(self.moving.lock().unwrap().get(id).cloned().unwrap_or_default())
+    }
+
+    /// Whether anything moves in a video: a cover that's shown all along takes next to nothing.
+    pub fn moves(&self, id: &str) -> Result<bool> {
+        let all = self.moving(id)?;
+        let small = all.iter().filter(|m| m.height >= 240).min_by_key(|m| m.height);
+        Ok(small.is_some_and(|m| m.seconds > 20.0 && m.length as f64 * 8.0 / m.seconds > m.height as f64 * 260.0))
+    }
+
+    /// The addresses of a video don't work any more.
+    pub fn forget(&self, id: &str) {
+        self.streams.forget(&id.to_string());
+        self.moving.lock().unwrap().remove(id);
+    }
+
+    /// Some of a file, from one byte up to another.
+    pub fn piece(&self, url: &str, from: u64, to: u64) -> Result<Vec<u8>> {
+        net::allowed()?;
+        let mut resp = AGENT.get(url).header("User-Agent", LOOKUP_AGENT).header("Range", format!("bytes={from}-{to}")).call()?;
+        let status = resp.status().as_u16();
+        if status != 206 {
+            return Err(Error::Status(status));
+        }
+        let want = (to - from + 1) as usize;
+        let mut out = Vec::with_capacity(want);
+        resp.body_mut().as_reader().take(want as u64).read_to_end(&mut out)?;
+        if out.len() < want { Err(Error::Down("only some of it came".into())) } else { Ok(out) }
+    }
+
+    /// What's heard in a video, in its smallest file.
+    pub fn sound_of(&self, id: &str) -> Result<Source> {
+        let all = self.streams(id)?;
+        // (Not the very smallest ones, which are made in a way of their own that can't be read here.)
+        let s = all.iter().filter(|s| s.itag == 140 || matches!(s.itag, 249..=251) && *crate::opus::AVAILABLE).min_by_key(|s| s.length).ok_or(Error::Other("no audio for this video".into()))?;
+        let song = Buffer::into_file(id, s.length, s.extension(), s.seconds, None);
+        self.fetch(&s.url, &song, s.length, LOOKUP_AGENT)?;
+        Ok(Source::Memory(song))
+    }
+
+    /// Official videos that say they're of this song, the likeliest first.
+    pub fn official_videos(&self, t: &Track) -> Result<Vec<Candidate>> {
+        let title = clean_title(&t.title);
+        let said = t.title.to_lowercase();
+        let mut out: Vec<(Candidate, f64)> = vec![];
+        for (n, c) in ytm::search_official(&format!("{} {title}", t.primary_artist()))?.into_iter().enumerate() {
+            if !c.is_song(t, &title) {
+                continue;
+            }
+            let has = |w: &str| c.title.to_lowercase().contains(w) && !said.contains(w);
+            let mut score = -(n as f64) - 20.0 * UNWANTED.iter().filter(|w| has(w)).count() as f64;
+            // (These show words or a picture, but better one of those than nothing.)
+            score -= 8.0 * ["lyric", "audio", "visuali", "behind the scenes", "teaser", "trailer", "making of"].iter().filter(|w| has(w)).count() as f64;
+            out.push((c, score));
+        }
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        Ok(out.into_iter().filter(|c| c.1 > -30.0).map(|c| c.0).collect())
+    }
+
     /// The file for the chosen quality.
     fn pick(&self, all: &[Stream]) -> Option<Stream> {
         let opus = all.iter().filter(|s| !s.mp4 && matches!(s.itag, 249..=251));
@@ -505,6 +607,11 @@ impl YouTube {
                     if n > 1 {
                         store::log(&format!("youtube: {id}: visitor {n} was accepted"));
                     }
+                    let mut moving = self.moving.lock().unwrap();
+                    if moving.len() > 40 {
+                        moving.clear();
+                    }
+                    moving.insert(id.into(), Self::read_moving(&answer));
                     return Ok(audio);
                 }
             } else if status == "LOGIN_REQUIRED" && reason.to_lowercase().contains("age") {
