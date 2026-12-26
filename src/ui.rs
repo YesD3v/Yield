@@ -865,6 +865,11 @@ impl Ui {
     /// An icon that turns into the next one when it changes: the old one shrinks away while the new one grows out of it.
     /// Speakers and check marks do it in their own way.
     pub fn morph(&mut self, i: Id, icon: &Icon, r: Rect, size: f32, c: Color) {
+        self.morph_of(i, icon, r, (size, 1.0), c);
+    }
+
+    /// The same with lines that are thicker, or thinner.
+    pub fn morph_of(&mut self, i: Id, icon: &Icon, r: Rect, (size, thick): (f32, f32), c: Color) {
         if [icons::VOLUME, icons::VOLUME_LOW, icons::MUTED].contains(icon) {
             return crate::marks::speaker(self, i, r, size, if *icon == icons::MUTED { 0 } else if *icon == icons::VOLUME_LOW { 1 } else { 2 }, c);
         }
@@ -880,7 +885,7 @@ impl Ui {
         }
         let (old, t) = (s.0, ((now - s.2) / LONG) as f32);
         if t >= 1.0 {
-            return self.g.icon(icon, r, size, c);
+            return self.glyph(icon, r, size, c, thick);
         }
         self.busy = true;
         // An outline that fills up stays where it is.
@@ -890,7 +895,7 @@ impl Ui {
         if gone < 1.0 {
             self.g.push_move(scaled(if same { 1.0 } else { 1.0 - 0.5 * gone }, x, y));
             self.g.push_move(turned(if same { 0.0 } else { 40.0 * gone }, x, y));
-            self.g.icon(&old, r, size, c.fade(1.0 - gone));
+            self.glyph(&old, r, size, c.fade(1.0 - gone), thick);
             self.g.pop_move();
             self.g.pop_move();
         }
@@ -902,9 +907,13 @@ impl Ui {
         let back = 1.0 - u * u * ((over + 1.0) * u - over); // a little too far, and back
         self.g.push_move(scaled(if same { 1.0 } else { 0.5 + 0.5 * back }, x, y));
         self.g.push_move(turned(if same { 0.0 } else { -40.0 * (1.0 - ease_out(come)) }, x, y));
-        self.g.icon(icon, r, size, c.fade(ease_out(come)));
+        self.glyph(icon, r, size, c.fade(ease_out(come)), thick);
         self.g.pop_move();
         self.g.pop_move();
+    }
+
+    fn glyph(&mut self, icon: &Icon, r: Rect, size: f32, c: Color, thick: f32) {
+        if thick == 1.0 { self.g.icon(icon, r, size, c) } else { crate::icon_sets::yields(self, icon, r, size, c, 0.0, thick) }
     }
 
     /// How far the pointer is on something drawn before, for what goes on top of it.
@@ -918,13 +927,20 @@ impl Ui {
     }
 
     pub fn icon_button_in(&mut self, i: Id, icon: &Icon, r: Rect, size: f32, tip: &str, color: Color, radius: f32) -> bool {
+        self.button_with(i, r, tip, radius, |ui, h| {
+            let c = if color == ui.p.subtle { color.mix(ui.p.text, h) } else { color };
+            ui.morph(i ^ 0x1C0, icon, r, size, c);
+        })
+    }
+
+    /// A button with anything on it that moves along when it's pressed. `draw` gets how far the pointer is on it.
+    pub fn button_with(&mut self, i: Id, r: Rect, tip: &str, radius: f32, draw: impl FnOnce(&mut Ui, f32)) -> bool {
         let got = self.press(i, r);
         let h = self.glide(i, if got.hover { 1.0 } else { 0.0 }, if got.hover { 110.0 } else { 220.0 });
         let p = self.p;
         let moved = self.give(i, &got, r);
         if self.groups.last().is_some_and(|g| g.buttons) { self.light(i, r, radius, got.hover) } else { self.g.fill(r, radius, p.hover.fade(h)) }
-        let c = if color == p.subtle { p.subtle.mix(p.text, h) } else { color };
-        self.morph(i ^ 0x1C0, icon, r, size, c);
+        draw(self, h);
         if moved {
             self.g.pop_move();
         }

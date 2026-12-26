@@ -321,22 +321,22 @@ pub const THICK: (f64, f64, f64) = (40.0, 150.0, 5.0);
 /// A button with one: its colors, and whether it's open. `faint` is one that has nothing to show now.
 #[allow(clippy::too_many_arguments)]
 pub fn button(app: &mut App, ui: &mut Ui, i: crate::ui::Id, look: Look, r: Rect, (size, thick): (f32, f32), tip: &str, ink: Tone, on: bool, faint: bool) -> bool {
-    let c = if faint { ink.rest.fade(0.4) } else if on { ink.on } else { ink.rest };
     let radius = if r.h > 33.0 { 12.0 } else { 9.0 };
-    // (As they come they turn into each other when one changes.)
-    if let Look::Icon(icon) = look && thick == 1.0 && (ink.rest == ui.p.subtle || on) {
-        return ui.icon_button_in(i, icon, r, size, tip, c, radius);
-    }
-    let c = if on || faint { c } else { ink.rest.mix(ink.over, ui.lit(i)) };
-    let hit = ui.icon_button_in(i, &icons::NOTHING, r, size, tip, c, radius);
-    draw_now(app, ui, look, r, size, c, 0.0, thick);
-    hit
+    ui.button_with(i, r, tip, radius, |ui, h| {
+        let c = if faint { ink.rest.fade(0.4) } else if on { ink.on } else { ink.rest.mix(ink.over, h) };
+        match look {
+            // (These turn into each other when one changes.)
+            Look::Icon(icon) => ui.morph_of(i ^ 0x1C0, icon, r, (size, thick), c),
+            _ => draw_now(app, ui, look, r, size, c, 0.0, thick),
+        }
+    })
 }
 
 /// One of Yield's own icons.
-fn yields(ui: &mut Ui, i: &Icon, r: Rect, size: f32, c: Color, bold: f32, thick: f32) {
+pub fn yields(ui: &mut Ui, i: &Icon, r: Rect, size: f32, c: Color, bold: f32, thick: f32) {
     // (With a filled shape and a line, a see-through color would be twice as strong where they meet.)
-    if thick == 1.0 && i.fill.is_empty() {
+    // (And letters of an icon font have no lines.)
+    if thick == 1.0 && i.fill.is_empty() || i.fill.starts_with('#') {
         return ui.g.icon_bold(i, r, size, c, bold);
     }
     let pen = i.weight.max(1.45 / (size * 1.25 / 24.0)) + bold;
@@ -353,13 +353,10 @@ fn yields(ui: &mut Ui, i: &Icon, r: Rect, size: f32, c: Color, bold: f32, thick:
 
 /// A round button with one of Yield's own icons, lit up when it's `on`: how big it is, and how thick its lines are.
 pub fn round_button(ui: &mut Ui, i: crate::ui::Id, icon: &Icon, r: Rect, (size, thick): (f32, f32), tip: &str, on: bool) -> bool {
-    if thick == 1.0 {
-        return ui.icon_button(i, icon, r, size, tip, on);
-    }
-    let hit = ui.icon_button(i, &icons::NOTHING, r, size, tip, on);
-    let c = if on { ui.p.accent } else { ui.p.subtle.mix(ui.p.text, ui.lit(i)) };
-    yields(ui, icon, r, size, c, 0.0, thick);
-    hit
+    ui.button_with(i, r, tip, r.h / 2.0, |ui, h| {
+        let c = if on { ui.p.accent } else { ui.p.subtle.mix(ui.p.text, h) };
+        ui.morph_of(i ^ 0x1C0, icon, r, (size, thick), c);
+    })
 }
 
 /// Draws one in the middle of `r`, as big as an icon of this size, the way it comes. `bold` makes Yield's own a little
