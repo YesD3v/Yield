@@ -19,7 +19,7 @@ const COMMUNITY: &str = "EgeKAQQoAEABagoQCRAFEAoQAxAE";
 
 pub fn post(endpoint: &str, mut body: Value) -> Result<Value> {
     body["context"] = json!({"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": "en", "gl": "US"}});
-    net::post_json(&format!("https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"), &body, &[("Origin", "https://music.youtube.com")])
+    net::youtube("music.youtube.com", endpoint, &body, &[("Origin", "https://music.youtube.com")])
 }
 
 fn browse_raw(id: &str, params: Option<&str>) -> Result<Value> {

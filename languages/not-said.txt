@@ -48,7 +48,7 @@ ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_
 EgeKAQQoAEABagoQCRAFEAoQAxAE
 FEmusic_moods_and_genres
 FEmusic_charts
-YouTube refused every visitor
+YouTube refused ({s})
 YouTube's visitor data looks different
 Discord closed the connection
 Slow Tide

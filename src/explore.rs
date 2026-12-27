@@ -50,9 +50,9 @@ pub struct Spot {
 #[derive(Default)]
 pub struct Explore {
     data: Option<Data>,
-    pub spotlight: Vec<Spot>,
+    pub spotlight: Shared<Vec<Spot>>,
     pub spot: usize,
-    pub rows: Vec<Section>,
+    pub rows: Shared<Vec<Section>>,
     pub busy: bool,
     pub failed: bool,
     pub hot_id: String,
@@ -263,7 +263,7 @@ impl App {
         best.sort_by(|a, b| fit(b).total_cmp(&fit(a)));
         let recent: Vec<&ChartAlbum> = best.iter().filter(|a| age(a) <= 75).copied().collect();
         let front: Vec<&ChartAlbum> = if recent.len() >= 3 { &recent } else { &best }.iter().take(6).copied().collect();
-        self.explore.spotlight = front.iter().map(|a| Spot { tile: a.tile(600, false), kind: t(&a.kind).into(), when: when(a.released), style: a.style.as_deref().map_or("", t).into() }).collect();
+        self.explore.spotlight = front.iter().map(|a| Spot { tile: a.tile(600, false), kind: t(&a.kind).into(), when: when(a.released), style: a.style.as_deref().map_or("", t).into() }).collect::<Vec<_>>().into();
         let place = country_name(&data.country);
         let mut rows = Vec::new();
         let mut row = |title: &str, subtitle: String, items: Vec<Tile>, double: bool| {
@@ -276,7 +276,7 @@ impl App {
         row("Top albums", tf("Most played in {0} right now", &[&t(place)]), data.albums.iter().map(|a| a.tile(300, false)).collect(), false);
         row("Top artists", tf("Most played in {0} right now", &[&t(place)]), data.artists.clone(), false);
         row("Moods & genres", String::new(), data.moods.clone(), true);
-        self.explore.rows = rows;
+        self.explore.rows = rows.into();
         self.explore.asked.clear();
         let mut options: Vec<&Hot> = LISTS.iter().collect();
         let share = |h: &Hot| shares.get(h.style).copied().unwrap_or(0.0);

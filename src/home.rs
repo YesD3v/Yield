@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 pub struct Home {
     /// The day it was made, counted from 1970.
     pub day: i64,
-    pub sections: Vec<Section>,
+    pub sections: Shared<Vec<Section>>,
     /// This year's releases by artists close to yours, for Explore.
     pub fresh: Vec<Tile>,
     /// The artists closest to yours that you don't play yet.
@@ -834,7 +834,7 @@ pub fn build(heard: &[Listen], liked: &[Song], library: &[Song], rules: &Taste, 
     }
     sections.retain(|s| !s.items.is_empty());
     home.similar = near.iter().take(80).map(|n| n.1.name.clone()).collect();
-    home.sections = sections;
+    home.sections = sections.into();
     artists.save();
     Ok(home)
 }

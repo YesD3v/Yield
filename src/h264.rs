@@ -3,8 +3,7 @@
 
 //! H.264, for the videos behind Cinema: decoded by Windows' own decoder.
 
-use crate::gfx::Pixels;
-use crate::video::to_bgra;
+use crate::video::Raw;
 use std::mem::ManuallyDrop;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::*;
@@ -87,7 +86,7 @@ impl H264 {
 
     /// The next picture that's ready, in the order they're shown: None if it needs more first. Only the ones `wanted` says
     /// yes to are made; of the others there's just when they'd be.
-    pub fn next(&mut self, wanted: impl Fn(f64) -> bool) -> Result<Option<(f64, Option<Pixels>)>> {
+    pub fn next(&mut self, wanted: impl Fn(f64) -> bool) -> Result<Option<(f64, Option<Raw>)>> {
         unsafe {
             loop {
                 self.output.SetCurrentLength(0)?;
@@ -115,7 +114,7 @@ impl H264 {
                 self.output.Lock(&mut from, None, Some(&mut n))?;
                 let all = std::slice::from_raw_parts(from as *const u8, n as usize);
                 let light = self.stride * self.rows;
-                let p = (all.len() >= light * 3 / 2).then(|| to_bgra(self.seen, (&all[..light], self.stride), (&all[light..], &all[light + 1..], self.stride, 2)));
+                let p = (all.len() >= light * 3 / 2).then(|| Raw::new(self.seen, (&all[..light], self.stride), (&all[light..], &all[light + 1..], self.stride, 2)));
                 self.output.Unlock()?;
                 return Ok(Some((at, p)));
             }

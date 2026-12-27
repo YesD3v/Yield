@@ -45,6 +45,12 @@ pub trait Screen {
 /// What a window is drawn on.
 pub struct Surface(Box<dyn Screen>);
 
+#[cfg(windows)]
+impl Surface {
+    /// (Every frame is a whole one here.)
+    pub fn forget(&mut self) {}
+}
+
 /// What does the drawing: the graphics card, or nothing (then it's the processor).
 pub struct Device {
     pub card: Option<RefCell<DirectContext>>,

@@ -16,6 +16,7 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 /// be read back in, which can be heard on a PC that's short of memory.)
 pub fn give_back(quiet: bool) {
     unsafe {
+        crate::HEAP.tidy();
         if let Ok(h) = GetProcessHeap() {
             HeapCompact(h, HEAP_FLAGS(0));
         }
@@ -33,20 +34,20 @@ pub fn tidy() {
     if SOON.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(2));
+    crate::care::later(Duration::from_secs(2), || {
         SOON.store(false, Ordering::SeqCst);
         compact();
     });
 }
 
-/// The heap gives back what's free in it.
+/// The heaps give back what's free in them: Yield's own, and the one that Windows' libraries share.
 fn compact() {
     #[repr(C)]
     struct Optimize {
         version: u32,
         flags: u32,
     }
+    crate::HEAP.tidy();
     let how = Optimize { version: 1, flags: 0 };
     unsafe {
         let _ = HeapSetInformation(None, HeapOptimizeResources, Some(&how as *const _ as _), size_of::<Optimize>());
@@ -99,8 +100,10 @@ fn sweep() {
     let (mut at, mut m) = (0usize, MEMORY_BASIC_INFORMATION::default());
     while unsafe { VirtualQuery(Some(at as _), &mut m, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0 {
         let (start, end) = (m.BaseAddress as usize, m.BaseAddress as usize + m.RegionSize);
-        // (Programs and libraries themselves are shared with everyone who uses them: that isn't ours to count.)
-        if m.State == MEM_COMMIT && (m.Type == MEM_PRIVATE || m.Type == MEM_IMAGE) && m.Protect.0 & writable != 0 && m.Protect.0 & PAGE_GUARD.0 == 0 {
+        // (Programs and libraries themselves are shared with everyone who uses them, but each has pages that were filled in
+        // for Yield alone while it was loaded, and only read since: where everything is that it calls elsewhere.)
+        let ours = m.Protect.0 & writable != 0 && (m.Type == MEM_PRIVATE || m.Type == MEM_IMAGE) || m.Protect == PAGE_READONLY && m.Type == MEM_IMAGE;
+        if m.State == MEM_COMMIT && ours && m.Protect.0 & PAGE_GUARD.0 == 0 {
             for slice in (start..end).step_by(SLICE * PAGE) {
                 if lift(slice, ((end - slice) / PAGE).min(SLICE)) {
                     std::thread::sleep(Duration::from_millis(4));

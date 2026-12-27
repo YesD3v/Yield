@@ -18,7 +18,13 @@ struct News {
     fixed: &'static [&'static str],
 }
 
-const ALL: [News; 6] = [
+const ALL: [News; 7] = [
+    News {
+        version: "2026.12.27.3",
+        added: &[],
+        changes: &["Needs much less memory, with your own fonts too", "Less work for your processor while music plays"],
+        fixed: &["Songs play again where YouTube refused them (error 403)"],
+    },
     News {
         version: "2026.12.27.2",
         added: &["Fonts: bring your own, or download one with a click", "A font, size and thickness for every kind of text"],

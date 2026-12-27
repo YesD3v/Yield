@@ -207,6 +207,7 @@ impl Font {
 }
 
 /// Pixels on their way there (blue, green, red, alpha; alpha multiplied in).
+#[derive(Default)]
 pub struct Pixels {
     pub data: Vec<u8>,
     pub w: u32,

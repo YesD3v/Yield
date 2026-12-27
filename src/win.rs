@@ -739,6 +739,12 @@ fn frame_mini() -> bool {
     more
 }
 
+/// The screen may not show what was drawn on it last (it was off, or is another one now): the next frame is a whole one,
+/// not only what changed.
+fn starts_over(msg: u32) -> bool {
+    matches!(msg, WM_PAINT | WM_ACTIVATE | WM_SHOWWINDOW | WM_DISPLAYCHANGE | WM_POWERBROADCAST | WM_DWMCOMPOSITIONCHANGED)
+}
+
 extern "system" fn on_mini(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let with = |f: &mut dyn FnMut(&mut App, &mut MiniWindow) -> Option<LRESULT>| {
         WINDOW.with(|s| match s.try_borrow_mut() {
@@ -752,6 +758,12 @@ extern "system" fn on_mini(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
     let at = (((lp.0 & 0xFFFF) as i16) as f32 / scale, (((lp.0 >> 16) & 0xFFFF) as i16) as f32 / scale);
     let zero = Some(LRESULT(0));
+    if starts_over(msg) {
+        with(&mut |_, m| {
+            m.surface.iter_mut().for_each(|s| s.forget());
+            None
+        });
+    }
     let done = match msg {
         WM_NCACTIVATE => Some(LRESULT(1)),
         WM_NCHITTEST => {
@@ -1465,6 +1477,12 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
     let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
     let at = (((lp.0 & 0xFFFF) as i16) as f32 / scale, (((lp.0 >> 16) & 0xFFFF) as i16) as f32 / scale);
     let zero = Some(LRESULT(0));
+    if starts_over(msg) {
+        with(&mut |w| {
+            w.surface.iter_mut().for_each(|s| s.forget());
+            None
+        });
+    }
     if msg == taskbar_ready() {
         // (Also after Explorer has started again: the buttons and the tray icon are gone then.)
         with(&mut |w| {

@@ -179,24 +179,45 @@ fn marked(d: &[u8], prefix: usize, out: &mut Vec<u8>) {
 /// The memory of pictures that were shown, for the next ones.
 static SPARE: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
-/// Brightness and colors to what's shown: `light` with how far apart its rows are; the two colors, the same for them, and
-/// how far apart two of their points are.
-pub fn to_bgra((w, h): (u32, u32), light: (&[u8], usize), (blue, red, row, step): (&[u8], &[u8], usize, usize)) -> Pixels {
-    let (wide, high) = (w as usize, h as usize);
-    let mut data = SPARE.lock().unwrap().pop().filter(|d| d.len() == wide * high * 4).unwrap_or_else(|| vec![255u8; wide * high * 4]);
-    // The colors of a row, one point of each for two of brightness.
-    let half = wide.div_ceil(2);
-    let (mut us, mut vs) = (vec![128u8; half + 8], vec![128u8; half + 8]);
-    for (y, out) in data.chunks_exact_mut(wide * 4).enumerate() {
-        let Some(l) = light.0.get(y * light.1..y * light.1 + wide) else { break };
-        if y % 2 == 0 {
-            let at = y / 2 * row;
-            let (Some(b), Some(r)) = (blue.get(at..), red.get(at..)) else { break };
-            us.iter_mut().zip(b.iter().step_by(step)).take(half).for_each(|(to, from)| *to = *from);
-            vs.iter_mut().zip(r.iter().step_by(step)).take(half).for_each(|(to, from)| *to = *from);
+/// A picture as videos have it: how bright each point is, and after that the two colors, one point of each for four of those.
+/// That's less than half of what it takes to show it, so they wait like this.
+pub struct Raw {
+    data: Vec<u8>,
+    w: usize,
+    h: usize,
+}
+
+impl Raw {
+    /// `light` comes with how far apart its rows are; the two colors with the same for them, and how far apart two of their
+    /// points are.
+    pub fn new((w, h): (u32, u32), light: (&[u8], usize), (blue, red, row, step): (&[u8], &[u8], usize, usize)) -> Raw {
+        let (w, h) = (w as usize, h as usize);
+        let (half, rows) = (w.div_ceil(2), h.div_ceil(2));
+        let long = w * h + 2 * half * rows;
+        let mut data = SPARE.lock().unwrap().pop().filter(|d| d.len() == long).unwrap_or_else(|| vec![128u8; long]);
+        let (bright, colors) = data.split_at_mut(w * h);
+        for (y, to) in bright.chunks_exact_mut(w).enumerate() {
+            if let Some(from) = light.0.get(y * light.1..y * light.1 + w) {
+                to.copy_from_slice(from);
+            }
         }
-        let done = quick(l, &us, &vs, out);
-        for x in done..wide {
+        let (us, vs) = colors.split_at_mut(half * rows);
+        for (all, from) in [(us, blue), (vs, red)] {
+            for (y, to) in all.chunks_exact_mut(half).enumerate() {
+                to.iter_mut().zip(from.get(y * row..).unwrap_or(&[]).iter().step_by(step)).for_each(|(to, from)| *to = *from);
+            }
+        }
+        Raw { data, w, h }
+    }
+
+    /// One row of it, as it's shown.
+    fn row(&self, y: usize, out: &mut [u8]) {
+        let (w, half) = (self.w, self.w.div_ceil(2));
+        let l = &self.data[y * w..(y + 1) * w];
+        let at = w * self.h + y / 2 * half;
+        let far = half * self.h.div_ceil(2);
+        let (us, vs) = (&self.data[at..at + half], &self.data[at + far..at + far + half]);
+        for x in quick(l, us, vs, out)..w {
             let (u, v) = (us[x / 2] as i32 - 128, vs[x / 2] as i32 - 128);
             let l = (l[x] as i32 - 16) * 298 + 128;
             let px = &mut out[x * 4..x * 4 + 4];
@@ -206,16 +227,24 @@ pub fn to_bgra((w, h): (u32, u32), light: (&[u8], usize), (blue, red, row, step)
             px[3] = 255;
         }
     }
-    Pixels { data, w, h }
+
+    /// All of it, as it's shown. (`to` is where the last one was.)
+    fn show(&self, to: &mut Pixels) {
+        (to.w, to.h) = (self.w as u32, self.h as u32);
+        to.data.resize(self.w * self.h * 4, 255);
+        to.data.chunks_exact_mut(self.w * 4).enumerate().for_each(|(y, out)| self.row(y, out));
+    }
 }
 
-fn give_back(p: Pixels) {
-    let mut all = SPARE.lock().unwrap();
-    if all.first().is_some_and(|a| a.len() != p.data.len()) {
-        all.clear();
-    }
-    if all.len() < 3 {
-        all.push(p.data);
+impl Drop for Raw {
+    fn drop(&mut self) {
+        let mut all = SPARE.lock().unwrap();
+        if all.first().is_some_and(|a| a.len() != self.data.len()) {
+            all.clear();
+        }
+        if all.len() < 2 {
+            all.push(std::mem::take(&mut self.data));
+        }
     }
 }
 
@@ -263,11 +292,15 @@ fn quick(_: &[u8], _: &[u8], _: &[u8], _: &mut [u8]) -> usize {
 }
 
 /// How much of a picture's height is a black bar at the top, and as much at the bottom. None if it's too dark to tell.
-fn bars(p: &Pixels) -> Option<f32> {
-    let (w, h) = (p.w as usize, p.h as usize);
-    let row = |y: usize| p.data[y * w * 4..(y + 1) * w * 4].chunks_exact(4).step_by(3).map(|c| c[0].max(c[1]).max(c[2]) as u32);
-    let middle = (h * 2 / 5..h * 3 / 5).step_by(4).map(|y| row(y).sum::<u32>() / row(y).count() as u32).max()?;
-    let black = |y: usize| row(y).filter(|v| *v > 26).count() * 100 < w / 3;
+fn bars(p: &Raw) -> Option<f32> {
+    let (w, h) = (p.w, p.h);
+    let row = |y: usize| {
+        let mut out = vec![0; w * 4];
+        p.row(y, &mut out);
+        out.chunks_exact(4).step_by(3).map(|c| c[0].max(c[1]).max(c[2]) as u32).collect::<Vec<_>>()
+    };
+    let middle = (h * 2 / 5..h * 3 / 5).step_by(4).map(|y| row(y)).map(|r| r.iter().sum::<u32>() / r.len() as u32).max()?;
+    let black = |y: usize| row(y).into_iter().filter(|v| *v > 26).count() * 100 < w / 3;
     let bar = (0..h / 4).find(|y| !black(*y) || !black(h - 1 - *y))?;
     (middle > 40).then(|| if bar < 4 { 0.0 } else { (bar + 1) as f32 / h as f32 })
 }
@@ -290,7 +323,7 @@ struct Want {
 struct Shared {
     want: Mutex<Want>,
     /// The next pictures, each with the moment of the song it's for.
-    ready: Mutex<VecDeque<(f64, Pixels)>>,
+    ready: Mutex<VecDeque<(f64, Raw)>>,
     /// The narrowest black bars seen so far.
     bars: Mutex<Option<f32>>,
     bell: Condvar,
@@ -514,6 +547,8 @@ pub struct Video {
     image: Option<(Image, f64)>,
     /// How bright it is, and that gliding along.
     light: (f32, f32),
+    /// Where they're made into what's shown.
+    shown: Pixels,
 }
 
 impl Drop for On {
@@ -548,6 +583,9 @@ impl Video {
                 if let Err(e) = run(&shared, &song) {
                     log(&format!("video: {}: {e}", song.title));
                 }
+                // Nothing of it stays, not even the memory of its pictures.
+                shared.ready.lock().unwrap().clear();
+                SPARE.lock().unwrap().clear();
             });
         }
         let Some(on) = &self.on else { return };
@@ -558,19 +596,17 @@ impl Video {
             let mut q = on.shared.ready.lock().unwrap();
             now = None;
             while q.front().is_some_and(|f| f.0 <= at + 0.004) {
-                if let Some((_, p)) = std::mem::replace(&mut now, q.pop_front()) {
-                    give_back(p); // its moment has passed already
-                }
+                now = q.pop_front(); // (the moment of one before it has passed already)
             }
             soon = q.front().map(|f| f.0 - at);
         }
         if let Some((t, p)) = now {
             on.shared.bell.notify_all();
-            self.light.0 = light(&p);
-            if let Some(i) = ui.g.upload(&p) {
+            p.show(&mut self.shown);
+            self.light.0 = light(&self.shown);
+            if let Some(i) = ui.g.upload(&self.shown) {
                 self.image = Some((i, t));
             }
-            give_back(p);
         }
         if playing {
             // (Without one that's ready, soon enough to see when there is.)
@@ -614,13 +650,19 @@ pub fn look_ahead(song: &Song) {
 mod tests {
     use super::*;
 
+    fn shown(r: Raw) -> Pixels {
+        let mut p = Pixels::default();
+        r.show(&mut p);
+        p
+    }
+
     #[test]
     fn colors_come_out_right() {
         // White, black, red, green and blue as they are in videos, both ways, and all sizes.
         for (y, u, v, want) in [(235u8, 128u8, 128u8, [255, 255, 255]), (16, 128, 128, [0, 0, 0]), (63, 102, 240, [0, 0, 255]), (173, 42, 26, [0, 255, 0]), (32, 240, 118, [255, 0, 0]), (126, 128, 128, [128, 128, 128])] {
             for w in [16usize, 17, 34, 40] {
                 let (l, both) = (vec![y; 64 * 4], [u, v].repeat(64 * 2));
-                let p = to_bgra((w as u32, 4), (&l, 64), (&both, &both[1..], 64, 2));
+                let p = shown(Raw::new((w as u32, 4), (&l, 64), (&both, &both[1..], 64, 2)));
                 assert_eq!(p.data.len(), w * 16);
                 for px in p.data.chunks_exact(4) {
                     assert!((0..3).all(|i| (px[i] as i32 - want[i] as i32).abs() <= 3) && px[3] == 255, "{y} {u} {v}, {w} wide: {px:?}");
@@ -630,9 +672,9 @@ mod tests {
         // Sixteen at a time is the same as one at a time.
         let any = |n: usize, by: usize| (0..n).map(|i| (i * by % 256) as u8).collect::<Vec<_>>();
         let (l, u, v) = (any(4096, 37), any(2048, 91), any(2048, 53));
-        let whole = to_bgra((64, 8), (&l, 64), (&u, &v, 32, 1));
+        let whole = shown(Raw::new((64, 8), (&l, 64), (&u, &v, 32, 1)));
         for x in 0..64u32 {
-            let one = to_bgra((1, 8), (&l[x as usize..], 64), (&u[x as usize / 2..], &v[x as usize / 2..], 32, 1));
+            let one = shown(Raw::new((1, 8), (&l[x as usize..], 64), (&u[x as usize / 2..], &v[x as usize / 2..], 32, 1)));
             for y in 0..8 {
                 let at = (y * 64 + x as usize) * 4;
                 assert!((0..4).all(|i| (whole.data[at + i] as i32 - one.data[y * 4 + i] as i32).abs() <= 3), "{x} {y}");
@@ -643,9 +685,10 @@ mod tests {
     #[test]
     fn black_bars() {
         let p = |bar: usize, side: u8| {
-            let mut d = vec![0u8; 160 * 90 * 4];
-            for y in bar..90 - bar { d[y * 640..(y + 1) * 640].fill(side) }
-            Pixels { data: d, w: 160, h: 90 }
+            // (16 is black in videos.)
+            let mut d = vec![16u8; 160 * 90];
+            for y in bar..90 - bar { d[y * 160..(y + 1) * 160].fill(16 + (side as u32 * 219 / 255) as u8) }
+            Raw::new((160, 90), (&d, 160), (&[128; 80 * 45], &[128; 80 * 45], 80, 1))
         };
         assert_eq!(bars(&p(0, 200)), Some(0.0));
         assert!((bars(&p(12, 200)).unwrap() - 13.0 / 90.0).abs() < 0.001);
@@ -737,7 +780,9 @@ pub fn probe(words: &str, folder: Option<&str>) {
         let Some((t, p)) = got else { println!("{at:.1}: nothing"); continue };
         println!("{at:.1}: a picture for {t:.2} ({}x{}) after {:.2} s", p.w, p.h, since.elapsed().as_secs_f64());
         if let Some(f) = folder {
-            let _ = save_png(&p, &format!("{f}/{at:.0}.png"));
+            let mut shown = Pixels::default();
+            p.show(&mut shown);
+            let _ = save_png(&shown, &format!("{f}/{at:.0}.png"));
         }
     }
     // As fast as they can be made.
@@ -754,9 +799,8 @@ pub fn probe(words: &str, folder: Option<&str>) {
     while std::env::var_os("YIELD_STEADY").is_some() && since.elapsed() < Duration::from_secs(8) {
         let at = from + since.elapsed().as_secs_f64();
         s.want.lock().unwrap().at = at;
-        while let Some((_, p)) = { let mut q = s.ready.lock().unwrap(); if q.front().is_some_and(|f| f.0 <= at) { q.pop_front() } else { None } } {
+        while let Some(_) = { let mut q = s.ready.lock().unwrap(); if q.front().is_some_and(|f| f.0 <= at) { q.pop_front() } else { None } } {
             s.bell.notify_all();
-            give_back(p);
             n += 1;
         }
         std::thread::sleep(Duration::from_millis(8));

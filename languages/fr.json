@@ -628,6 +628,7 @@
   "Kids": "Enfants",
   "Left at the end": "Ce qui reste à la fin",
   "Left to right": "De gauche à droite",
+  "Less work for your processor while music plays": "Moins de travail pour votre processeur pendant la lecture",
   "Logo color": "Couleur du logo",
   "Logo size": "Taille du logo",
   "LRCLIB": "LRCLIB",
@@ -750,6 +751,7 @@
   "My colors": "Mes couleurs",
   "My icons": "Mes icônes",
   "My playlist {0}": "Ma playlist {0}",
+  "Needs much less memory, with your own fonts too": "A besoin de bien moins de mémoire, même avec vos propres polices",
   "Nothing": "Rien",
   "Nothing lets what's behind it show through": "Avec « Rien », on voit ce qu'il y a derrière",
   "NOW PLAYING": "EN COURS",
@@ -1446,7 +1448,7 @@
   "YouTube Music doesn't have that artist": "YouTube Music n'a pas cet artiste",
   "YouTube Music had nothing to suggest": "YouTube Music n'avait rien à proposer",
   "YouTube doesn't have that video": "YouTube n'a pas cette vidéo",
-  "YouTube is refusing right now, try again in a minute": "YouTube refuse pour le moment, réessayez dans une minute",
+  "YouTube is refusing right now. Try again in a few minutes, or without a VPN": "YouTube refuse pour le moment. Réessayez dans quelques minutes, ou sans VPN",
   "YouTube only plays this for people who are signed in": "YouTube ne lit ceci que pour les personnes connectées",
   "YouTube won't play it": "YouTube refuse de le lire",
   "YouTube, all of it in memory": "YouTube, entièrement en mémoire",
@@ -1607,6 +1609,7 @@
   "the file is gone": "le fichier a disparu",
   "the file is in use or the disk is full": "le fichier est utilisé ou le disque est plein",
   "the server didn't answer": "le serveur n'a pas répondu",
+  "the server refused, try again in a few minutes": "le serveur a refusé, réessayez dans quelques minutes",
   "the song": "le titre",
   "the system didn't allow it": "le système ne l'a pas autorisé",
   "to be fetched": "à récupérer",
@@ -1819,5 +1822,6 @@
   "font typeface letters own import ttf otf download google typography": "police typographie lettres importer ttf otf télécharger google",
   "font size thickness bold bigger smaller text titles sidebar songs artists lyrics player covers miniplayer": "police taille épaisseur gras plus grand petit texte titres barre latérale artistes paroles lecteur pochettes",
   "Like all text": "Comme tout le texte",
-  "Thickness": "Épaisseur"
+  "Thickness": "Épaisseur",
+  "Songs play again where YouTube refused them (error 403)": "Les titres passent à nouveau là où YouTube les refusait (erreur 403)"
 }

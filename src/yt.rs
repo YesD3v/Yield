@@ -5,10 +5,11 @@
 //!
 //! YouTube gives everyone who asks a "visitor" id, and refuses the audio of about half of them: the addresses look
 //! normal, but answer 403. So a visitor is tried on the end of the one file that's needed, swapped when it's
-//! refused, and kept while it works. YouTube's iPhone app gets the same file's address much quicker, but that one
-//! only serves the first minute: both are asked at once, the song starts on the quick one, and the rest comes
-//! from the other.
+//! refused, and kept while it works (what's tried when none does is in `lookup`). YouTube's iPhone app gets the same
+//! file's address much quicker, but that one only serves the first minute: both are asked at once, the song starts on
+//! the quick one, and the rest comes from the other.
 
+use crate::lookup::{self, Client, Way};
 use crate::model::{Song, Track, clean_title, squash};
 use crate::net::{self, AGENT, Error, Result, find_all};
 use crate::store;
@@ -23,11 +24,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-const PLAYER: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+const SITE: &str = "www.youtube.com";
 const VISITOR_AGENT: &str = "com.google.android.youtube/20.10.38 (Linux; U; ANDROID 11) gzip";
-const LOOKUP_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const QUICK_AGENT: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
-const MAX_VISITORS: usize = 8;
 
 // ---------------------------------------------------------------- work shared by whoever asks for it
 
@@ -77,6 +76,12 @@ impl<K: Hash + Eq + Clone, V: Clone> Once<K, V> {
             answer = slot.1.wait(answer).unwrap();
         }
         answer.clone().unwrap()
+    }
+
+    /// The answer is this now.
+    fn put(&self, key: &K, answer: V) {
+        let s: Slot<V> = Arc::new((Mutex::new(Some(Ok(answer))), Condvar::new()));
+        self.slots.lock().unwrap().insert(key.clone(), (s, Instant::now()));
     }
 
     fn forget(&self, key: &K) {
@@ -336,8 +341,10 @@ impl Seek for Reader {
 // ---------------------------------------------------------------- finding the audio
 
 #[derive(Clone, Debug)]
-struct Stream {
+pub struct Stream {
     url: String,
+    /// As whom it was asked for, and has to be fetched.
+    agent: &'static str,
     itag: u64,
     mp4: bool,
     bitrate: u64,
@@ -346,6 +353,28 @@ struct Stream {
 }
 
 impl Stream {
+    /// The audio files in an answer.
+    pub fn all(v: &Value, agent: &'static str) -> Vec<Stream> {
+        let formats = v.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array);
+        let read = |f: &Value| {
+            let mime = text(f, "/mimeType")?;
+            // Not the loudness-normalized twins, nor dubbed versions.
+            if !mime.starts_with("audio/") || f["isDrc"] == true || f.pointer("/audioTrack/audioIsDefault") == Some(&Value::Bool(false)) {
+                return None;
+            }
+            Some(Stream {
+                url: text(f, "/url")?.into(),
+                agent,
+                itag: f["itag"].as_u64()?,
+                mp4: mime.starts_with("audio/mp4"),
+                bitrate: f["bitrate"].as_u64().unwrap_or(0),
+                length: text(f, "/contentLength")?.parse().ok().filter(|n| *n > 0)?,
+                seconds: text(f, "/approxDurationMs").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0) / 1000.0,
+            })
+        };
+        formats.into_iter().flatten().filter_map(read).collect()
+    }
+
     fn extension(&self) -> &'static str {
         if self.mp4 { "m4a" } else { "webm" }
     }
@@ -378,6 +407,8 @@ pub enum Source {
 
 pub struct YouTube {
     visitor: Mutex<Option<String>>,
+    /// Since when the usual way to a file is refused, and since when every way is.
+    refused: Mutex<(Option<Instant>, Option<Instant>)>,
     streams: Once<String, Vec<Stream>>,
     quick: Once<String, Option<Stream>>,
     /// The pictures of the videos in `streams`.
@@ -396,6 +427,7 @@ pub struct YouTube {
 
 pub static YT: LazyLock<YouTube> = LazyLock::new(|| YouTube {
     visitor: Mutex::new(None),
+    refused: Mutex::new((None, None)),
     streams: Once::new(Duration::from_secs(4 * 3600)),
     quick: Once::new(Duration::from_secs(3600)),
     moving: Mutex::new(HashMap::new()),
@@ -444,47 +476,22 @@ impl YouTube {
         }
     }
 
-    fn visitor(&self) -> Result<String> {
-        let mut known = self.visitor.lock().unwrap(); // songs looked up together share one
-        if let Some(v) = &*known {
-            return Ok(v.clone());
-        }
+    /// A new visitor. Where they usually come from can refuse too: then there's YouTube's own service for them.
+    fn new_visitor() -> Result<String> {
+        let usual = if net::detoured() { Err(Error::Status(403)) } else { net::refuses("visitor").and_then(|_| net::refuses(SITE)).and_then(|_| Self::visitor_from_page()) };
+        let Err(Error::Status(_) | Error::Other(_)) = usual else { return usual };
+        let body = json!({"context": {"client": {"clientName": "WEB", "clientVersion": "2.20260708.00.00", "hl": "en", "gl": "US"}}});
+        let v = net::refuses("visitor").and_then(|_| net::youtube(SITE, "visitor_id", &body, &[("Origin", "https://www.youtube.com")]))?;
+        text(&v, "/responseContext/visitorData").filter(|id| !id.is_empty()).map_or(usual, |id| Ok(id.into()))
+    }
+
+    fn visitor_from_page() -> Result<String> {
         let text = net::get_text("https://www.youtube.com/sw.js_data", &[("User-Agent", VISITOR_AGENT), ("Accept", "application/json")])?;
         let v: Value = serde_json::from_str(text.strip_prefix(")]}'").unwrap_or(&text)).map_err(|e| Error::Other(e.to_string()))?;
         match v.pointer("/0/2/0/0/13").and_then(Value::as_str) {
-            Some(id) if !id.is_empty() => {
-                *known = Some(id.into());
-                Ok(id.into())
-            }
+            Some(id) if !id.is_empty() => Ok(id.into()),
             _ => net::other("YouTube's visitor data looks different"),
         }
-    }
-
-    fn drop_visitor(&self, refused: &str) {
-        let mut v = self.visitor.lock().unwrap();
-        if v.as_deref() == Some(refused) {
-            *v = None;
-        }
-    }
-
-    fn read_streams(v: &Value) -> Vec<Stream> {
-        let formats = v.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array);
-        let read = |f: &Value| {
-            let mime = text(f, "/mimeType")?;
-            // Not the loudness-normalized twins, nor dubbed versions.
-            if !mime.starts_with("audio/") || f["isDrc"] == true || f.pointer("/audioTrack/audioIsDefault") == Some(&Value::Bool(false)) {
-                return None;
-            }
-            Some(Stream {
-                url: text(f, "/url")?.into(),
-                itag: f["itag"].as_u64()?,
-                mp4: mime.starts_with("audio/mp4"),
-                bitrate: f["bitrate"].as_u64().unwrap_or(0),
-                length: text(f, "/contentLength")?.parse().ok().filter(|n| *n > 0)?,
-                seconds: text(f, "/approxDurationMs").and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0) / 1000.0,
-            })
-        };
-        formats.into_iter().flatten().filter_map(read).collect()
     }
 
     /// The files with H.264 in them: every system can read that.
@@ -530,7 +537,7 @@ impl YouTube {
     /// Some of a file, from one byte up to another.
     pub fn piece(&self, url: &str, from: u64, to: u64) -> Result<Vec<u8>> {
         net::allowed()?;
-        let mut resp = AGENT.get(url).header("User-Agent", LOOKUP_AGENT).header("Range", format!("bytes={from}-{to}")).call()?;
+        let mut resp = AGENT.get(url).header("User-Agent", Client::Vision.agent()).header("Range", format!("bytes={from}-{to}")).call()?;
         let status = resp.status().as_u16();
         if status != 206 {
             return Err(Error::Status(status));
@@ -547,7 +554,7 @@ impl YouTube {
         // (Not the very smallest ones, which are made in a way of their own that can't be read here.)
         let s = all.iter().filter(|s| s.itag == 140 || matches!(s.itag, 249..=251) && *crate::opus::AVAILABLE).min_by_key(|s| s.length).ok_or(Error::Other("no audio for this video".into()))?;
         let song = Buffer::into_file(id, s.length, s.extension(), s.seconds, None);
-        self.fetch(&s.url, &song, s.length, LOOKUP_AGENT)?;
+        self.fetch(s, &song, s.length)?;
         Ok(Source::Memory(song))
     }
 
@@ -582,69 +589,89 @@ impl YouTube {
         wanted.or_else(|| all.iter().find(|s| s.itag == 140)).or_else(|| all.iter().filter(|s| s.mp4).max_by_key(|s| s.bitrate)).cloned()
     }
 
-    /// A video's audio files, at addresses that were just tried.
-    fn look_up(&self, id: &str) -> Result<Vec<Stream>> {
-        let mut odd: Option<String> = None;
-        for n in 1..=MAX_VISITORS {
-            let visitor = self.visitor()?;
-            let body = json!({"videoId": id, "contentCheckOk": true, "racyCheckOk": true, "context": {"client": {
-                "clientName": "VISIONOS", "clientVersion": "1.02", "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
-                "osName": "visionOS", "osVersion": "26.5.23O471", "visitorData": visitor, "hl": "en", "gl": "US", "utcOffsetMinutes": 0}}});
-            let answer = match net::post_json(PLAYER, &body, &[("User-Agent", LOOKUP_AGENT)]) {
-                Err(Error::Status(403 | 429)) => {
-                    self.drop_visitor(&visitor);
-                    continue;
-                }
-                a => a?,
-            };
-            let status = text(&answer, "/playabilityStatus/status").unwrap_or("EMPTY").to_string();
-            let reason = text(&answer, "/playabilityStatus/reason").unwrap_or("").to_string();
-            if status == "OK" {
-                self.learn_loudness(id, &answer);
-                let audio = Self::read_streams(&answer);
-                let Some(wanted) = self.pick(&audio) else { return net::other("no audio for this video") };
-                if self.answers(&wanted) {
-                    if n > 1 {
-                        store::log(&format!("youtube: {id}: visitor {n} was accepted"));
-                    }
-                    let mut moving = self.moving.lock().unwrap();
-                    if moving.len() > 40 {
-                        moving.clear();
-                    }
-                    moving.insert(id.into(), Self::read_moving(&answer));
-                    return Ok(audio);
-                }
-            } else if status == "LOGIN_REQUIRED" && reason.to_lowercase().contains("age") {
-                return net::other("YouTube only plays this for people who are signed in");
-            } else if status != "LOGIN_REQUIRED" {
-                // The same from a second visitor: it's the video.
-                if odd.as_ref() == Some(&status) {
-                    return net::other(if reason.is_empty() { status } else { reason });
-                }
-                odd = Some(status);
-            }
-            self.drop_visitor(&visitor);
-        }
-        store::log(&format!("youtube: {id}: {MAX_VISITORS} visitors in a row were refused"));
-        Err(Error::Refused)
+    /// The usual way to a file is refused at the moment.
+    fn usual_refused(&self) -> bool {
+        self.refused.lock().unwrap().0.is_some_and(|at| at.elapsed() < Duration::from_secs(15 * 60))
     }
 
-    /// Whether an address really serves its file. Its end is asked for: refused ones do give the start.
-    fn answers(&self, s: &Stream) -> bool {
-        let range = format!("bytes={}-{}", s.length - 2, s.length - 1);
-        net::allowed().is_ok() && AGENT.get(&s.url).header("User-Agent", LOOKUP_AGENT).header("Range", range).call().is_ok_and(|r| r.status().as_u16() == 206)
+    /// Every way to a file was refused a moment ago.
+    fn all_refused(&self) -> bool {
+        self.refused.lock().unwrap().1.is_some_and(|at| at.elapsed() < Duration::from_secs(45))
+    }
+
+    /// An address that worked stopped working.
+    fn turned_away(&self, s: &Stream, e: &Error) {
+        if let Error::Status(_) = e {
+            *self.visitor.lock().unwrap() = None;
+            self.refused.lock().unwrap().0 = (s.agent == Client::Vision.agent()).then(Instant::now);
+        }
+    }
+
+    fn ways(&self) -> &'static [Way] {
+        if self.all_refused() {
+            lookup::SHORT
+        } else {
+            match (self.wants_opus(), self.usual_refused()) {
+                (false, false) => lookup::USUAL,
+                (false, true) => lookup::SECOND,
+                (true, false) => lookup::OPUS,
+                (true, true) => lookup::SECOND_OPUS,
+            }
+        }
+    }
+
+    fn wants_opus(&self) -> bool {
+        self.quality.load(Ordering::Relaxed) != Quality::Normal as usize && *crate::opus::AVAILABLE
+    }
+
+    /// A video's audio files, at addresses that were just tried.
+    fn look_up(&self, id: &str) -> Result<Vec<Stream>> {
+        let (ways, mut refused) = (self.ways(), vec![]);
+        let found = lookup::run(self, id, ways, |all| self.pick(all), &mut refused);
+        let since = refused.join(", ");
+        match &found {
+            Ok(f) if !refused.is_empty() => store::log(&format!("youtube: {id}: {:?} got it after: {since}", f.who)),
+            Err(e) if !refused.is_empty() => store::log(&format!("youtube: {id}: gave up after: {since}{}", if let Error::Refused(_) = e { String::new() } else { format!(" ({e})") })),
+            _ => {}
+        }
+        let mut r = self.refused.lock().unwrap();
+        let f = match found {
+            Err(Error::Refused(why)) => {
+                if ways.len() > lookup::SHORT.len() {
+                    r.1 = Some(Instant::now());
+                }
+                return Err(Error::Refused(why));
+            }
+            f => f?,
+        };
+        r.1 = None;
+        if f.who == Client::Vision {
+            r.0 = None;
+        } else if refused.iter().any(|s| s.starts_with("Vision")) {
+            r.0 = Some(Instant::now());
+        }
+        drop(r);
+        self.learn_loudness(id, &f.answer);
+        let mut moving = self.moving.lock().unwrap();
+        if moving.len() > 40 {
+            moving.clear();
+        }
+        moving.insert(id.into(), Self::read_moving(&f.answer));
+        Ok(f.audio)
     }
 
     fn look_up_quick(&self, id: &str) -> Result<Option<Stream>> {
         let body = json!({"videoId": id, "contentCheckOk": true, "racyCheckOk": true, "context": {"client": {
             "clientName": "IOS", "clientVersion": "20.10.4", "deviceMake": "Apple", "deviceModel": "iPhone16,2",
             "osName": "iPhone", "osVersion": "18.3.2.22D82", "hl": "en", "gl": "US"}}});
-        let v = net::post_json(PLAYER, &body, &[("User-Agent", QUICK_AGENT)])?;
-        if text(&v, "/playabilityStatus/status") != Some("OK") {
+        let v = net::youtube(SITE, "player", &body, &[("User-Agent", QUICK_AGENT)])?;
+        let status = text(&v, "/playabilityStatus/status").unwrap_or("EMPTY");
+        if status != "OK" {
+            store::log(&format!("youtube: {id}: no quick start: {status}"));
             return Ok(None);
         }
         self.learn_loudness(id, &v);
-        Ok(self.pick(&Self::read_streams(&v)))
+        Ok(self.pick(&Stream::all(&v, QUICK_AGENT)))
     }
 
     fn streams(&self, id: &str) -> Result<Vec<Stream>> {
@@ -659,14 +686,14 @@ impl YouTube {
 
     /// Downloads into the song, from where it stands up to `end`, a few MB at a time (YouTube slows down single
     /// requests for whole files).
-    fn fetch(&self, url: &str, song: &Buffer, end: u64, agent: &str) -> Result<()> {
+    fn fetch(&self, s: &Stream, song: &Buffer, end: u64) -> Result<()> {
         let mut chunk = vec![0u8; 16 * 1024];
         while song.available() < end {
             let from = song.available();
             let to = end.min(from + (4 << 20)) - 1;
             let since = Instant::now();
-            net::allowed()?;
-            let mut resp = AGENT.get(url).header("User-Agent", agent).header("Range", format!("bytes={from}-{to}")).call()?;
+            net::allowed().and_then(|_| net::refuses("rest"))?;
+            let mut resp = AGENT.get(&s.url).header("User-Agent", s.agent).header("Range", format!("bytes={from}-{to}")).call()?;
             let status = resp.status().as_u16();
             if status != 206 && !(from == 0 && status == 200) {
                 return Err(Error::Status(status));
@@ -696,7 +723,8 @@ impl YouTube {
             let id = key.clone();
             move || self.streams(&id)
         });
-        let quick = self.quick.get(&key, || self.look_up_quick(id)).ok().flatten();
+        // (While all is refused, or Opus is, there'd be no rest to what it starts with: better to know that first.)
+        let quick = if self.all_refused() || self.wants_opus() && self.usual_refused() { None } else { self.quick.get(&key, || self.look_up_quick(id)).ok().flatten() };
         let (song, quick) = match quick {
             Some(q) => (Buffer::new(id, q.length, q.extension(), q.seconds), Some(q)),
             None => {
@@ -711,7 +739,7 @@ impl YouTube {
                 if let Some(q) = quick {
                     // The quick address refuses anything past the song's first minute.
                     let serves = if q.seconds > 0.0 { (q.length as f64 * 45.0 / q.seconds) as u64 } else { 256 * 1024 };
-                    if let Err(e) = self.fetch(&q.url, &song, serves.min(1 << 20).min(q.length), QUICK_AGENT) {
+                    if let Err(e) = self.fetch(&q, &song, serves.min(1 << 20).min(q.length)) {
                         store::log(&format!("songs: {}: the quick part stopped: {e}", song.id));
                         self.quick.forget(&song.id);
                     }
@@ -739,20 +767,34 @@ impl YouTube {
             let result = self.streams(&song.id).and_then(|all| {
                 // The very same file at the usual address has the same size.
                 let same = all.iter().find(|s| s.length == song.length && s.extension() == song.extension);
-                same.ok_or(Error::Other("YouTube doesn't offer the rest of this file".into())).and_then(|s| self.fetch(&s.url, song, song.length, LOOKUP_AGENT))
+                let s = same.ok_or(Error::OtherFile)?;
+                self.fetch(s, song, song.length).inspect_err(|e| self.turned_away(s, e))
             });
             let Err(e) = result else { break };
-            store::log(&format!("songs: {}: stopped at {} of {} KB: {e}", song.id, song.available() / 1024, song.length / 1024));
+            // (What was refused is in the log already.)
+            let why = if let Error::Refused(_) = e { "refused by YouTube".into() } else { e.to_string() };
+            store::log(&format!("songs: {}: stopped at {} of {} KB: {why}", song.id, song.available() / 1024, song.length / 1024));
+            if matches!(e, Error::OtherFile) {
+                // Asked for again it starts with that one.
+                self.quick.put(&song.id, None);
+                self.buffers.forget(&song.id);
+                return song.fail(e);
+            }
             self.streams.forget(&song.id);
             let waits = matches!(e, Error::Down(_)) && since.elapsed() < Duration::from_secs(if net::gone() { 10 } else { 300 });
             if !waits {
                 tries += 1;
             }
-            if tries >= 3 || matches!(e, Error::Refused) {
+            // (While its start plays there's time for another try. Without one somebody's waiting.)
+            let refused = matches!(e, Error::Refused(_));
+            if tries >= 3 || refused && song.available() == 0 {
+                if refused {
+                    self.refused.lock().unwrap().1 = Some(Instant::now());
+                }
                 self.buffers.forget(&song.id);
-                return song.fail(e);
+                return song.fail(e.refused_at("file"));
             }
-            std::thread::sleep(Duration::from_secs(if waits { 3 } else { 1 }));
+            std::thread::sleep(Duration::from_secs(if waits { 3 } else if refused { 8 * tries } else { 1 }));
         }
         if crate::place::wants(song.length) {
             // (Its own copy: the file it came in with is gone once nobody reads it any more.)
@@ -821,7 +863,10 @@ impl YouTube {
         if let Some(f) = crate::place::cached(&id) {
             return Ok(Source::File(f));
         }
-        let song = self.buffers.get(&id, || self.start(&id))?;
+        let song = match self.buffers.get(&id, || self.start(&id)) {
+            Err(Error::OtherFile) => self.buffers.get(&id, || self.start(&id))?,
+            s => s?,
+        };
         if song.failed().is_some() {
             self.buffers.forget(&id);
             return Ok(Source::Memory(self.buffers.get(&id, || self.start(&id))?));
@@ -837,7 +882,7 @@ impl YouTube {
 
     /// Gets a song ready to start fast, without downloading it. For the one the pointer rests on.
     pub fn warm(&'static self, t: Song) {
-        if t.local_path.is_some() || t.title.is_empty() || self.warming.load(Ordering::Relaxed) >= 2 {
+        if t.local_path.is_some() || t.title.is_empty() || self.all_refused() || self.warming.load(Ordering::Relaxed) >= 2 {
             return;
         }
         self.warming.fetch_add(1, Ordering::Relaxed);
@@ -854,7 +899,13 @@ impl YouTube {
 
     fn find_video(&self, t: &Track) -> Result<String> {
         let title = clean_title(&t.title);
-        let scored = self.candidates(t, &title)?;
+        let scored = match self.candidates(t, &title) {
+            Err(Error::Status(403 | 429)) => {
+                std::thread::sleep(Duration::from_secs(2));
+                self.candidates(t, &title).map_err(|e| e.refused_at("search"))?
+            }
+            found => found?,
+        };
         // A result without the song's title is another song, and one by none of its artists is a different song with
         // the same name: playing nothing beats playing those.
         let best = scored.into_iter().filter(|(c, _)| c.is_song(t, &title)).max_by(|a, b| a.1.total_cmp(&b.1));
@@ -931,6 +982,45 @@ impl YouTube {
             Some(e) if out.is_empty() => Err(e),
             _ => Ok(out),
         }
+    }
+}
+
+impl lookup::Asks for YouTube {
+    fn visitor(&self) -> Result<String> {
+        let mut known = self.visitor.lock().unwrap(); // songs looked up together share one
+        if known.is_none() {
+            *known = Some(Self::new_visitor()?);
+        }
+        Ok(known.clone().unwrap())
+    }
+
+    fn drop_visitor(&self, refused: &str) {
+        let mut v = self.visitor.lock().unwrap();
+        if v.as_deref() == Some(refused) {
+            *v = None;
+        }
+    }
+
+    fn ask(&self, who: Client, id: &str, visitor: Option<&str>) -> Result<Value> {
+        net::refuses(&format!("{who:?}"))?;
+        net::youtube(SITE, "player", &who.question(id, visitor), &[("User-Agent", who.agent())])
+    }
+
+    fn end_of(&self, s: &Stream) -> Result<u16> {
+        net::allowed()?;
+        if s.agent == Client::Vision.agent() && net::refuses("file").is_err() {
+            return Ok(403);
+        }
+        let range = format!("bytes={}-{}", s.length - 2, s.length - 1);
+        Ok(AGENT.get(&s.url).header("User-Agent", s.agent).header("Range", range).call()?.status().as_u16())
+    }
+
+    fn wait(&self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+
+    fn only_four(&self, on: bool) {
+        AGENT.only_four(on);
     }
 }
 
@@ -1039,7 +1129,7 @@ impl Candidate {
 /// YouTube's own search (not YouTube Music's).
 pub fn search_videos(query: &str) -> Result<Vec<Candidate>> {
     let body = json!({"query": query, "params": "EgIQAQ==", "context": {"client": {"clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "en", "gl": "US"}}});
-    let v = net::post_json("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", &body, &[("Origin", "https://www.youtube.com")])?;
+    let v = net::youtube(SITE, "search", &body, &[("Origin", "https://www.youtube.com")])?;
     let read = |r: &Value| {
         let id = text(r, "/videoId")?;
         Some(Candidate {
@@ -1060,7 +1150,7 @@ pub fn video(id: &str) -> Result<Track> {
     let body = json!({"videoId": id, "contentCheckOk": true, "racyCheckOk": true, "context": {"client": {
         "clientName": "IOS", "clientVersion": "20.10.4", "deviceMake": "Apple", "deviceModel": "iPhone16,2",
         "osName": "iPhone", "osVersion": "18.3.2.22D82", "hl": "en", "gl": "US"}}});
-    let v = net::post_json(PLAYER, &body, &[("User-Agent", QUICK_AGENT)])?;
+    let v = net::youtube(SITE, "player", &body, &[("User-Agent", QUICK_AGENT)])?;
     let d = &v["videoDetails"];
     let Some(title) = text(d, "/title") else { return net::other("YouTube doesn't have that video") };
     let channel = text(d, "/author").unwrap_or("");

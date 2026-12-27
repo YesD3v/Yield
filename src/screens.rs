@@ -866,8 +866,9 @@ fn home(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
     }
     let (x, w) = (r.x + 32.0, r.w - 52.0);
     let hidden = &app.set.taste.hidden_rows;
-    let mut sections: Vec<Section> = app.home.sections.iter().filter(|s| !hidden.contains(&s.title)).cloned().collect();
-    if let Some(r) = app.release_row().filter(|r| !hidden.contains(&r.title)) {
+    let (all, new) = (app.home.sections.clone(), app.release_row());
+    let mut sections: Vec<&Section> = all.iter().filter(|s| !hidden.contains(&s.title)).collect();
+    if let Some(r) = new.as_ref().filter(|r| !hidden.contains(&r.title)) {
         sections.insert(sections.len().min(1), r);
     }
     let ghosts = sections.is_empty() && app.home_busy;
@@ -1250,16 +1251,16 @@ pub fn album_key(s: &str) -> String {
 
 pub fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
     app.look_at_cache();
-    let offline_songs = app.offline_songs();
     let sum = |v: &Vec<Song>| v.len();
+    let offline_songs = app.count_offline();
     let key = id((
         app.liked.len(),
-        (app.locals.len(), offline::count(), offline_songs.len()),
-        app.playlists.iter().map(|p| (p.id.clone(), p.name.clone(), p.tracks.len(), p.cover())).collect::<Vec<_>>(),
-        app.set.saved_collections.iter().map(|c| (c.id.clone(), app.imported.get(&c.id).map_or(0, sum))).collect::<Vec<_>>(),
-        app.set.library_order.clone(),
-        app.set.pinned_library.clone(),
-        app.set.library_custom.clone(),
+        (app.locals.len(), offline::count(), offline_songs),
+        app.playlists.iter().map(|p| (&p.id, &p.name, p.tracks.len(), p.cover())).collect::<Vec<_>>(),
+        app.set.saved_collections.iter().map(|c| (&c.id, app.imported.get(&c.id).map_or(0, sum))).collect::<Vec<_>>(),
+        &app.set.library_order,
+        &app.set.pinned_library,
+        &app.set.library_custom,
         app.cut_off(),
     )) | 2;
     if st.library.0 == key {
@@ -1273,7 +1274,7 @@ pub fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
     if !whole(&app.liked) {
         out.clear();
     }
-    let kept = offline_songs;
+    let kept = app.offline_songs();
     if !kept.is_empty() {
         out.push(LibItem { key: "downloads".into(), title: t("Offline songs").into(), subtitle: { let n = offline::count(); if n < kept.len() { format!("{} · {}", songs(kept.len()), tf("{0} from the cache", &[&(kept.len() - n)])) } else { format!("{} · {}", songs(n), t("offline")) } }, image: None, view: View::Downloads, group: 2, liked: false, added: "8".into(), from: None });
     }
@@ -1774,7 +1775,7 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
         ui.g.pop_layer();
         return;
     }
-    let (songs, whole) = (app.open.shown(), app.open.songs());
+    let (songs, whole, seconds) = app.open.songs();
     let album = page.collection.as_ref().is_some_and(|c| c.kind.is_album()) && page.songs.iter().all(|s| s.local_path.is_none());
     let w = r.w - 52.0;
     let big = page.banner.is_some();
@@ -1850,7 +1851,7 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
                 y += about_h;
             }
             y += 6.0;
-            let total: f64 = page.songs.iter().map(|s| s.duration).sum();
+            let total = seconds;
             let long = if total >= 3600.0 { format!("{}h {}m", total as u64 / 3600, total as u64 / 60 % 60) } else { format!("{}m", (total / 60.0).round() as u64) };
             let count = match app.open.progress {
                 Some((a, b)) if app.open.loading => tf("loading songs… {0} of {1}", &[&a, &b]),
@@ -1885,7 +1886,7 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
     let last = if shelf { 0 } else { (((r.bottom() - y) / ROW).ceil().max(0.0) as usize).min(songs.len()) };
     for n in first..last {
         let b = rect(r.x + 17.0, y + n as f32 * ROW, r.w - 44.0, ROW);
-        song_row(app, ui, &songs[n], n, b, "page", album, mine.as_deref(), || whole.clone());
+        song_row(app, ui, &songs[n], n, b, "page", album, mine.as_deref(), || whole.to_vec());
     }
     if songs.is_empty() && !only && page.sections.is_empty() && !app.open.loading {
         let none = tf("No song here matches “{0}”.", &[&app.open.filter.text.trim()]);
@@ -1940,14 +1941,14 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
         ui.g.text(&line, words.shift(0.0, 20.0), &Font::new(12.0, 500).of(Text::Details), p.subtle);
         let play = rect(b.right() - 26.0 - 38.0, b.y + 13.0, 38.0, 38.0);
         if ui.icon_button(id("stuck shuffle"), &icons::SHUFFLE, rect(play.x - 44.0, b.y + 14.0, 36.0, 36.0), 15.0, t("Shuffle play"), false) {
-            app.play_all(whole.clone(), true);
+            app.play_all(whole.to_vec(), true);
         }
         let got = ui.press(id("stuck play"), play);
         let h = ui.glide(id("stuck play"), if got.hover { 1.0 } else { 0.0 }, 180.0);
         ui.g.circle(play.mid().0, play.mid().1, 19.0 + h * 0.9, p.play);
         crate::marks::play_pause(ui, play.mid(), 15.0, 0.0, p.on_accent);
         if got.clicked {
-            app.play_all(whole.clone(), false);
+            app.play_all(whole.to_vec(), false);
         }
         ui.g.pop_layer();
     }

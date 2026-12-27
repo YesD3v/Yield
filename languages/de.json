@@ -628,6 +628,7 @@
   "Kids": "Kinder",
   "Left at the end": "Was am Ende bleibt",
   "Left to right": "Von links nach rechts",
+  "Less work for your processor while music plays": "Weniger Arbeit für deinen Prozessor, während Musik läuft",
   "Logo color": "Farbe des Logos",
   "Logo size": "Größe des Logos",
   "LRCLIB": "LRCLIB",
@@ -750,6 +751,7 @@
   "My colors": "Meine Farben",
   "My icons": "Meine Symbole",
   "My playlist {0}": "Meine Playlist {0}",
+  "Needs much less memory, with your own fonts too": "Braucht viel weniger Arbeitsspeicher, auch mit eigenen Schriften",
   "Nothing": "Nichts",
   "Nothing lets what's behind it show through": "Bei „Nichts“ scheint durch, was dahinter ist",
   "NOW PLAYING": "LÄUFT GERADE",
@@ -1446,7 +1448,7 @@
   "YouTube Music doesn't have that artist": "YouTube Music hat diesen Künstler nicht",
   "YouTube Music had nothing to suggest": "YouTube Music hatte keine Vorschläge",
   "YouTube doesn't have that video": "YouTube hat dieses Video nicht",
-  "YouTube is refusing right now, try again in a minute": "YouTube weigert sich gerade, versuch es in einer Minute noch einmal",
+  "YouTube is refusing right now. Try again in a few minutes, or without a VPN": "YouTube weigert sich gerade. Versuch es später noch einmal, oder ohne VPN",
   "YouTube only plays this for people who are signed in": "YouTube spielt das nur für Angemeldete",
   "YouTube won't play it": "YouTube spielt ihn nicht ab",
   "YouTube, all of it in memory": "YouTube, komplett im Arbeitsspeicher",
@@ -1607,6 +1609,7 @@
   "the file is gone": "die Datei ist weg",
   "the file is in use or the disk is full": "die Datei wird benutzt oder der Datenträger ist voll",
   "the server didn't answer": "der Server hat nicht geantwortet",
+  "the server refused, try again in a few minutes": "der Server hat abgelehnt, versuch es in ein paar Minuten noch einmal",
   "the song": "Der Song",
   "the system didn't allow it": "das System hat es nicht erlaubt",
   "to be fetched": "muss noch geholt werden",
@@ -1819,5 +1822,6 @@
   "font typeface letters own import ttf otf download google typography": "schrift schriftart buchstaben eigene importieren ttf otf herunterladen google typografie font",
   "font size thickness bold bigger smaller text titles sidebar songs artists lyrics player covers miniplayer": "schrift größe stärke fett größer kleiner text titel seitenleiste songs künstler songtexte player cover miniplayer",
   "Like all text": "Wie aller Text",
-  "Thickness": "Stärke"
+  "Thickness": "Stärke",
+  "Songs play again where YouTube refused them (error 403)": "Songs spielen wieder, wo YouTube sie verweigert hat (Fehler 403)"
 }

@@ -54,13 +54,14 @@ struct Deck {
     heard: f64,
     heard_at: Option<Instant>,
     limit: f64,
-    // The last moments, for the visualizer.
+    /// The last moments, for the visualizer: as many as may wait at the system, and what's looked at. (A power of two.)
     tap: Vec<f32>,
     written: u64,
     audible: u64,
 }
 
-const TAP: usize = 1 << 15;
+/// How many samples the visualizer looks at.
+const LOOK: usize = 2048;
 
 pub struct Player {
     deck: Arc<(Mutex<Deck>, Condvar)>,
@@ -77,7 +78,7 @@ pub struct Numbers {
 
 impl Player {
     pub fn new(tell: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        let deck = Deck { volume: 0.8, tap: vec![0.0; TAP], pause_on_unplug: true, ..Default::default() };
+        let deck = Deck { volume: 0.8, pause_on_unplug: true, ..Default::default() };
         let me = Player { deck: Arc::new((Mutex::new(deck), Condvar::new())), tell: Arc::new(tell) };
         let (deck, tell) = (me.deck.clone(), me.tell.clone());
         let _ = std::thread::Builder::new().name("speakers".into()).spawn(move || speakers(&deck, &*tell));
@@ -119,6 +120,11 @@ impl Player {
             (d.rate, d.seconds, d.lufs) = (decoder.rate, seconds, lufs);
             (d.front, d.heard, d.heard_at, d.limit) = (decoder.at, decoder.at, None, decoder.at);
             (d.loaded, d.playing) = (true, !paused);
+            // (As much as `ahead` puts in there, and no more: it would double each time otherwise.)
+            let most = decoder.rate as usize + BLOCK;
+            if d.ring.capacity() < most {
+                d.ring = VecDeque::with_capacity(most);
+            }
             true
         });
         if fresh {
@@ -197,10 +203,10 @@ impl Player {
     pub fn heard(&self) -> Option<(Vec<f32>, f64)> {
         self.with(|d| {
             let end = d.audible.min(d.written);
-            if !d.playing || end < 2048 || d.written - end > (TAP - 2048) as u64 {
+            if !d.playing || end < LOOK as u64 || d.written - end + LOOK as u64 > d.tap.len() as u64 {
                 return None;
             }
-            Some(((end - 2048..end).map(|i| d.tap[i as usize & (TAP - 1)]).collect(), d.rate as f64))
+            Some(((end - LOOK as u64..end).map(|i| d.tap[i as usize & (d.tap.len() - 1)]).collect(), d.rate as f64))
         })
     }
 }
@@ -214,9 +220,12 @@ fn now_heard(d: &Deck) -> f64 {
 
 type Shared = (Mutex<Deck>, Condvar);
 
+/// How much is decoded at once.
+const BLOCK: usize = 4096;
+
 /// Keeps about half a second of the song ready.
 fn ahead(deck: &Shared, tell: &(dyn Fn(Event) + Send + Sync), mut decoder: Decoder, number: u64) {
-    let mut block = vec![0f32; 4096];
+    let mut block = vec![0f32; BLOCK];
     loop {
         let seek = {
             let mut d = deck.0.lock().unwrap();
@@ -322,7 +331,12 @@ fn speakers(deck: &Shared, tell: &(dyn Fn(Event) + Send + Sync)) {
                 drop(d);
                 out = None;
                 match Output::open(device.as_deref(), rate) {
-                    Ok(o) => out = Some(o),
+                    Ok(o) => {
+                        let mut d = deck.0.lock().unwrap();
+                        d.tap = vec![0.0; (o.room(0) + 2 * LOOK).next_power_of_two()];
+                        d.written = 0;
+                        out = Some(o);
+                    }
                     Err(e) => {
                         crate::store::log(&format!("audio: no output: {e}"));
                         let mut d = deck.0.lock().unwrap();
@@ -400,7 +414,7 @@ fn feed(deck: &Shared, o: &mut Output, stretch: &mut Stretch, chain: &mut Chain,
         if made > 0 {
             chain.run(&mut block[..n], &fx, d.lufs);
             for f in block[..n].chunks_exact(2) {
-                let at = d.written as usize & (TAP - 1);
+                let at = d.written as usize & (d.tap.len() - 1);
                 d.tap[at] = (f[0] + f[1]) * 0.5;
                 d.written += 1;
             }

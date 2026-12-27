@@ -68,8 +68,11 @@ pub fn download(t: &Track, stop: &AtomicBool, part: &dyn Fn(f32)) -> Result<()> 
         if stop.load(Ordering::Relaxed) {
             return Err(Error::Other("called off".into()));
         }
-        if let Some(e) = b.failed() {
-            return Err(e);
+        match b.failed() {
+            // It starts over by itself with the file that's there as a whole.
+            Some(Error::OtherFile) => return download(t, stop, part),
+            Some(e) => return Err(e),
+            None => {}
         }
         part(b.available() as f32 / b.length.max(1) as f32);
         std::thread::sleep(Duration::from_millis(100));

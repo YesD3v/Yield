@@ -5,8 +5,10 @@
 
 use serde_json::Value;
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use ureq::config::IpFamily;
 use ureq::tls::TlsConfig;
 
 pub const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
@@ -16,8 +18,10 @@ pub enum Error {
     /// Nothing answered: no internet, or the server is gone.
     Down(String),
     Status(u16),
-    /// YouTube turned every visitor away: it's refusing us for now, not this one song.
-    Refused,
+    /// YouTube turned us away whichever way it was asked: it's refusing for now, not this one song. With what was refused.
+    Refused(String),
+    /// The rest of a song is only there as another file: it has to start over with that one.
+    OtherFile,
     Other(String),
 }
 
@@ -25,7 +29,8 @@ impl Error {
     /// The reason in a few plain words, when there's one worth saying.
     pub fn plain(&self) -> Option<&'static str> {
         Some(match self {
-            Error::Refused => "YouTube is refusing right now, try again in a minute",
+            Error::Refused(_) => "YouTube is refusing right now. Try again in a few minutes, or without a VPN",
+            Error::Status(403) => "the server refused, try again in a few minutes",
             Error::Status(429) => "too many requests, try again in a minute",
             Error::Status(404 | 410) => "it isn't there any more",
             Error::Down(_) | Error::Status(_) => "the server didn't answer",
@@ -35,6 +40,14 @@ impl Error {
             _ => return None,
         })
     }
+
+    /// YouTube said no to this step.
+    pub fn refused_at(self, step: &str) -> Error {
+        match self {
+            Error::Status(n @ (403 | 429)) => Error::Refused(format!("{step}: HTTP {n}")),
+            e => e,
+        }
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -42,7 +55,8 @@ impl std::fmt::Display for Error {
         match self {
             Error::Down(s) => write!(f, "no connection ({s})"),
             Error::Status(n) => write!(f, "HTTP {n}"),
-            Error::Refused => write!(f, "YouTube refused every visitor"),
+            Error::Refused(s) => write!(f, "YouTube refused ({s})"),
+            Error::OtherFile => write!(f, "the rest is only there as another file"),
             Error::Other(s) => write!(f, "{s}"),
         }
     }
@@ -78,15 +92,16 @@ fn tls() -> TlsConfig {
 }
 
 /// No cookies: YouTube hands the same visitor back to whoever returns its cookie.
-pub static AGENT: Lines = Lines(Mutex::new(None));
+pub static AGENT: Lines = Lines(Mutex::new(None), AtomicBool::new(false));
 
 /// The connections to the internet, and when one was last used. They're shared, so the next request goes out at once.
-pub struct Lines(Mutex<Option<(ureq::Agent, Instant)>>);
+/// Whether they're only over IPv4 comes last.
+pub struct Lines(Mutex<Option<(ureq::Agent, Instant)>>, AtomicBool);
 
 impl Lines {
     fn now(&self) -> ureq::Agent {
         let mut l = self.0.lock().unwrap();
-        let (agent, used) = l.get_or_insert_with(|| (lines(), Instant::now()));
+        let (agent, used) = l.get_or_insert_with(|| (lines(self.1.load(Ordering::Relaxed)), Instant::now()));
         *used = Instant::now();
         agent.clone()
     }
@@ -99,6 +114,14 @@ impl Lines {
         self.now().post(url)
     }
 
+    /// Only IPv4 from now on, or whatever there is again. (What's under way goes on as it is.)
+    pub fn only_four(&self, on: bool) {
+        if self.1.swap(on, Ordering::Relaxed) != on {
+            let old = self.0.lock().unwrap().take();
+            drop(old);
+        }
+    }
+
     /// Nothing was asked for in a while: what's still open is closed. (What's under way holds on to its own.)
     pub fn rest(&self) {
         let mut l = self.0.lock().unwrap();
@@ -108,9 +131,10 @@ impl Lines {
     }
 }
 
-fn lines() -> ureq::Agent {
+fn lines(only_four: bool) -> ureq::Agent {
     ureq::Agent::config_builder()
         .tls_config(tls())
+        .ip_family(if only_four { IpFamily::Ipv4Only } else { IpFamily::Any })
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(20)))
@@ -139,24 +163,31 @@ fn names_itself(headers: &[(&str, &str)]) -> bool {
 }
 
 /// Offline mode: nothing is asked of the internet.
-pub static OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static OFFLINE: AtomicBool = AtomicBool::new(false);
 
 pub fn is_offline() -> bool {
-    OFFLINE.load(std::sync::atomic::Ordering::Relaxed)
+    OFFLINE.load(Ordering::Relaxed)
 }
 
 /// There's no internet, as far as this PC knows.
-pub static LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static LOST: AtomicBool = AtomicBool::new(false);
 
 /// Nothing can be fetched: there's no internet, or offline mode is on.
 pub fn gone() -> bool {
-    is_offline() || LOST.load(std::sync::atomic::Ordering::Relaxed)
+    is_offline() || LOST.load(Ordering::Relaxed)
 }
 
 /// (A test takes the internet away with a file.)
 fn cut() -> bool {
     static FILE: LazyLock<Option<std::path::PathBuf>> = LazyLock::new(|| std::env::var_os("YIELD_OFFSCREEN").and(std::env::var_os("YIELD_DATA_DIR")).map(|d| std::path::Path::new(&d).join("no-net")));
     FILE.as_ref().is_some_and(|f| f.exists())
+}
+
+/// (A test has YouTube refuse some of the steps, named in a file.)
+pub fn refuses(step: &str) -> Result<()> {
+    static FILE: LazyLock<Option<std::path::PathBuf>> = LazyLock::new(|| std::env::var_os("YIELD_OFFSCREEN").and(std::env::var_os("YIELD_DATA_DIR")).map(|d| std::path::Path::new(&d).join("refuse")));
+    let refused = FILE.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.split_whitespace().any(|w| w == step));
+    if refused { Err(Error::Status(403)) } else { Ok(()) }
 }
 
 pub fn allowed() -> Result<()> {
@@ -197,6 +228,51 @@ pub fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Va
     }
     let bytes = read_all(req.send(body.to_string().as_bytes())?, 64 << 20)?;
     serde_json::from_slice(&bytes).map_err(|e| Error::Other(e.to_string()))
+}
+
+/// Where YouTube's phone apps ask. It knows all that the websites' addresses do, and answers on some networks where those
+/// only say 403.
+const PHONES: &str = "youtubei.googleapis.com";
+
+/// Which of the two is asked, and when both said 403.
+struct Detour {
+    phones: AtomicBool,
+    neither: Mutex<Option<Instant>>,
+}
+
+static DETOUR: Detour = Detour { phones: AtomicBool::new(false), neither: Mutex::new(None) };
+
+impl Detour {
+    /// Asks the usual address, or the other one if this one says 403. The one that answers is asked first from then on.
+    /// (Only for a 403: with "too many requests", asking somewhere else would just be more of them.)
+    fn ask<T>(&self, usual: &str, ask: impl Fn(&str) -> Result<T>) -> Result<T> {
+        let phones = self.phones.load(Ordering::Relaxed);
+        let (first, other) = if phones { (PHONES, usual) } else { (usual, PHONES) };
+        let answer = ask(first);
+        if !matches!(answer, Err(Error::Status(403))) || self.neither.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+            return answer;
+        }
+        let second = ask(other);
+        let refused = matches!(second, Err(Error::Status(403)));
+        *self.neither.lock().unwrap() = refused.then(Instant::now);
+        if second.is_ok() {
+            self.phones.store(!phones, Ordering::Relaxed);
+            crate::store::log(&format!("youtube: {first} says 403, {other} answers"));
+        } else if refused {
+            crate::store::log(&format!("youtube: {first} and {other} both say 403"));
+        }
+        if second.is_ok() { second } else { answer }
+    }
+}
+
+/// YouTube's websites say 403 here: what's only there needn't be tried.
+pub fn detoured() -> bool {
+    DETOUR.phones.load(Ordering::Relaxed)
+}
+
+/// Asks YouTube something, as its own websites and apps do.
+pub fn youtube(host: &str, endpoint: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value> {
+    DETOUR.ask(host, |host| refuses(host).and_then(|_| post_json(&format!("https://{host}/youtubei/v1/{endpoint}?prettyPrint=false"), body, headers)))
 }
 
 pub fn post_form(url: &str, form: &[(&str, &str)], headers: &[(&str, &str)]) -> Result<Value> {
@@ -390,5 +466,38 @@ pub fn find<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
         Value::Object(o) => o.iter().find_map(|(k, v)| if k == key && !v.is_null() { Some(v) } else { find(v, key) }),
         Value::Array(a) => a.iter().find_map(|v| find(v, key)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn a_403_goes_around() {
+        let d = Detour { phones: AtomicBool::new(false), neither: Mutex::new(None) };
+        let asked = RefCell::new(vec![]);
+        // Somebody answers, or says this.
+        let go = |site: Option<u16>, phones: Option<u16>| {
+            asked.borrow_mut().clear();
+            let r = d.ask("site", |h| {
+                asked.borrow_mut().push(h.to_string());
+                (if h == PHONES { phones } else { site }).map_or(Ok(()), |n| Err(Error::Status(n)))
+            });
+            (r.map_err(|e| e.to_string()), asked.borrow().len())
+        };
+        let no = |n: u16| Err(format!("HTTP {n}"));
+        assert_eq!(go(None, None), (Ok(()), 1));
+        assert_eq!(go(Some(429), None), (no(429), 1), "too many requests stay too many");
+        assert_eq!(go(Some(403), Some(429)), (no(403), 2));
+        assert_eq!(go(Some(403), None), (Ok(()), 2));
+        // From then on it's asked there, and back again if that one refuses.
+        assert_eq!((go(Some(403), None), asked.borrow()[0].as_str()), ((Ok(()), 1), PHONES));
+        assert_eq!(go(None, Some(403)), (Ok(()), 2));
+        assert_eq!((go(None, Some(403)), asked.borrow()[0].as_str()), ((Ok(()), 1), "site"));
+        // Both refuse: for a while only one is asked.
+        assert_eq!(go(Some(403), Some(403)), (no(403), 2));
+        assert_eq!(go(Some(403), Some(403)), (no(403), 1));
     }
 }

@@ -19,6 +19,7 @@ use crate::ui::Edit;
 use crate::yt::{Candidate, Quality, YT};
 use crate::{explore, home, links, local, offline, place, releases, store, taste, ytm};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -617,7 +618,9 @@ pub enum View {
 
 #[derive(Default)]
 pub struct Open {
-    pub page: Page,
+    pub page: Shared<Page>,
+    /// The page's songs as they're listed, and for which page, words and order that was worked out.
+    lists: RefCell<Option<Lists>>,
     pub loading: bool,
     pub error: Option<String>,
     pub filter: Edit,
@@ -635,15 +638,34 @@ pub struct Open {
     asked: HashSet<String>,
 }
 
+struct Lists {
+    of: Shared<Page>,
+    words: String,
+    order: (u8, bool),
+    shown: Arc<Vec<Song>>,
+    all: Arc<Vec<Song>>,
+    seconds: f64,
+}
+
 impl Open {
-    /// What the search field finds, in the order picked.
-    pub fn shown(&self) -> Vec<Song> {
+    /// What the search field finds, and all of the page's songs (what plays, and what's queued and downloaded), in the order
+    /// picked; and how long all of them take.
+    pub fn songs(&self) -> (Arc<Vec<Song>>, Arc<Vec<Song>>, f64) {
+        let mut lists = self.lists.borrow_mut();
+        let order = (self.sort, self.sort_down);
+        match &*lists {
+            Some(l) if l.of.same(&self.page) && l.order == order && l.words == self.filter.text => return (l.shown.clone(), l.all.clone(), l.seconds),
+            _ => {}
+        }
         let q = self.filter.text.trim().to_lowercase();
-        self.songs().into_iter().filter(|t| q.is_empty() || [&t.title, &t.artist, &t.album].iter().any(|x| x.to_lowercase().contains(&q))).collect()
+        let all = Arc::new(self.sorted());
+        let shown = if q.is_empty() { all.clone() } else { Arc::new(all.iter().filter(|t| [&t.title, &t.artist, &t.album].iter().any(|x| x.to_lowercase().contains(&q))).cloned().collect()) };
+        let seconds = all.iter().map(|s| s.duration).sum();
+        *lists = Some(Lists { of: self.page.clone(), words: self.filter.text.clone(), order, shown: shown.clone(), all: all.clone(), seconds });
+        (shown, all, seconds)
     }
 
-    /// All of the page's songs in the order picked: what plays, and what's queued and downloaded.
-    pub fn songs(&self) -> Vec<Song> {
+    fn sorted(&self) -> Vec<Song> {
         let mut all: Vec<Song> = self.page.songs.to_vec();
         match self.sort {
             1 => all.sort_by_key(|t| t.title.to_lowercase()),
@@ -954,6 +976,7 @@ pub struct App {
     stranded: bool,
     /// What's whole in the song cache, and when that was looked at.
     cached: (Option<Instant>, Vec<Song>),
+    counted: (Option<(usize, Option<Instant>, usize)>, usize),
     pub update: crate::update::Update,
     stop_move: Arc<std::sync::atomic::AtomicBool>,
     dirty_session: Option<Instant>,
@@ -1166,6 +1189,7 @@ impl App {
             tried: Default::default(),
             stranded: false,
             cached: (None, vec![]),
+            counted: (None, 0),
             update: Default::default(),
             stop_move: Default::default(),
             dirty_session: None,
@@ -1424,6 +1448,15 @@ impl App {
         self.cached.1 = videos.iter().filter_map(|v| place::remembered(v).or_else(|| found.remove(v))).filter(|s| !offline::has(&s.key()) && seen.insert(s.key())).collect();
     }
 
+    /// How many that are: asked for every frame, so it's only counted when there can be others.
+    pub fn count_offline(&mut self) -> usize {
+        let now = (offline::count(), self.cached.0, self.cached.1.len());
+        if self.counted.0 != Some(now) {
+            self.counted = (Some(now), now.0 + self.cached.1.iter().filter(|s| !offline::has(&s.key())).count());
+        }
+        self.counted.1
+    }
+
     /// What plays without the internet: the downloads, and after them what's whole in the cache.
     pub fn offline_songs(&self) -> Vec<Song> {
         let mut all = offline::songs();
@@ -1544,6 +1577,10 @@ impl App {
 
     /// What went wrong, and why if that's worth saying. A click opens the log.
     pub fn fail_by(&mut self, text: &str, e: &Error) {
+        if let (Error::Refused(_), Some(why)) = (e, e.plain()) {
+            // (It's nothing about this song, and there's only room for one sentence: the one that helps.)
+            return self.fail(t(why), &format!("{text}: {e}"));
+        }
         let text = e.plain().map_or(text.to_string(), |why| format!("{text}: {}", t(why)));
         self.fail(&text, &e.to_string());
     }
@@ -1800,10 +1837,10 @@ impl App {
         let view = self.view().clone();
         self.bio_open &= !fresh;
         let keep = if fresh { Open::default() } else { std::mem::take(&mut self.open) };
-        self.open = Open { number, loading: false, error: None, page: Page::default(), ..keep };
+        self.open = Open { number, loading: false, error: None, page: Default::default(), ..keep };
         let many = |n: usize| if n == 1 { t("1 song").to_string() } else { tf("{0} songs", &[&n]) };
         let show = |app: &mut App, title: String, subtitle: String, image: Option<String>, songs: Vec<Song>| {
-            app.open.page = Page { title, subtitle, image, songs, ..Default::default() };
+            app.open.page = Page { title, subtitle, image, songs, ..Default::default() }.into();
         };
         match view {
             View::Home | View::Library => {}
@@ -1813,7 +1850,7 @@ impl App {
                 let items: Vec<Tile> = self.releases.found.iter().map(releases::tile).collect();
                 let about = if items.is_empty() { t("Nothing yet. Follow artists with the bell on their page, and what they release shows up here.") } else { "" };
                 let sections = if items.is_empty() { vec![] } else { vec![Section { items, wrap: true, ..Default::default() }] };
-                self.open.page = Page { title: t("New music").into(), subtitle: t("From the artists you follow").into(), description: about.into(), sections, ..Default::default() };
+                self.open.page = Page { title: t("New music").into(), subtitle: t("From the artists you follow").into(), description: about.into(), sections, ..Default::default() }.into();
             }
             View::Downloads => {
                 self.cached.0 = None;
@@ -1840,7 +1877,7 @@ impl App {
                 let Some(c) = self.set.saved_collections.iter().find(|c| c.id == id).cloned() else { return };
                 if let Some(songs) = self.imported.get(&id).filter(|s| !s.is_empty()) {
                     // What was there last time, at once; and what's there now, when it comes.
-                    self.open.page = Page { title: c.name.clone(), subtitle: c.owner.clone(), image: c.image_url.clone(), songs: songs.clone(), collection: Some(c.clone()), ..Default::default() };
+                    self.open.page = Page { title: c.name.clone(), subtitle: c.owner.clone(), image: c.image_url.clone(), songs: songs.clone(), collection: Some(c.clone()), ..Default::default() }.into();
                 }
                 if let Some(l) = links::of(&c) {
                     self.fetch(move || links::open(&l, &progress(number)));
@@ -1916,7 +1953,7 @@ impl App {
                         YT.warm(s.clone());
                     }
                     let songs = p.all_songs_id.is_some() && p.is_artist;
-                    app.open.page = p;
+                    app.open.page = p.into();
                     crate::memory::tidy();
                     if songs {
                         app.more_songs(100); // (the page itself comes with five)
@@ -2127,7 +2164,7 @@ impl App {
                     let is_list = p.collection.is_some() && !p.is_artist;
                     if app.open.number == number {
                         app.open.loading = false;
-                        app.open.page = p.clone();
+                        app.open.page = p.clone().into();
                     }
                     if let Some(c) = p.collection.filter(|c| is_list && !app.is_kept(&c.id)) {
                         app.set.saved_collections.insert(0, Collection { added: Some(store::now_iso()), ..c.clone() });
@@ -2797,6 +2834,12 @@ impl App {
             });
         }
         self.failures += 1;
+        if matches!(e, Error::Refused(_)) && self.failures >= 2 {
+            // The next ones would be refused too. It stays here, for another try later.
+            self.failures = 0;
+            self.actions.push(WindowAction::State);
+            return self.fail_by(&tf("Couldn't fetch “{0}”", &[&s.title]), &e);
+        }
         if self.failures >= 5 {
             self.failures = 0;
             self.actions.push(WindowAction::State);

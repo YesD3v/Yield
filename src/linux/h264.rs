@@ -3,8 +3,7 @@
 
 //! H.264, for the videos behind Cinema: decoded by Cisco's OpenH264, as not every desktop has something for that.
 
-use crate::gfx::Pixels;
-use crate::video::to_bgra;
+use crate::video::Raw;
 use openh264::OpenH264API;
 use openh264::decoder::{Decoder, DecoderConfig, Flush};
 use openh264::formats::YUVSource;
@@ -17,7 +16,7 @@ pub struct H264 {
     /// When the pictures that went in are shown, the soonest first: they come out in that order.
     times: Vec<f64>,
     /// What came out and wasn't asked for yet.
-    out: VecDeque<(f64, Pixels)>,
+    out: VecDeque<(f64, Raw)>,
 }
 
 impl H264 {
@@ -36,14 +35,14 @@ impl H264 {
         if let Some(p) = self.decoder.decode(data)? {
             let at = self.times.remove(0);
             let ((w, h), (ys, us, _)) = (p.dimensions(), p.strides());
-            self.out.push_back((at, to_bgra((w as u32, h as u32), (p.y(), ys), (p.u(), p.v(), us, 1))));
+            self.out.push_back((at, Raw::new((w as u32, h as u32), (p.y(), ys), (p.u(), p.v(), us, 1))));
         }
         Ok(())
     }
 
     /// The next picture that's ready, in the order they're shown: None if it needs more first. Of the ones `wanted` says no
     /// to there's just when they'd be.
-    pub fn next(&mut self, wanted: impl Fn(f64) -> bool) -> Result<Option<(f64, Option<Pixels>)>> {
+    pub fn next(&mut self, wanted: impl Fn(f64) -> bool) -> Result<Option<(f64, Option<Raw>)>> {
         Ok(self.out.pop_front().map(|(at, p)| (at, Some(p).filter(|_| wanted(at)))))
     }
 

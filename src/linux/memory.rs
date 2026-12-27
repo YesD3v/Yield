@@ -33,8 +33,7 @@ pub fn tidy() {
     if SOON.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_secs(2));
+    crate::care::later(std::time::Duration::from_secs(2), || {
         SOON.store(false, Ordering::SeqCst);
         trim();
     });

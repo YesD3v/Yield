@@ -511,7 +511,7 @@ fn youtube(video: &str) -> Result<Option<Lyrics>> {
             return crate::ytm::post(endpoint, body);
         }
         body["context"] = json!({"client": {"clientName": "ANDROID_MUSIC", "clientVersion": "7.21.50", "androidSdkVersion": 34, "osName": "Android", "osVersion": "14", "hl": "en", "gl": "US"}});
-        net::post_json(&format!("https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"), &body, &[("User-Agent", "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 14) gzip")])
+        net::youtube("music.youtube.com", endpoint, &body, &[("User-Agent", "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 14) gzip")])
     };
     let page = ask("next", json!({"videoId": video, "isAudioOnly": true}), false)?;
     let Some(id) = net::find_all(&page, "browseId").into_iter().filter_map(Value::as_str).find(|b| b.starts_with("MPLY")) else { return Ok(None) };

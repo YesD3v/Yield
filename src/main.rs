@@ -27,6 +27,8 @@ mod gfx;
 #[cfg_attr(not(windows), path = "linux/h264.rs")]
 mod h264;
 mod hash;
+#[cfg(windows)]
+mod heap;
 mod home;
 mod icon_sets;
 mod icons;
@@ -37,6 +39,7 @@ mod links;
 mod local;
 mod logo;
 mod look;
+mod lookup;
 mod lyric_view;
 mod lyrics;
 mod marks;
@@ -54,6 +57,8 @@ mod overlays;
 mod picture;
 mod place;
 mod queue;
+#[cfg(all(windows, not(feature = "skia")))]
+mod redraw;
 mod releases;
 mod screens;
 mod settings;
@@ -82,6 +87,10 @@ mod you;
 mod win;
 mod yt;
 mod ytm;
+
+#[cfg(windows)]
+#[global_allocator]
+static HEAP: heap::Heap = heap::Heap::new();
 
 /// YIELD_QUALITY=high or saver, for the probes.
 fn quality() {
