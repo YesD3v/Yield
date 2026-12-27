@@ -124,6 +124,11 @@ pub struct Settings {
     pub logo_fade_middle: f64,
     pub own_icon_sets: Vec<IconSet>,
     pub own_icons: Vec<OwnIcon>,
+    /// What each kind of text is written in, the fonts people have, and the files of ones they took away: those go with the
+    /// next start.
+    pub text_looks: crate::fonts::TextLooks,
+    pub own_fonts: Vec<crate::fonts::OwnFont>,
+    pub fonts_gone: Vec<String>,
     pub window_place: Option<Vec<f64>>,
     pub window_maximized: bool,
     // the look
@@ -324,6 +329,9 @@ impl Default for Settings {
             logo_fade_middle: 50.0,
             own_icon_sets: vec![],
             own_icons: vec![],
+            text_looks: Default::default(),
+            own_fonts: vec![],
+            fonts_gone: vec![],
             window_place: None,
             window_maximized: false,
             look: s("glass"),
@@ -960,6 +968,13 @@ pub struct App {
     /// The previews above the settings, and what's on in them instead of the real song: how far it is, and whether it plays.
     pub previews: crate::previews::Previews,
     staged: Option<(f64, bool)>,
+    /// What texts are written in, worked out from these settings.
+    pub dressed: Option<(crate::fonts::TextLooks, Vec<crate::fonts::OwnFont>, std::rc::Rc<crate::gfx::Dress>)>,
+    /// The font that's being downloaded, the one that's asked about (and was last), and the kind of text whose fonts are open.
+    pub font_coming: Option<usize>,
+    pub font_ask: Option<usize>,
+    pub font_asked: usize,
+    pub font_open: Option<u64>,
     pub icon_edit: Option<IconEdit>,
     pub color_edit: Option<ColorEdit>,
     pub logo_covers: crate::logo::Covers,
@@ -1029,6 +1044,7 @@ pub enum WindowAction {
     PickCover,
     /// A file to make a button's icon out of.
     PickIcon,
+    PickFont,
     /// A config to read, and where the one in `config_out` goes.
     PickConfig,
     SaveConfig,
@@ -1056,6 +1072,7 @@ impl App {
         let mut set: Settings = store::load("settings.json");
         set.welcomed |= used; // (whoever had Yield before there was a tour knows it already)
         set.from_before();
+        crate::fonts::clear_gone(&mut set);
         crate::lang::set(&set.language);
         let player = Arc::new(Player::new(|e| post(move |app| app.on_audio(e))));
         let liked: Vec<Song> = store::load("liked.json");
@@ -1160,6 +1177,11 @@ impl App {
             drag_order: None,
             previews: Default::default(),
             staged: None,
+            dressed: None,
+            font_coming: None,
+            font_ask: None,
+            font_asked: 0,
+            font_open: None,
             icon_edit: None,
             color_edit: None,
             logo_covers: Default::default(),
@@ -1697,6 +1719,13 @@ impl App {
 
     /// Files dropped on the window go in the Music folder.
     pub fn take_files(&mut self, files: Vec<String>) {
+        let (fonts, files): (Vec<String>, Vec<String>) = files.into_iter().partition(|f| crate::fonts::is_font(f));
+        if !fonts.is_empty() {
+            self.take_fonts(fonts);
+            if files.is_empty() {
+                return;
+            }
+        }
         let n = self.working(t("Adding your files"));
         spawn(move || local::take(&files), move |app, count| {
             app.drop_notice(n);

@@ -36,7 +36,7 @@ fn travel(ui: &mut Ui, i: u64, r: Rect, over: f32) -> f32 {
 /// the pointer. Returns how wide they are, at most `r.w`.
 pub fn line(app: &mut App, ui: &mut Ui, place: &'static str, s: &Song, r: Rect, size: f32, o: f32) -> f32 {
     let p = ui.p;
-    let f = Font::new(size, 500);
+    let f = Font::new(size, 500).of(if place == "bar" { Text::Player } else { Text::Details });
     let (side, gap) = ((size * 1.5).round(), size * 0.95);
     let all = s.everyone();
     let i = id((place, "artists", s.key()));
@@ -109,7 +109,7 @@ pub fn words(app: &mut App, ui: &mut Ui, k: u64, s: &Song, r: Rect, size: f32) {
         }
         return;
     }
-    let (p, f) = (ui.p, Font::new(size, 500));
+    let (p, f) = (ui.p, Font::new(size, 500).of(Text::Details));
     let comma = ui.g.measure(",", &f, 0.0).0 + size * 0.28;
     let wide: Vec<f32> = all.iter().map(|a| ui.g.measure(&a.name, &f, 0.0).0).collect();
     let over = wide.iter().sum::<f32>() + comma * (all.len() - 1) as f32 - r.w;

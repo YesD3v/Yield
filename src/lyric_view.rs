@@ -77,11 +77,11 @@ struct Look {
 fn look(l: &LyricsLook, cinema: bool) -> Look {
     let (main, back, note, gap) = if cinema { (40.0, 25.0, 22.0, 14.0) } else { (27.0, 18.0, 15.5, 9.0) };
     let k = l.size as f32 / 100.0;
-    let font = |size: f32, weight: u16| Font { display: true, ..Font::new(size * k, weight) };
+    let font = |size: f32, weight: u16| Font { display: true, ..Font::new(size * k, weight) }.of(Text::Lyrics);
     Look {
         main: font(main, 800),
         back: font(back, 700),
-        note: Font::new(note * k, 600).wrap(0),
+        note: Font::new(note * k, 600).wrap(0).of(Text::Lyrics),
         gap: gap * l.gap as f32 / 100.0,
         blur: l.blur as f32 / 100.0 * if cinema { 1.0 } else { 0.7 },
         anchor: if cinema { 0.42 } else { 0.3 },
@@ -217,7 +217,7 @@ impl LyricView {
             return;
         }
         let noted = lines.iter().filter(|l| !l.translation.is_empty()).count();
-        let key = id((app.lyrics_number, app.lyrics_pick, lines.len(), view.w.to_bits(), l.main.size.to_bits(), l.gap.to_bits(), noted, ui.g.scale.to_bits()));
+        let key = id((app.lyrics_number, app.lyrics_pick, lines.len(), view.w.to_bits(), l.main.size.to_bits(), l.gap.to_bits(), noted, ui.g.scale.to_bits(), ui.g.worn()));
         if self.key != key {
             let same = self.rows.len() == lines.len() && self.key != 0;
             self.key = key;
@@ -998,7 +998,7 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
     let mark = s.is_explicit == Some(true);
     let (tx, ty) = at(0.0, w + 22.0);
     let room = (w - 60.0) * k;
-    let used = ui.g.text(&s.title, rect(tx, ty, room - if mark { 26.0 } else { 0.0 }, 36.0 * k), &Font::heading(26.0 * k), ink).0;
+    let used = ui.g.text(&s.title, rect(tx, ty, room - if mark { 26.0 } else { 0.0 }, 36.0 * k), &Font::heading(26.0 * k).of(Text::Songs), ink).0;
     if mark {
         ui.explicit_mark(tx + used + 9.0, ty + 17.0 * k - 4.0);
     }

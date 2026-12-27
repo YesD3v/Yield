@@ -17,6 +17,8 @@ mod discord;
 mod downloads;
 mod dsp;
 mod explore;
+mod fonts;
+mod quick_fonts;
 #[cfg(all(windows, not(feature = "skia")))]
 mod gfx;
 #[cfg(any(not(windows), feature = "skia"))]

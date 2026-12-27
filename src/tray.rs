@@ -77,6 +77,7 @@ fn ground(app: &mut App, ui: &mut Ui, m: &mut Tray) {
 
 /// `solid`: how much of it can be seen, while it comes and goes.
 pub fn draw(app: &mut App, ui: &mut Ui, m: &mut Tray, solid: f32) {
+    ui.g.wear(&app.dress());
     let light = app.is_light();
     let halftone = app.set.halftone();
     // Gray in Halftone, whatever the cover's color.
@@ -207,11 +208,11 @@ fn player(app: &mut App, ui: &mut Ui, r: Rect) {
     let left = c.right() + 13.0;
     let room = r.right() - left - 36.0;
     let mark = if s.is_explicit == Some(true) { 19.0 } else { 0.0 };
-    let used = ui.g.text(&s.title, rect(left + 14.0 * v, r.y + 9.0, room - mark, 20.0), &Font::new(14.5, 700), p.text.fade(1.0 - v)).0;
+    let used = ui.g.text(&s.title, rect(left + 14.0 * v, r.y + 9.0, room - mark, 20.0), &Font::new(14.5, 700).of(Text::Songs), p.text.fade(1.0 - v)).0;
     if mark > 0.0 {
         ui.explicit_mark(left + used + 6.0, r.y + 13.0);
     }
-    ui.g.text(&s.artist, rect(left + 14.0 * v, r.y + 31.0, room, 18.0), &Font::new(12.5, 500), p.subtle.fade(1.0 - v));
+    ui.g.text(&s.artist, rect(left + 14.0 * v, r.y + 31.0, room, 18.0), &Font::new(12.5, 500).of(Text::Details), p.subtle.fade(1.0 - v));
     ui.hit(id("tray words"), rect(r.x, r.y, r.w - 36.0, 56.0)); // (so they travel under the pointer, if they're long)
     let liked = app.is_liked(&s);
     if screens::heart(ui, id("tray heart"), rect(r.right() - 32.0, r.y + 11.0, 34.0, 34.0), liked, 15.0) {

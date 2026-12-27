@@ -413,8 +413,8 @@ fn words(app: &mut App, ui: &mut Ui, s: &Song, b: Rect, at: Pose) {
         x += 15.0 * (1.0 - 2.0 * c);
     }
     let size = 13.0 + (c * 4.0).round() / 4.0;
-    ui.g.text(&s.title, rect(x, b.y + 8.0 + 6.0 * c, b.right() - x - 38.0, 20.0), &Font::new(size, 700), p.text.mix(p.accent, c));
-    ui.g.text(&s.artist, rect(left, b.y + 27.0 + 9.0 * c, b.right() - left - 40.0, 18.0), &Font::new(12.0, 500), p.subtle);
+    ui.g.text(&s.title, rect(x, b.y + 8.0 + 6.0 * c, b.right() - x - 38.0, 20.0), &Font::new(size, 700).of(Text::Songs), p.text.mix(p.accent, c));
+    ui.g.text(&s.artist, rect(left, b.y + 27.0 + 9.0 * c, b.right() - left - 40.0, 18.0), &Font::new(12.0, 500).of(Text::Details), p.subtle);
     if o < 1.0 {
         ui.g.pop_layer();
     }

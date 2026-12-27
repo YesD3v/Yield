@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
 //! Words without DirectWrite: which font has each letter, how letters join, where lines break, and which way they run.
-//! Yield brings its own font; what that doesn't have (Arabic, Japanese, emoji...) comes from the fonts on the system.
+//! Yield brings its own font, and people can bring theirs; what those don't have (Arabic, Japanese, emoji...) comes from
+//! the fonts on the system.
 
-use crate::basics::Font;
+use crate::basics::{BASE, Family, Font, LINE, Worn};
 use rustybuzz::{Direction, UnicodeBuffer, Variation, ttf_parser::Tag};
 use skia_safe::font_arguments::{VariationPosition, variation_position::Coordinate};
 use skia_safe::{self as sk, FontArguments, FontMgr, FontStyle, TextBlob, TextBlobBuilder, Typeface};
@@ -16,9 +17,6 @@ static OWN: &[u8] = include_bytes!("../../assets/linux/Inter.ttf");
 
 /// Its letters are a little larger than Windows' for the same size, and Yield's sizes are Windows'.
 const SIZE: f32 = 0.945;
-/// How high a line is and where its letters stand, as with Windows' font: everything keeps its place.
-const LINE: f32 = 1.33;
-const BASE: f32 = 1.079;
 
 pub struct Laid {
     words: Option<TextBlob>,
@@ -33,10 +31,21 @@ impl Laid {
     }
 }
 
-/// Yield's own font, in one weight and for one range of sizes.
+/// Yield's own font, in one weight and for one range of sizes, or one that somebody brought.
 struct Own {
     face: Typeface,
     letters: rustybuzz::Face<'static>,
+    /// It has no bold letters, so they're made a little thicker.
+    thicker: bool,
+}
+
+/// What a text is written in: Yield's font and how large, and somebody's with its weight if it's in that.
+struct Cut {
+    own: (u16, u16),
+    size: f32,
+    brought: Option<(u64, u16)>,
+    fit: f32,
+    bold: bool,
 }
 
 /// A font from the system.
@@ -49,6 +58,8 @@ struct Other {
 pub struct Fonts {
     system: FontMgr,
     own: HashMap<(u16, u16), Own>,
+    /// The ones people brought, by their files and weight. None: that file is no font.
+    brought: HashMap<(u64, u16), Option<Own>>,
     others: Vec<Other>,
     /// Which of them has a letter (in bold or not); None: nobody does.
     found: HashMap<(char, bool), Option<usize>>,
@@ -57,6 +68,7 @@ pub struct Fonts {
 #[derive(Clone, Copy, PartialEq)]
 enum From {
     Own,
+    Brought,
     Other(usize),
 }
 
@@ -95,16 +107,50 @@ fn is_emoji(c: char) -> bool {
 
 impl Fonts {
     pub fn new() -> Fonts {
-        Fonts { system: FontMgr::new(), own: HashMap::new(), others: vec![], found: HashMap::new() }
+        Fonts { system: FontMgr::new(), own: HashMap::new(), brought: HashMap::new(), others: vec![], found: HashMap::new() }
     }
 
     /// The weight and the drawing for its size (small letters are wider set than large ones).
-    fn cut(f: &Font) -> (u16, u16) {
+    fn cut(&mut self, f: &Font, worn: Option<&Worn>) -> Cut {
         let weight = match f.weight {
             500 | 600 => 560,
             w => w,
         };
-        (weight, if f.display { 32 } else { ((f.size.clamp(14.0, 32.0) / 3.0).round() * 3.0).clamp(14.0, 32.0) as u16 })
+        let part = worn.map_or(1.0, |w| w.weight);
+        let heavy = |w: u16| if part == 1.0 { w } else { ((w as f32 * part / 10.0).round() as u16 * 10).clamp(100, 900) };
+        let font = worn.and_then(|w| w.font.clone()).filter(|font| self.bring(font, heavy(f.weight)));
+        Cut {
+            own: (heavy(weight), if f.display { 32 } else { ((f.size.clamp(14.0, 32.0) / 3.0).round() * 3.0).clamp(14.0, 32.0) as u16 }),
+            size: f.size * worn.map_or(1.0, |w| w.size),
+            fit: font.as_ref().map_or(1.0, |font| font.fit),
+            brought: font.map(|font| (font.key, heavy(f.weight))),
+            bold: f.weight >= 600,
+        }
+    }
+
+    /// Reads somebody's font in for a weight, if it isn't yet. False if it can't be used.
+    fn bring(&mut self, font: &Family, weight: u16) -> bool {
+        let system = &self.system;
+        self.brought.entry((font.key, weight)).or_insert_with(|| {
+            // The file whose weight is the nearest, or the one that has them all.
+            let (path, has, all) = font.files.iter().min_by_key(|(_, w, all)| if *all { 0 } else { w.abs_diff(weight) + 1 })?;
+            // (Kept for good: a handful of these are ever loaded.)
+            let bytes: &'static [u8] = Box::leak(std::fs::read(path).ok()?.into_boxed_slice());
+            let mut letters = rustybuzz::Face::from_slice(bytes, 0)?;
+            let plain = system.new_from_bytes(bytes, None)?;
+            let mut face = plain.clone();
+            if *all {
+                let axis = sk::FourByteTag::from_chars('w', 'g', 'h', 't');
+                let place = [Coordinate { axis, value: weight as f32 }];
+                face = plain.clone_with_arguments(&FontArguments::new().set_variation_design_position(VariationPosition { coordinates: &place })).unwrap_or(plain);
+                letters.set_variations(&[Variation { tag: Tag::from_bytes(b"wght"), value: weight as f32 }]);
+            }
+            Some(Own { face, letters, thicker: !*all && weight >= 600 && *has < 550 })
+        }).is_some()
+    }
+
+    fn brought(&self, cut: &Cut) -> Option<&Own> {
+        self.brought.get(cut.brought.as_ref()?)?.as_ref()
     }
 
     fn own(&mut self, cut: (u16, u16)) -> &Own {
@@ -117,7 +163,7 @@ impl Fonts {
             let face = plain.clone_with_arguments(&how).unwrap_or(plain);
             let mut letters = rustybuzz::Face::from_slice(OWN, 0).expect("Yield's font");
             letters.set_variations(&[Variation { tag: Tag::from_bytes(b"wght"), value: cut.0 as f32 }, Variation { tag: Tag::from_bytes(b"opsz"), value: cut.1 as f32 }]);
-            Own { face, letters }
+            Own { face, letters, thicker: false }
         })
     }
 
@@ -142,32 +188,34 @@ impl Fonts {
         i
     }
 
-    fn font(&mut self, from: From, f: &Font) -> sk::Font {
-        let (face, size) = match from {
-            From::Own => (self.own(Self::cut(f)).face.clone(), f.size * SIZE),
-            From::Other(i) => (self.others[i].face.clone(), f.size),
+    fn font(&mut self, from: From, cut: &Cut) -> sk::Font {
+        let (face, size, thicker) = match (from, self.brought(cut)) {
+            (From::Brought, Some(own)) => (own.face.clone(), cut.size * cut.fit, own.thicker),
+            (From::Other(i), _) => (self.others[i].face.clone(), cut.size, false),
+            _ => (self.own(cut.own).face.clone(), cut.size * SIZE, false),
         };
         let mut font = sk::Font::new(face, size);
+        font.set_embolden(thicker);
         // Letters as they are, at any place: not bent onto the pixels.
-        font.set_subpixel(true).set_linear_metrics(true).set_hinting(sk::FontHinting::None).set_edging(sk::font::Edging::AntiAlias).set_embedded_bitmaps(from != From::Own);
+        font.set_subpixel(true).set_linear_metrics(true).set_hinting(sk::FontHinting::None).set_edging(sk::font::Edging::AntiAlias).set_embedded_bitmaps(matches!(from, From::Other(_)));
         font
     }
 
     /// Which font each stretch of the text is in.
-    fn split(&mut self, text: &str, levels: &[Level], f: &Font) -> Vec<Run> {
+    fn split(&mut self, text: &str, levels: &[Level], cut: &Cut) -> Vec<Run> {
         let mut runs: Vec<Run> = vec![];
-        let bold = f.weight >= 600;
-        let cut = Self::cut(f);
         for (at, c) in text.char_indices() {
             let level = levels.get(at).map_or(0, |l| l.number());
             let before = runs.last().map(|r| r.font);
-            let has = |me: &mut Self| me.own(cut).letters.glyph_index(c).is_some();
+            let has = |me: &mut Self| me.own(cut.own).letters.glyph_index(c).is_some();
+            let first = |me: &Self| me.brought(cut).is_some_and(|b| b.letters.glyph_index(c).is_some());
             let font = match before {
                 Some(b) if follows(c) => b,
                 // A space between two words of another script stays with them.
                 Some(From::Other(i)) if c == ' ' && self.others[i].face.unichar_to_glyph(' ' as i32) != 0 => From::Other(i),
+                _ if first(self) => From::Brought,
                 _ if c.is_control() || has(self) => From::Own,
-                _ => self.other(c, bold).map_or(From::Own, From::Other),
+                _ => self.other(c, cut.bold).map_or(From::Own, From::Other),
             };
             match runs.last_mut() {
                 Some(r) if r.font == font && r.level == level => r.end = at + c.len_utf8(),
@@ -177,7 +225,7 @@ impl Fonts {
         runs
     }
 
-    fn shape(&mut self, text: &str, run: &mut Run, f: &Font) {
+    fn shape(&mut self, text: &str, run: &mut Run, cut: &Cut) {
         let part = &text[run.start..run.end];
         let shaped = |face: &rustybuzz::Face, size: f32| {
             let mut b = UnicodeBuffer::new();
@@ -189,18 +237,19 @@ impl Fonts {
             out.glyph_infos().iter().zip(out.glyph_positions()).map(|(g, p)| Glyph { id: g.glyph_id as u16, at: run.start + g.cluster as usize, wide: p.x_advance as f32 * k, dx: p.x_offset as f32 * k, dy: -p.y_offset as f32 * k }).collect::<Vec<_>>()
         };
         run.glyphs = match run.font {
-            From::Own => shaped(&self.own(Self::cut(f)).letters, f.size * SIZE),
+            From::Brought => self.brought(cut).map_or(vec![], |b| shaped(&b.letters, cut.size * cut.fit)),
+            From::Own => shaped(&self.own(cut.own).letters, cut.size * SIZE),
             From::Other(i) => {
                 if part.chars().any(joins) {
                     let o = &mut self.others[i];
                     let file = o.file.get_or_insert_with(|| o.face.to_font_bytes());
                     if let Some(face) = file.as_ref().and_then(|(bytes, n)| rustybuzz::Face::from_slice(bytes, *n)) {
-                        run.glyphs = shaped(&face, f.size);
+                        run.glyphs = shaped(&face, cut.size);
                         return;
                     }
                 }
                 // Each letter by itself: Chinese, Japanese, Korean, emoji.
-                let font = self.font(run.font, f);
+                let font = self.font(run.font, cut);
                 let all: Vec<(usize, char)> = part.char_indices().filter(|(_, c)| !matches!(*c as u32, 0x200B..=0x200F | 0xFE00..=0xFE0F)).collect();
                 let ids: Vec<u16> = all.iter().map(|(_, c)| font.unichar_to_glyph(*c as i32)).collect();
                 let mut wide = vec![0.0; ids.len()];
@@ -208,19 +257,20 @@ impl Fonts {
                 all.iter().zip(ids).zip(wide).map(|(((at, _), id), wide)| Glyph { id, at: run.start + at, wide, dx: 0.0, dy: 0.0 }).collect()
             }
         };
-        if run.font == From::Own && run.level % 2 == 0 {
+        if !matches!(run.font, From::Other(_)) && run.level % 2 == 0 {
             // (A line end or a tab has no letter.)
             run.glyphs.retain(|g| !text[g.at..].starts_with(['\n', '\r']));
         }
     }
 
     /// Lays words out: `width` is where lines end, if they do.
-    pub fn lay(&mut self, text: &str, f: &Font, width: f32) -> Laid {
+    pub fn lay(&mut self, text: &str, f: &Font, width: f32, worn: Option<&Worn>) -> Laid {
+        let cut = self.cut(f, worn);
         let (high, base) = if f.line > 0.0 { (f.line, f.line * 0.8) } else { (f.size * LINE, f.size * BASE) };
         let levels = if text.chars().any(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)) { BidiInfo::new(text, Some(Level::ltr())).levels } else { vec![] };
-        let mut runs = self.split(text, &levels, f);
+        let mut runs = self.split(text, &levels, &cut);
         for r in &mut runs {
-            self.shape(text, r, f);
+            self.shape(text, r, &cut);
         }
         // How wide each letter is, in the order they're read.
         let mut wide: Vec<(usize, f32)> = runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.at, g.wide))).collect();
@@ -236,8 +286,8 @@ impl Fonts {
         if f.lines > 0 && lines.len() > f.lines as usize {
             lines.truncate(f.lines as usize);
             let mark = "…";
-            let mut r = Run { font: From::Own, level: 0, start: 0, end: mark.len(), glyphs: vec![] };
-            self.shape(mark, &mut r, f);
+            let mut r = self.split(mark, &[], &cut).remove(0);
+            self.shape(mark, &mut r, &cut);
             let room = width - r.glyphs.iter().map(|g| g.wide).sum::<f32>();
             let last = lines.last_mut().unwrap();
             loop {
@@ -271,7 +321,7 @@ impl Fonts {
                 if glyphs.is_empty() {
                     continue;
                 }
-                let font = self.font(r.font, f);
+                let font = self.font(r.font, &cut);
                 let (ids, places) = out.alloc_run_pos(&font, glyphs.len(), None);
                 for ((id, place), g) in ids.iter_mut().zip(places).zip(glyphs) {
                     *id = g.id;
@@ -332,20 +382,20 @@ mod tests {
     fn lines_break_between_words() {
         let mut fonts = Fonts::new();
         let f = Font::new(14.0, 400).wrap(0);
-        let one = fonts.lay("All your music", &f, 10_000.0);
+        let one = fonts.lay("All your music", &f, 10_000.0, None);
         assert_eq!(one.line_count, 1);
-        let two = fonts.lay("All your music", &f, one.w * 0.8);
+        let two = fonts.lay("All your music", &f, one.w * 0.8, None);
         assert_eq!(two.line_count, 2);
         assert!(two.w < one.w && (two.h - 2.0 * one.h).abs() < 0.01);
         // A word that's too wide breaks inside, and dots come after the last line there's room for.
-        assert!(fonts.lay("Supercalifragilistic", &f, 40.0).line_count > 2);
-        let cut = fonts.lay("one two three four five six seven", &Font::new(14.0, 400).wrap(2), 60.0);
+        assert!(fonts.lay("Supercalifragilistic", &f, 40.0, None).line_count > 2);
+        let cut = fonts.lay("one two three four five six seven", &Font::new(14.0, 400).wrap(2), 60.0, None);
         assert!(cut.line_count == 2 && cut.w <= 60.5, "{} lines, {} wide", cut.line_count, cut.w);
     }
 
     #[test]
     fn nothing_is_nothing() {
-        let l = Fonts::new().lay("", &Font::new(14.0, 400), 100.0);
+        let l = Fonts::new().lay("", &Font::new(14.0, 400), 100.0, None);
         assert!(l.words().is_none() && l.w == 0.0 && l.line_count == 1);
     }
 }

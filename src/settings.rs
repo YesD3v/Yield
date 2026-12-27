@@ -18,7 +18,7 @@ const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
 #[cfg(not(windows))]
 const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES-LINUX.txt");
 
-const PAGES: [Page; 18] = [
+const PAGES: [Page; 19] = [
     ("you", "You", "", &icons::ARTIST, 9),
     ("playback", "Playback", "How songs sound and how fast they go.", &icons::PLAY, 0),
     ("equalizer", "Equalizer", "Shape the sound, or pick a curve that's ready.", &icons::EQUALIZER, 0),
@@ -29,6 +29,7 @@ const PAGES: [Page; 18] = [
     ("sidebar", "Sidebar", "Its buttons, their order, and how wide it is.", &icons::SIDEBAR, 1),
     ("bar", "Player bar", "How big the bar at the bottom is, and how it shows where the song is.", &icons::TASKBAR, 1),
     ("icons", "Icons", "Icon sets and your own icons, how big, how thick and in which colors, and Yield's logo.", &icons::GRID, 1),
+    ("fonts", "Fonts", "A font for every kind of text: bring your own, or download one.", &icons::LETTERS, 1),
     ("covers", "Covers", "How mixes, playlists and genres are drawn.", &icons::PICTURE, 1),
     ("config", "Config", "All of your settings in one: save them, share them, or use somebody else's. Your music, accounts and folders are never in it.", &icons::DOCS, 1),
     ("taste", "Recommendations", "How Yield picks music for you: Home, Explore, mixes, radio and what plays next.", &icons::SPARK, 2),
@@ -41,7 +42,7 @@ const PAGES: [Page; 18] = [
 const GROUPS: [&str; 4] = ["Player", "Interface", "Music", "Application"];
 
 /// What the search finds: (page, name, other words for it).
-const FINDS: [(&str, &str, &str); 66] = [
+const FINDS: [(&str, &str, &str); 68] = [
     ("you", "Your listening", "stats top artists songs hours played wrapped styles favorite album"),
     ("playback", "Speed", "faster slower tempo"),
     ("playback", "Slowed, nightcore", "reverb style edit sped up"),
@@ -84,6 +85,8 @@ const FINDS: [(&str, &str, &str); 66] = [
     ("icons", "Player buttons", "icons shuffle previous play pause next repeat heart size thickness"),
     ("icons", "Buttons at the bottom right", "icons lyrics queue cinema miniplayer speed effects sound volume size color thickness player"),
     ("icons", "Yield's logo", "icon mark top left corner color gradient monochrome fade direction outline pixels dots cover"),
+    ("fonts", "Your fonts", "font typeface letters own import ttf otf download google typography"),
+    ("fonts", "Every kind of text", "font size thickness bold bigger smaller text titles sidebar songs artists lyrics player covers miniplayer"),
     ("covers", "Mix covers", "photo full dotted dynamic color background custom own picture name text"),
     ("covers", "Playlist covers", "presets waves dotted dynamic color name text own library"),
     ("covers", "Genre cards", "dotted dynamic color background icons names text explore"),
@@ -133,6 +136,8 @@ pub struct Rows {
     shut: bool,
     /// Where the parts of the page start, for the preview above them.
     parts: Vec<(&'static str, f32)>,
+    /// What rows that are there more than once belong to.
+    within: u8,
 }
 
 const VALUE: f32 = 70.0;
@@ -141,7 +146,7 @@ const FOLD: f32 = 320.0;
 
 impl Rows {
     fn key(&self, what: &str) -> Id {
-        id((self.page, self.n, what))
+        id((self.page, self.n, what, self.within))
     }
 
     pub fn x(&self) -> f32 {
@@ -474,6 +479,86 @@ impl Rows {
         self.done(ui, hit)
     }
 
+    /// The font of one kind of text, on a button that's written in it. A click opens the ones there are, under the row, and
+    /// how large and thick the letters are.
+    #[allow(clippy::too_many_arguments)]
+    pub fn font(&mut self, app: &mut App, ui: &mut Ui, kind: Text, icon: &Icon, title: &str, about: &str, s: &mut Settings) -> bool {
+        use crate::fonts;
+        let (look, all) = (s.text_looks.of(kind).clone(), kind == Text::All);
+        let shown = if look.font.is_empty() { &s.text_looks.all.font } else { &look.font };
+        let own = s.own_fonts.iter().find(|f| f.id == *shown).cloned();
+        let mut words = if look.font.is_empty() && !all { t("Like all text").to_string() } else { fonts::name_of(s, &look.font) };
+        if look.size != 100.0 {
+            words += &format!(" · {:.0}%", look.size);
+        }
+        let f = Font::new(13.0, 600);
+        let w = fonts::in_font(ui, own.as_ref(), |ui| ui.g.measure(&words, &f, 0.0).0).min(210.0) + 47.0;
+        let (right, mid) = self.row(ui, icon, title, about, w);
+        let p = ui.p;
+        let k = self.key(title);
+        let w = ui.glide(k ^ 6, w, 200.0);
+        let b = rect(right - w, mid - 18.0, w, 36.0);
+        let got = ui.press(k, b);
+        let h = ui.glide(k, if got.hover { 1.0 } else { 0.0 }, 160.0);
+        ui.g.fill(b, 12.0, p.raised);
+        ui.g.fill(b, 12.0, p.hover.fade(h));
+        fonts::in_font(ui, own.as_ref(), |ui| ui.g.text_mid(&words, rect(b.x + 16.0, b.y, b.w - 45.0, b.h), &f, p.text));
+        if got.clicked {
+            app.font_open = if app.font_open == Some(k) { None } else { Some(k) };
+        }
+        let open = app.font_open == Some(k);
+        let turn = ui.glide(k ^ 3, if open { 180.0 } else { 0.0 }, 220.0);
+        ui.g.push_move(turned(turn, b.right() - 17.0, mid));
+        ui.g.icon(&icons::DOWN, rect(b.right() - 25.0, mid - 8.0, 16.0, 16.0), 10.0, p.subtle);
+        ui.g.pop_move();
+        let there = ui.glide(k ^ 7, if open { 1.0 } else { 0.0 }, FOLD);
+        if !open && there <= 0.0 {
+            return false;
+        }
+        self.unfold(ui, k ^ 9, there, open, |r, ui| {
+            let mut hit = false;
+            // "yield" is Yield's own where all text has another.
+            let mut fonts: Vec<(String, String, Option<fonts::OwnFont>)> = vec![];
+            if !all {
+                fonts.push((String::new(), t("Like all text").into(), s.own_fonts.iter().find(|f| f.id == s.text_looks.all.font).cloned()));
+            }
+            fonts.push((if all { String::new() } else { "yield".into() }, t("Yield's").into(), None));
+            fonts.extend(s.own_fonts.iter().map(|f| (f.id.clone(), f.name.clone(), Some(f.clone()))));
+            let (left, mut x, mut y) = (r.x + 69.0, r.x + 69.0, r.y + 2.0);
+            ui.slide(k ^ 10, (left, y), p.raised, false);
+            for (font, name, own) in fonts {
+                fonts::in_font(ui, own.as_ref(), |ui| {
+                    let w = ui.g.measure(&name, &f, 0.0).0.min(240.0) + 28.0;
+                    if x + w > r.x + r.w - 21.0 && x > left {
+                        (x, y) = (left, y + 40.0);
+                    }
+                    let b = rect(x, y, w, 34.0);
+                    let i = id((k, "font", &font));
+                    let got = ui.press(i, b);
+                    let on = look.font == font;
+                    let lit = ui.glide(i, if on { 1.0 } else { 0.0 }, 220.0);
+                    ui.g.fill(b, 12.0, p.raised.fade(1.0 - lit));
+                    ui.mark(i, b, 12.0, p.accent, on);
+                    ui.light(i, b, 12.0, got.hover && !on);
+                    ui.g.text_mid(&name, rect(b.x + 14.0, b.y, b.w - 26.0, b.h), &f, p.text.mix(p.on_accent, lit));
+                    if got.clicked && !on {
+                        s.text_looks.of(kind).font = font.clone();
+                        hit = true;
+                    }
+                    x += w + 6.0;
+                });
+            }
+            ui.slide_end();
+            r.y = y + 34.0 + 12.0;
+            r.within = kind as u8 + 1;
+            let l = s.text_looks.of(kind);
+            hit |= r.slide(ui, &icons::TEXT_SIZE, "Size", "", &mut l.size, fonts::SIZES, |v| format!("{v:.0}%"));
+            hit |= r.slide(ui, &icons::EDIT, "Thickness", "", &mut l.weight, fonts::THICK, |v| format!("{v:.0}%"));
+            r.within = 0;
+            hit
+        })
+    }
+
     /// What a color is picked with.
     fn palette(&mut self, ui: &mut Ui, k: Id, e: &mut crate::app::ColorEdit, v: &mut String, (auto, name): (Color, &str), cover: &[Color; 2]) -> bool {
         const READY: [&str; 14] = ["#FFFFFF", "#9A9AA0", "#141418", "#FF5A5F", "#FF8A3D", "#FFC93C", "#7DDB4A", "#2EC4B6", "#3FA7FF", "#5B6CFF", "#A56BFF", "#FF6FB5", "#B98A5E", "#DFF5CB"];
@@ -621,6 +706,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
     if ui.icon_button_in(id("settings close"), &icons::CLOSE, rect(view.right() - 45.0, view.y + 15.0, 30.0, 30.0), 11.0, "", c, 9.0) {
         app.overlay = Overlay::None;
     }
+    crate::fonts::notice(app, ui, r);
 }
 
 /// What the settings lie on: black, or a frostier glass.
@@ -693,7 +779,7 @@ fn settings_page(app: &mut App, ui: &mut Ui, view: Rect) {
 
 fn rows(page: &'static str, view: Rect, off: f32, scrolls: bool) -> Rows {
     let lead = if page == "you" { 26.0 } else { 4.0 };
-    Rows { x: view.x + 28.0, y: view.y - off + lead, w: view.w - 48.0 - if scrolls { 10.0 } else { 0.0 }, page, card: None, rows: 0, n: 0, off: false, since: (100.0, true), rising: false, view, shut: false, parts: vec![] }
+    Rows { x: view.x + 28.0, y: view.y - off + lead, w: view.w - 48.0 - if scrolls { 10.0 } else { 0.0 }, page, card: None, rows: 0, n: 0, off: false, since: (100.0, true), rising: false, view, shut: false, parts: vec![], within: 0 }
 }
 
 fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
@@ -708,6 +794,7 @@ fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         "sidebar" => crate::sidebar::page(app, ui, r),
         "bar" => crate::bar::page(app, ui, r),
         "icons" => crate::sidebar::icons_page(app, ui, r),
+        "fonts" => crate::fonts::page(app, ui, r),
         "covers" => covers(app, ui, r),
         "config" => crate::config::page(app, ui, r),
         "taste" => taste(app, ui, r),
@@ -2043,7 +2130,7 @@ fn import(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         let got = ui.press(k, b);
         ui.light(k, b, 12.0, ui.inside(&b));
         crate::screens::song_cover(app, ui, &m.track, rect(b.x + 11.0, b.y + 7.0, 40.0, 40.0), 8.0);
-        ui.g.text(&m.track.title, rect(b.x + 63.0, b.y + 9.0, b.w - 180.0, 20.0), &Font::new(14.0, 700), p.text);
+        ui.g.text(&m.track.title, rect(b.x + 63.0, b.y + 9.0, b.w - 180.0, 20.0), &Font::new(14.0, 700).of(Text::Songs), p.text);
         let line = if m.from.is_empty() { m.track.artist.clone() } else { format!("{} · {}", m.track.artist, tf("from “{0}”", &[&m.from])) };
         ui.g.text(&line, rect(b.x + 63.0, b.y + 29.0, b.w - 180.0, 18.0), &Font::new(12.0, 500), p.subtle);
         let at = |n: usize| rect(b.right() - 80.0 + 36.0 * n as f32, b.y + 11.0, 32.0, 32.0);
@@ -2293,7 +2380,7 @@ fn emblem(ui: &mut Ui, r: &mut Rows) {
     let white = |a: f32| Color::rgb(1.0, 1.0, 1.0).alpha(a);
     all_over(ui, b, 18.0, 0.36);
     ui.g.mark(rect(b.x + 28.0, b.y + 28.0, 48.0, 44.0), white(1.0));
-    ui.g.text("Yield", rect(b.x + 25.0, b.y + 84.0, 400.0, 60.0), &Font { stretch: 1.24, ..Font::heading(42.0) }, white(1.0));
+    ui.g.text("Yield", rect(b.x + 25.0, b.y + 84.0, 400.0, 60.0), &Font { stretch: 1.24, ..Font::heading(42.0) }.of(Text::Fixed), white(1.0));
     ui.g.text(&format!("{} {}", t("Version"), crate::update::VERSION), rect(b.x + 28.0, b.y + 137.0, 300.0, 18.0), &Font::new(13.0, 600), white(0.75));
     ui.g.text(t("A native music player. No ads, unlimited skips, and nothing you play leaves this PC."), rect(b.x + 28.0, b.y + 159.0, 440.0, 40.0), &Font::new(13.0, 500).wrap(2), white(0.6));
     let was = std::mem::replace(&mut ui.p, ui.dark);

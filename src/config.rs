@@ -26,6 +26,8 @@ enum Is {
     /// A color somebody picked (see `look::picked`), a plain one, or some of the first.
     Paint,
     Hex,
+    /// Which font: "google/Nunito" (see `fonts::OwnFont`).
+    Face,
     Paints(usize),
     Names(&'static [&'static str]),
     Nums(usize, f64, f64),
@@ -53,6 +55,12 @@ const ALL: &[(&str, Is)] = &[
     ("/BackdropMode", One(&["album", "color"])), ("/BackdropColor1", Hex), ("/BackdropColor2", Hex), ("/BackdropTint", Num(0.0, 100.0)), ("/BackdropBrightness", Num(0.0, 100.0)), ("/BackdropMotion", Yes), ("/BackdropMotionFps", Num(5.0, 120.0)),
     ("/HomeVisual", One(&["wave", "bars", "dots"])), ("/PlayingMark", One(&["wave", "bars", "speaker"])),
     ("/MixDots", Yes), ("/MixDynamic", Yes), ("/MixNames", Yes), ("/ListDots", Yes), ("/ListDynamic", Yes), ("/ListNames", Yes), ("/GenreDots", Yes), ("/GenreIcons", Yes), ("/GenreNames", Yes), ("/GenreDynamic", Yes), ("/ServiceCorner", Yes),
+    // fonts: only which ones, the files stay where they are
+    ("/TextLooks/All/Font", Face), ("/TextLooks/All/Size", Num(80.0, 125.0)), ("/TextLooks/All/Weight", Num(50.0, 150.0)), ("/TextLooks/Titles/Font", Face), ("/TextLooks/Titles/Size", Num(80.0, 125.0)), ("/TextLooks/Titles/Weight", Num(50.0, 150.0)),
+    ("/TextLooks/Sidebar/Font", Face), ("/TextLooks/Sidebar/Size", Num(80.0, 125.0)), ("/TextLooks/Sidebar/Weight", Num(50.0, 150.0)), ("/TextLooks/Songs/Font", Face), ("/TextLooks/Songs/Size", Num(80.0, 125.0)), ("/TextLooks/Songs/Weight", Num(50.0, 150.0)),
+    ("/TextLooks/Details/Font", Face), ("/TextLooks/Details/Size", Num(80.0, 125.0)), ("/TextLooks/Details/Weight", Num(50.0, 150.0)), ("/TextLooks/Player/Font", Face), ("/TextLooks/Player/Size", Num(80.0, 125.0)), ("/TextLooks/Player/Weight", Num(50.0, 150.0)),
+    ("/TextLooks/Lyrics/Font", Face), ("/TextLooks/Lyrics/Size", Num(80.0, 125.0)), ("/TextLooks/Lyrics/Weight", Num(50.0, 150.0)), ("/TextLooks/Covers/Font", Face), ("/TextLooks/Covers/Size", Num(80.0, 125.0)), ("/TextLooks/Covers/Weight", Num(50.0, 150.0)),
+    ("/TextLooks/Mini/Font", Face), ("/TextLooks/Mini/Size", Num(80.0, 125.0)), ("/TextLooks/Mini/Weight", Num(50.0, 150.0)),
     // the sound
     ("/Speed", Num(0.5, 2.0)), ("/Semitones", Num(-12.0, 12.0)), ("/PitchFollows", Yes), ("/Reverb", Num(0.0, 100.0)), ("/Room", One(&["room", "hall", "space"])), ("/Orbit", Yes), ("/OrbitSeconds", Num(3.0, 30.0)),
     ("/EqEnabled", Yes), ("/EqGains", Nums(5, -12.0, 12.0)), ("/SameLoudness", Yes), ("/LoudnessLevel", One(&["quiet", "normal", "loud"])), ("/PauseOnUnplug", Yes), ("/PlayOnReplug", Yes),
@@ -87,6 +95,7 @@ impl Is {
             One(all) => v.as_str().filter(|s| all.contains(s)).map(Value::from),
             Paint => paint(v),
             Hex => paint(v).filter(|v| v.as_str().is_some_and(|s| s.starts_with('#'))),
+            Face => v.as_str().filter(|s| s.is_empty() || *s == "yield" || s.chars().count() <= 70 && s.split_once('/').is_some_and(|(from, name)| ["google", "own"].contains(&from) && *name == clean(name))).map(Value::from),
             Paints(most) => v.as_array().filter(|a| a.len() <= *most)?.iter().map(paint).collect::<Option<Vec<_>>>().map(Value::from),
             Names(all) => {
                 let mut out: Vec<&str> = vec![];
@@ -172,7 +181,7 @@ fn put(all: &mut Map<String, Value>, path: &str, v: Value) {
     match path[1..].split_once('/') {
         Some((group, name)) => {
             if let Some(g) = all.entry(group).or_insert_with(|| json!({})).as_object_mut() {
-                g.insert(name.into(), v);
+                put(g, &format!("/{name}"), v);
             }
         }
         None => { all.insert(path[1..].into(), v); }
@@ -411,6 +420,7 @@ impl App {
             let new = c.on(&app.usual_settings(), &files);
             app.take_settings(new);
             app.done(&tf("“{0}” is on", &[&c.title]));
+            crate::fonts::say_missing(app);
         });
     }
 

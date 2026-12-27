@@ -38,6 +38,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect, s: &Settings, time: f32, key: &
 pub fn window(app: &mut App, ui: &mut Ui, r: Rect, (tall, round, player): (f32, f32, bool), s: &Settings, time: f32, key: &str) {
     let real = std::mem::replace(&mut app.set, Settings { list_dynamic: false, list_dots: s.mix_dots, ..s.clone() });
     let was = (ui.p, ui.cover, ui.three, std::mem::replace(&mut ui.mouse, (-1.0, -1.0)), std::mem::replace(&mut ui.off, true));
+    let worn = ui.g.wear(&std::rc::Rc::new(crate::fonts::dress(&s.text_looks, &s.own_fonts)));
     let light = app.is_light();
     let time = time.max(0.0);
     let (n, part) = ((time / LONG) as usize, time % LONG);
@@ -96,6 +97,7 @@ pub fn window(app: &mut App, ui: &mut Ui, r: Rect, (tall, round, player): (f32, 
     ui.g.pop_move();
     ui.g.pop_move();
     (ui.p, ui.cover, ui.three, ui.mouse, ui.off) = was;
+    ui.g.wear(&worn);
     app.set = real;
 }
 
@@ -180,7 +182,7 @@ fn page(app: &mut App, ui: &mut Ui, r: Rect, s: &Settings, hue: f32, time: f32) 
             let c = rect(x + i as f32 * (size + gap), y, size, size);
             let look = format!("wave:{}:{}|", (i + 3 * row) % 8, if s.mix_dynamic && row == 0 { hue } else { own });
             presets::cover(app, ui, &look, c, 10.0);
-            ui.g.text(names[(i + 3 * row) % 7], rect(c.x + 1.0, c.bottom() + 8.0, size, 20.0), &Font::new(13.0, 600), p.text);
+            ui.g.text(names[(i + 3 * row) % 7], rect(c.x + 1.0, c.bottom() + 8.0, size, 20.0), &Font::new(13.0, 600).of(Text::Songs), p.text);
         }
         y += size + 46.0;
     }

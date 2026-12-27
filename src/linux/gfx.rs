@@ -167,6 +167,7 @@ pub struct Gfx {
     texts: HashMap<u64, (Rc<Laid>, u64)>,
     kept: HashMap<u64, (Image, Rect, u64)>,
     fonts: Rc<RefCell<Fonts>>,
+    dress: Rc<Dress>,
     device: Rc<Device>,
     frame: u64,
     pub scale: f32,
@@ -232,6 +233,7 @@ impl Gfx {
             texts: HashMap::new(),
             kept: HashMap::new(),
             fonts,
+            dress: Rc::default(),
             device,
             frame: 0,
             scale: 1.0,
@@ -249,7 +251,7 @@ impl Gfx {
 
     /// For another window: the same graphics device, with its own laid out words.
     pub fn twin(&self) -> Gfx {
-        Self::on(self.device.clone(), self.fonts.clone())
+        Gfx { dress: self.dress.clone(), ..Self::on(self.device.clone(), self.fonts.clone()) }
     }
 
     // ---------------------------------------------------------------- windows and pictures to draw on
@@ -414,7 +416,7 @@ impl Gfx {
     /// `area` is what it draws in; `key` has to change with how it looks.
     pub fn blurred(&mut self, key: u64, area: Rect, sigma: f32, opacity: f32, draw: impl FnOnce(&mut Gfx)) {
         let mut h = DefaultHasher::new();
-        (key, (sigma * 4.0) as u32, area.w.to_bits(), area.h.to_bits(), self.scale.to_bits()).hash(&mut h);
+        (key, (sigma * 4.0) as u32, area.w.to_bits(), area.h.to_bits(), self.scale.to_bits(), self.dress.key).hash(&mut h);
         let key = h.finish();
         if !self.kept.contains_key(&key) {
             let Some(img) = self.make_blurred(area, sigma, draw) else { return };
@@ -687,23 +689,34 @@ impl Gfx {
 
     // ---------------------------------------------------------------- words
 
+    /// What texts are written in from now on. Returns what they were.
+    pub fn wear(&mut self, dress: &Rc<Dress>) -> Rc<Dress> {
+        std::mem::replace(&mut self.dress, dress.clone())
+    }
+
+    /// Changes with what texts are written in: for what's worked out from how wide they are.
+    pub fn worn(&self) -> u64 {
+        self.dress.key
+    }
+
     pub fn lay(&mut self, text: &str, f: &Font, width: f32) -> Rc<Laid> {
-        let width = if f.wrap || f.align != 0 { (width / f.stretch).max(1.0) } else { 100_000.0 };
+        let width = if f.wrap || f.align != 0 { (width / self.dress.wide(f)).max(1.0) } else { 100_000.0 };
+        let worn = self.dress.of(f);
         let mut h = DefaultHasher::new();
-        (text, f.size.to_bits(), f.weight, f.display, f.wrap, f.lines, f.line.to_bits(), f.align, width.to_bits()).hash(&mut h);
+        (text, f.size.to_bits(), f.weight, f.display, f.wrap, f.lines, f.line.to_bits(), f.align, width.to_bits(), worn.map_or(0, |w| w.key)).hash(&mut h);
         let key = h.finish();
         if let Some((l, used)) = self.texts.get_mut(&key) {
             *used = self.frame;
             return l.clone();
         }
-        let laid = Rc::new(self.fonts.borrow_mut().lay(text, f, width));
+        let laid = Rc::new(self.fonts.borrow_mut().lay(text, f, width, worn));
         self.texts.insert(key, (laid.clone(), self.frame));
         laid
     }
 
     pub fn measure(&mut self, text: &str, f: &Font, width: f32) -> (f32, f32) {
         let l = self.lay(text, f, width);
-        (l.w * f.stretch, l.h)
+        (l.w * self.dress.wide(f), l.h)
     }
 
     /// A new frame: `live` is what's under the pointer.
@@ -723,7 +736,8 @@ impl Gfx {
     /// Returns how wide and high.
     pub fn text(&mut self, text: &str, r: Rect, f: &Font, c: Color) -> (f32, f32) {
         let l = self.lay(text, f, r.w);
-        let wide = l.w * f.stretch;
+        let stretch = self.dress.wide(f);
+        let wide = l.w * stretch;
         let too_long = !f.wrap && wide > r.w + 0.5;
         let (mut x, y) = (r.x, r.y);
         if !f.wrap && f.align != 0 && too_long {
@@ -743,7 +757,7 @@ impl Gfx {
             if off > 0.0 {
                 // Drawn once as a picture: that can move by less than a pixel, so it glides.
                 let (high, left) = (l.h, Font { align: 0, ..*f });
-                (c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits(), f.stretch.to_bits()).hash(&mut h);
+                (c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits(), stretch.to_bits()).hash(&mut h);
                 let key = h.finish();
                 let fade = (r.w * 0.4).min(28.0);
                 let near = off.min(long - off);
@@ -760,13 +774,13 @@ impl Gfx {
                 return (r.w, high);
             }
         }
-        if f.stretch != 1.0 {
-            self.push_move(Matrix3x2 { m11: f.stretch, m12: 0.0, m21: 0.0, m22: 1.0, m31: x, m32: 0.0 });
+        if stretch != 1.0 {
+            self.push_move(Matrix3x2 { m11: stretch, m12: 0.0, m21: 0.0, m22: 1.0, m31: x, m32: 0.0 });
             x = 0.0;
         }
         if too_long {
-            let end = x + r.w / f.stretch;
-            let fade = (r.w / f.stretch * 0.4).min(28.0);
+            let end = x + r.w / stretch;
+            let fade = (r.w / stretch * 0.4).min(28.0);
             self.push_clip(rect(x - 2.0, y - 4.0, end - x + 2.0, l.h + 8.0));
             if let Some(p) = self.gradient((end - fade, 0.0), (end, 0.0), &[(0.0, c), (1.0, c.alpha(0.0))]) {
                 self.write(&l, x, y, &p);
@@ -775,7 +789,7 @@ impl Gfx {
         } else {
             self.write(&l, x, y, &paint(c));
         }
-        if f.stretch != 1.0 {
+        if stretch != 1.0 {
             self.pop_move();
         }
         (wide.min(r.w), l.h)

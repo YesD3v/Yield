@@ -130,7 +130,7 @@ fn item(app: &mut App, ui: &mut Ui, key: &str, look: Option<Look>, text: &str, r
         icon_sets::draw_now(app, ui, l, rect(r.x + 0.5, r.y, column, r.h), 16.5 * size.k, c, 0.85, size.thick);
     }
     if open > 0.02 {
-        ui.g.text_mid(text, rect(r.x + column + 4.0, r.y, (r.w - column - 10.0).max(1.0), r.h), &Font::new(14.0, 600), c.fade(open));
+        ui.g.text_mid(text, rect(r.x + column + 4.0, r.y, (r.w - column - 10.0).max(1.0), r.h), &Font::new(14.0, 600).of(Text::Sidebar), c.fade(open));
     } else if got.hover {
         ui.tip(i, r, text);
     }
@@ -275,7 +275,7 @@ pub fn still(app: &mut App, ui: &mut Ui, r: Rect, open: f32, name: &str) {
     let all = first + here.len() + 4;
     let (margin, column) = (size.margin(open), size.column(open));
     let (x, w) = (r.x + margin, r.w - 2.0 * margin);
-    let f = Font::new(14.0, 600);
+    let f = Font::new(14.0, 600).of(Text::Sidebar);
     let v = ui.glide(id((name, "still fold")), if has_fold { 1.0 } else { 0.0 }, 260.0);
     if v > 0.01 {
         let look = icon_sets::now(app, "Fold");

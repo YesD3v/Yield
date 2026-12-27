@@ -150,7 +150,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         ui.g.circle(d.mid().0, d.mid().1, 12.5, p.floor);
         ui.g.circle(d.mid().0, d.mid().1, 11.0, if n == 0 { p.accent } else { p.raised });
         ui.g.text_mid(&(n + 1).to_string(), d, &Font::new(11.5, 700).center(), if n == 0 { p.on_accent } else { p.text });
-        ui.g.text(name, rect(b.x + 6.0, b.y + 108.0, b.w - 12.0, 18.0), &Font::new(13.0, 700).center(), p.text);
+        ui.g.text(name, rect(b.x + 6.0, b.y + 108.0, b.w - 12.0, 18.0), &Font::new(13.0, 700).center().of(Text::Details), p.text);
         ui.g.text(&tf("{0} plays", &[&thousands(*plays as u64)]), rect(b.x + 6.0, b.y + 125.0, b.w - 12.0, 16.0), &Font::new(11.5, 500).center(), p.subtle);
         if got.clicked {
             app.overlay = Overlay::None;
@@ -179,8 +179,8 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: &mut Rows) {
             ui.g.icon(&icons::PLAY, c, 13.0, Color::rgb(1.0, 1.0, 1.0).alpha(h));
         }
         let room = b.w * 0.5;
-        ui.g.text(&s.title, rect(c.right() + 14.0, b.y + 8.0, room, 20.0), &Font::new(14.0, 700), p.text);
-        ui.g.text(&s.artist, rect(c.right() + 14.0, b.y + 28.0, room, 18.0), &Font::new(12.0, 500), p.subtle);
+        ui.g.text(&s.title, rect(c.right() + 14.0, b.y + 8.0, room, 20.0), &Font::new(14.0, 700).of(Text::Songs), p.text);
+        ui.g.text(&s.artist, rect(c.right() + 14.0, b.y + 28.0, room, 18.0), &Font::new(12.0, 500).of(Text::Details), p.subtle);
         // How it compares with the first.
         let long = 118.0;
         let line = rect(b.right() - long - 62.0, b.mid().1 - 3.0, long, 6.0);

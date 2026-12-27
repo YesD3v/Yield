@@ -745,6 +745,7 @@ impl Yield {
                         app.take_icon(f);
                     }
                 }),
+                WindowAction::PickFont => desktop::pick(desktop::Pick::Font, owner, |app, f| app.take_fonts(f)),
                 WindowAction::PickConfig => desktop::pick(desktop::Pick::Config, owner, |app, mut f| {
                     if let Some(f) = f.pop() {
                         app.import_config(f);

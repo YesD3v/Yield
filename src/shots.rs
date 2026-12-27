@@ -230,6 +230,11 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
             }
             // A set of icons of one's own, and files for its buttons: "icon=Home,C:/home.svg".
             "icons" => app.new_icon_set(),
+            // Fonts: files to bring, one of the quick ones to be asked about, and to download.
+            "font" => app.take_fonts(with.split(';').map(Into::into).collect()),
+            "fontask" => app.font_ask = with.parse().ok(),
+            "fontdrop" => app.drop_font(with),
+            "fontget" => app.download_font(with.parse().unwrap_or(0)),
             "icon" => {
                 let (button, path) = with.split_once(',').unwrap_or((with, ""));
                 if let (Some(e), Some(b)) = (&mut app.icon_edit, crate::icon_sets::BUTTONS.iter().find(|b| b.0 == button)) {

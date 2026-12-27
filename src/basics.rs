@@ -107,14 +107,93 @@ pub struct Font {
     pub align: u8,
     /// Windows' icon font (only there).
     pub icons: bool,
+    /// What it's for: people can give each kind of text a font of its own.
+    pub kind: Text,
 }
+
+/// The kinds of text there are.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Text {
+    /// Everything that's none of the others.
+    #[default]
+    All,
+    Titles,
+    Sidebar,
+    Songs,
+    Details,
+    Player,
+    Lyrics,
+    Covers,
+    Mini,
+    /// Yield's own name: that stays as it is.
+    Fixed,
+}
+
+/// How many of them can be changed.
+pub const TEXTS: usize = 9;
+
+/// The files of a font, one for each weight if it isn't all of them in one.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Family {
+    pub id: String,
+    /// Another one as soon as it has other files.
+    pub key: u64,
+    pub files: Vec<(std::path::PathBuf, u16, bool)>,
+    /// How much larger its letters have to be to look as large as the others.
+    pub fit: f32,
+}
+
+/// What one kind of text is written in.
+#[derive(Clone, Debug)]
+pub struct Worn {
+    /// None is Yield's.
+    pub font: Option<std::rc::Rc<Family>>,
+    pub size: f32,
+    pub weight: f32,
+    /// Tells two of them apart; 0 is just how it comes.
+    pub key: u64,
+}
+
+impl Default for Worn {
+    fn default() -> Self {
+        Worn { font: None, size: 1.0, weight: 1.0, key: 0 }
+    }
+}
+
+/// The same for all kinds.
+#[derive(Clone, Debug, Default)]
+pub struct Dress {
+    pub kinds: [Worn; TEXTS],
+    pub key: u64,
+}
+
+impl Dress {
+    /// What this is written in, unless that's just how it comes.
+    pub fn of(&self, f: &Font) -> Option<&Worn> {
+        let kind = if f.kind == Text::All && f.display { Text::Titles } else { f.kind };
+        self.kinds.get(kind as usize).filter(|w| w.key != 0 && !f.icons)
+    }
+
+    /// How much wider the letters are drawn: only Yield's own are.
+    pub fn wide(&self, f: &Font) -> f32 {
+        if self.of(f).is_some_and(|w| w.font.is_some()) { 1.0 } else { f.stretch }
+    }
+}
+
+/// How high a line of Yield's font is, and where its letters stand, for each point of its size: other fonts keep to that, so
+/// everything stays in its place.
+pub const LINE: f32 = 1.33;
+pub const BASE: f32 = 1.079;
 
 impl Font {
     pub const fn new(size: f32, weight: u16) -> Font {
-        Font { size, weight, display: false, stretch: 1.0, wrap: false, lines: 0, line: 0.0, align: 0, icons: false }
+        Font { size, weight, display: false, stretch: 1.0, wrap: false, lines: 0, line: 0.0, align: 0, icons: false, kind: Text::All }
     }
     pub const fn heading(size: f32) -> Font {
-        Font { size, weight: 700, display: true, stretch: 1.16, wrap: false, lines: 0, line: 0.0, align: 0, icons: false }
+        Font { size, weight: 700, display: true, stretch: 1.16, wrap: false, lines: 0, line: 0.0, align: 0, icons: false, kind: Text::All }
+    }
+    pub const fn of(self, kind: Text) -> Font {
+        Font { kind, ..self }
     }
     pub const fn center(self) -> Font {
         Font { align: 1, ..self }
@@ -251,7 +330,7 @@ pub trait Pen {
     fn end(&mut self, closed: bool);
 }
 
-/// Reads a path: M, L, H, V, C, A and Z, with absolute places.
+/// Reads a path: M, L, H, V, C, Q, A and Z, with absolute places.
 pub fn parse(path: &str, pen: &mut impl Pen) {
     let mut tokens: Vec<String> = Vec::new();
     for c in path.chars() {
@@ -293,6 +372,14 @@ pub fn parse(path: &str, pen: &mut impl Pen) {
                 let (a, b) = ((n(), n()), (n(), n()));
                 at = (n(), n());
                 pen.curve(a, b, at);
+                continue;
+            }
+            'Q' => {
+                // (As the other kind of curve that's the same.)
+                let (q, from) = ((n(), n()), at);
+                at = (n(), n());
+                let near = |p: (f32, f32)| (p.0 + (q.0 - p.0) * 2.0 / 3.0, p.1 + (q.1 - p.1) * 2.0 / 3.0);
+                pen.curve(near(from), near(at), at);
                 continue;
             }
             'A' => {

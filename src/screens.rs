@@ -89,7 +89,7 @@ pub fn mix_words(ui: &mut Ui, words: &str, c: Rect) {
     let k = c.w / 480.0;
     let white = Color::rgb(1.0, 1.0, 1.0);
     ui.g.mark(rect(c.x + 31.0 * k, c.y + 31.0 * k, 58.0 * k, 53.0 * k), white);
-    let face = |size: f32| Font { display: true, stretch: 1.3, ..Font::new(size, 800) };
+    let face = |size: f32| Font { display: true, stretch: 1.3, ..Font::new(size, 800) }.of(Text::Covers);
     let lines: Vec<&str> = words.split('\n').collect();
     let wide = lines.iter().map(|l| ui.g.measure(&l.replace('|', "  "), &face(100.0), 0.0).0).fold(1.0, f32::max);
     let size = match lines.len() { 1 => 115.0f32, 2 => 96.0, _ => 78.0 }.min(100.0 * 414.0 / wide);
@@ -110,7 +110,7 @@ pub fn mix_words(ui: &mut Ui, words: &str, c: Rect) {
 /// A genre's name in big letters on its card.
 pub fn card_words(ui: &mut Ui, title: &str, c: Rect) {
     let k = c.w / 528.0;
-    let face = |size: f32| Font { display: true, stretch: 1.22, ..Font::new(size, 800) };
+    let face = |size: f32| Font { display: true, stretch: 1.22, ..Font::new(size, 800) }.of(Text::Covers);
     let room = 460.0;
     let name = title.to_uppercase();
     let fits = |ui: &mut Ui, lines: &[String]| {
@@ -164,6 +164,7 @@ pub fn song_cover(app: &mut App, ui: &mut Ui, s: &Song, r: Rect, radius: f32) {
 // ---------------------------------------------------------------- everything
 
 pub fn draw(app: &mut App, ui: &mut Ui, st: &mut Stage) {
+    ui.g.wear(&app.dress());
     let light = app.is_light();
     let halftone = app.set.halftone();
     let want = app.accent(light);
@@ -612,8 +613,8 @@ fn tile(app: &mut App, ui: &mut Ui, tl: &Tile, key: u64, r: Rect) {
             ui.g.icon(&icons::PLAY, b, 14.0, p.on_accent.fade(h));
         }
         let align = u8::from(round);
-        ui.g.text(&tl.title, rect(c.x + 2.0, c.bottom() + 10.0, 164.0, 20.0), &Font { align, ..Font::new(14.0, 700) }, p.text);
-        ui.g.text(&tl.subtitle, rect(c.x + 2.0, c.bottom() + 31.0, 164.0, 18.0), &Font { align, ..Font::new(12.0, 500) }, p.subtle);
+        ui.g.text(&tl.title, rect(c.x + 2.0, c.bottom() + 10.0, 164.0, 20.0), &Font { align, ..Font::new(14.0, 700) }.of(Text::Songs), p.text);
+        ui.g.text(&tl.subtitle, rect(c.x + 2.0, c.bottom() + 31.0, 164.0, 18.0), &Font { align, ..Font::new(12.0, 500) }.of(Text::Details), p.subtle);
     }
     ui.g.pop_move();
     if got.clicked {
@@ -1205,11 +1206,11 @@ fn shelf_row(app: &mut App, ui: &mut Ui, s: &Song, note: &str, (shelf, n): (u64,
     let tools = if over { 62.0 } else if liked { 34.0 } else { 0.0 };
     let room = b.w - 96.0 - 16.0 - tools;
     let mark = if s.is_explicit == Some(true) { 19.0 } else { 0.0 };
-    let used = ui.g.text(&s.title, rect(b.x + 96.0, b.y + 9.0, room - mark, 20.0), &Font::new(14.0, 700), if now { p.accent } else { p.text }).0;
+    let used = ui.g.text(&s.title, rect(b.x + 96.0, b.y + 9.0, room - mark, 20.0), &Font::new(14.0, 700).of(Text::Songs), if now { p.accent } else { p.text }).0;
     if mark > 0.0 {
         ui.explicit_mark(b.x + 102.0 + used, b.y + 12.5);
     }
-    ui.g.text(note, rect(b.x + 96.0, b.y + 29.0, room, 18.0), &Font::new(12.0, 500), p.subtle);
+    ui.g.text(note, rect(b.x + 96.0, b.y + 29.0, room, 18.0), &Font::new(12.0, 500).of(Text::Details), p.subtle);
     if tools > 0.0 {
         let hb = rect(b.right() - 8.0 - if over { 58.0 } else { 30.0 }, b.y + 13.0, 30.0, 30.0);
         if heart(ui, id((shelf, n, "heart")), hb, liked, 14.0) {
@@ -1530,8 +1531,8 @@ fn library(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
         let pinned = app.set.pinned_library.contains(&i.key);
         if list {
             library_cover(app, ui, i, rect(b.x + 8.0, b.y + 6.0, 42.0, 42.0), 8.0);
-            ui.g.text(&i.title, rect(b.x + 64.0, b.y + 9.0, b.w - 110.0, 20.0), &Font::new(14.0, 700), p.text);
-            ui.g.text(&i.subtitle, rect(b.x + 64.0, b.y + 29.0, b.w - 110.0, 18.0), &Font::new(12.0, 500), p.subtle);
+            ui.g.text(&i.title, rect(b.x + 64.0, b.y + 9.0, b.w - 110.0, 20.0), &Font::new(14.0, 700).of(Text::Songs), p.text);
+            ui.g.text(&i.subtitle, rect(b.x + 64.0, b.y + 29.0, b.w - 110.0, 18.0), &Font::new(12.0, 500).of(Text::Details), p.subtle);
             if pinned {
                 ui.g.icon(&icons::PIN, rect(b.right() - 40.0, b.y, 30.0, b.h), 12.0, p.subtle);
             }
@@ -1543,8 +1544,8 @@ fn library(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
                 ui.g.fill(b, 8.0, Color::hex(0x99101016));
                 ui.g.icon(&icons::PIN, b, 12.0, Color::rgb(1.0, 1.0, 1.0));
             }
-            ui.g.text(&i.title, rect(c.x + 2.0, c.bottom() + 10.0, 164.0, 20.0), &Font::new(14.0, 700), p.text);
-            ui.g.text(&i.subtitle, rect(c.x + 2.0, c.bottom() + 31.0, 164.0, 18.0), &Font::new(12.0, 500), p.subtle);
+            ui.g.text(&i.title, rect(c.x + 2.0, c.bottom() + 10.0, 164.0, 20.0), &Font::new(14.0, 700).of(Text::Songs), p.text);
+            ui.g.text(&i.subtitle, rect(c.x + 2.0, c.bottom() + 31.0, 164.0, 18.0), &Font::new(12.0, 500).of(Text::Details), p.subtle);
         }
         // Dragged, it finds its own place.
         if got.down && app.drag_library.is_none() && q.is_empty() && (ui.mouse.0 - ui.down_at.0).hypot(ui.mouse.1 - ui.down_at.1) > 8.0 {
@@ -1646,7 +1647,7 @@ fn song_row(app: &mut App, ui: &mut Ui, s: &Song, n: usize, r: Rect, place: &str
     let flex = right - 136.0 - x;
     let (tw, aw) = if album { (flex, 0.0) } else { (flex * 5.0 / 8.0, flex * 3.0 / 8.0) };
     let (tx, room) = (x + 12.0, tw - 28.0);
-    let title = Font::new(14.0, 700);
+    let title = Font::new(14.0, 700).of(Text::Songs);
     let mark = if s.is_explicit == Some(true) { 19.0 } else { 0.0 };
     let used = ui.g.text(&s.title, rect(tx, r.y + 6.0, room - mark, 20.0), &title, ink).0;
     if mark > 0.0 {
@@ -1676,7 +1677,7 @@ fn song_row(app: &mut App, ui: &mut Ui, s: &Song, n: usize, r: Rect, place: &str
     if heart(ui, id((place, n, "heart")), rect(right - 136.0 + 10.0, r.y + 8.0, 36.0, 36.0), liked, 16.0) {
         app.toggle_like(s);
     }
-    ui.g.text_mid(&s.duration_text(), rect(right - 84.0, r.y, 44.0, r.h), &Font::new(13.0, 500).right(), p.subtle);
+    ui.g.text_mid(&s.duration_text(), rect(right - 84.0, r.y, 44.0, r.h), &Font::new(13.0, 500).right().of(Text::Details), p.subtle);
     if over && ui.icon_button(id((place, n, "more")), &icons::MORE, rect(right - 30.0, r.y + 12.0, 28.0, 28.0), 13.0, "", false) || got.right {
         let items = app.song_menu(s, mine.map(Into::into));
         app.show_menu(ui.mouse, items);
@@ -1737,7 +1738,7 @@ pub fn big_heart(ui: &mut Ui, i: u64, r: Rect, k: f32, on: bool) -> bool {
 /// Words that lead somewhere: underlined under the pointer.
 pub fn link(ui: &mut Ui, i: u64, text: &str, r: Rect, size: f32) -> bool {
     let p = ui.p;
-    let f = Font::new(size, 500);
+    let f = Font::new(size, 500).of(Text::Details);
     let w = ui.g.measure(text, &f, 0.0).0.min(r.w);
     let b = rect(r.x, r.y, w, r.h);
     let got = ui.press(i, b);
@@ -1935,8 +1936,8 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
         }
         let line = if page.is_artist { page.subtitle.clone() } else if page.songs.len() == 1 { t("1 track").into() } else { tf("{0} tracks", &[&page.songs.len()]) };
         let words = rect(b.x + 77.0, b.y + 13.0, b.w - 77.0 - 140.0, 20.0);
-        ui.g.text(&page.title, words, &Font::new(15.0, 700), p.text);
-        ui.g.text(&line, words.shift(0.0, 20.0), &Font::new(12.0, 500), p.subtle);
+        ui.g.text(&page.title, words, &Font::new(15.0, 700).of(Text::Songs), p.text);
+        ui.g.text(&line, words.shift(0.0, 20.0), &Font::new(12.0, 500).of(Text::Details), p.subtle);
         let play = rect(b.right() - 26.0 - 38.0, b.y + 13.0, 38.0, 38.0);
         if ui.icon_button(id("stuck shuffle"), &icons::SHUFFLE, rect(play.x - 44.0, b.y + 14.0, 36.0, 36.0), 15.0, t("Shuffle play"), false) {
             app.play_all(whole.clone(), true);

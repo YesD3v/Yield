@@ -168,8 +168,8 @@ pub fn still(app: &mut App, ui: &mut Ui, r: Rect, (title, who, before, cover): (
     ui.g.pop_layer();
     let line = 20.0 * words;
     let x = c.right() + 14.0 * k;
-    ui.g.text(title, rect(x, mid - line, 150.0 * k, line), &Font::new(14.0 * words, 700), p.text.fade(came));
-    ui.g.text(who, rect(x, mid + 2.0 * words, 150.0 * k, line), &Font::new(12.0 * words, 500), p.subtle.fade(came));
+    ui.g.text(title, rect(x, mid - line, 150.0 * k, line), &Font::new(14.0 * words, 700).of(Text::Player), p.text.fade(came));
+    ui.g.text(who, rect(x, mid + 2.0 * words, 150.0 * k, line), &Font::new(12.0 * words, 500).of(Text::Player), p.subtle.fade(came));
 
     let (cx, w, look) = (r.mid().0, 300.0 * k, app.set.control_icons.clone());
     let thick = app.set.bar_line.clamp(LINES.0, LINES.1) as f32;
@@ -236,7 +236,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
             ui.launch(id("bar swap"), 1.0, 0.0, 420.0);
         }
         let v = ui.glide(id("bar swap"), 0.0, 420.0);
-        let f = Font::new(14.0 * words, 700);
+        let f = Font::new(14.0 * words, 700).of(Text::Player);
         let line = 20.0 * words;
         let tw = ui.g.measure(&s.title, &f, 0.0).0.min(room - mark);
         let tb = rect(x + 14.0 * v, mid - line, room - mark, line);
@@ -264,7 +264,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
     let loud = if inner.w < 1150.0 * k { 60.0 } else { 92.0 } * k;
     let buttons = inner.right() - 6.0 - loud - (32.0 + 10.0 + 5.0 * 40.0) * k;
     let w = middle.min(640.0 * k.max(1.0)).min((buttons - 24.0 - cx) * 2.0);
-    let f = Font::new(11.0 * words, 500);
+    let f = Font::new(11.0 * words, 500).of(Text::Player);
     let clocks = |ui: &mut Ui, shown: f64, length: f64, half: f32, y: f32| {
         ui.g.text_mid(&clock(shown), rect(cx - half - 48.0 * k, y - 8.0, 48.0 * k, 16.0), &f.right(), p.subtle);
         ui.g.text_mid(&clock(length), rect(cx + half, y - 8.0, 48.0 * k, 16.0), &f, p.subtle);

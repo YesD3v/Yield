@@ -63,6 +63,7 @@ pub fn high(app: &App, page: &str, room: f32) -> f32 {
         "appearance" | "config" => (0.37, 216.0),
         "sidebar" => (0.42, 250.0),
         "icons" => (0.28, 152.0),
+        "fonts" => (0.36, 208.0),
         "covers" => (0.27, 152.0),
         "lyrics" | "mini" => (0.34, 200.0),
         "discord" => (0.31, 176.0),
@@ -106,7 +107,17 @@ impl Previews {
                 let set = app.set.clone();
                 picture::window(app, ui, r, (tall, ROUND, false), &set, self.time, "preview side");
             }
-            ("appearance", "mark") => self.marks(app, ui, r),
+            ("appearance", "mark") | ("fonts", "songs") => self.marks(app, ui, r),
+            ("fonts", "lyrics") => self.lyrics(app, ui, r, false),
+            ("fonts", "covers") => self.covers(app, ui, r, "lists"),
+            ("fonts", "mini") => self.miniplayer(app, ui, r),
+            ("fonts", "player") => self.player(app, ui, r),
+            ("fonts", _) => {
+                // The names in the sidebar have to be there to be seen.
+                let set = Settings { sidebar_collapsed: false, ..app.set.clone() };
+                let tall = ui.glide(id("preview fonts"), screens::TITLE + sidebar::least_high(&set) + 8.0, 260.0);
+                picture::window(app, ui, r, (tall, ROUND, false), &set, self.time, "preview fonts");
+            }
             ("appearance", "library") => self.library(app, ui, r),
             ("appearance", _) => {
                 let mut set = app.set.clone();
@@ -327,12 +338,12 @@ impl Previews {
                     app.pretend = was;
                     self.pulse = std::mem::replace(&mut app.pulse, real);
                 } else {
-                    ui.g.text_mid(&(n + 1).to_string(), num, &Font::new(13.0, 500).center(), p.subtle);
+                    ui.g.text_mid(&(n + 1).to_string(), num, &Font::new(13.0, 500).center().of(Text::Details), p.subtle);
                 }
                 presets::cover(app, ui, s.image_url.as_deref().unwrap_or(""), rect(b.x + 52.0, mid - 20.0, 40.0, 40.0), 8.0);
-                ui.g.text(&s.title, rect(b.x + 106.0, mid - 20.0, 300.0, 20.0), &Font::new(14.0, 700), if on { p.accent } else { p.text });
-                ui.g.text(&s.artist, rect(b.x + 106.0, mid, 300.0, 18.0), &Font::new(12.0, 500), p.subtle);
-                ui.g.text_mid(["3:34", "2:58", "4:12"][n], rect(b.right() - 86.0, b.y, 70.0, b.h), &Font::new(12.5, 500).right(), p.subtle);
+                ui.g.text(&s.title, rect(b.x + 106.0, mid - 20.0, 300.0, 20.0), &Font::new(14.0, 700).of(Text::Songs), if on { p.accent } else { p.text });
+                ui.g.text(&s.artist, rect(b.x + 106.0, mid, 300.0, 18.0), &Font::new(12.0, 500).of(Text::Details), p.subtle);
+                ui.g.text_mid(["3:34", "2:58", "4:12"][n], rect(b.right() - 86.0, b.y, 70.0, b.h), &Font::new(12.5, 500).right().of(Text::Details), p.subtle);
             }
         });
     }
@@ -366,14 +377,14 @@ impl Previews {
                 let c = rect(m(grid.x, list.x), m(grid.y, list.y), m(grid.w, list.w), m(grid.h, list.h));
                 let url = format!("wave:{style}:{hue}:0");
                 self.picture(app, ui, id(("library", i)), &url, c, 10.0 - 2.0 * l);
-                let f = Font::new(13.0, 600);
+                let f = Font::new(13.0, 600).of(Text::Songs);
                 if l < 0.99 {
                     ui.g.text(t(name), rect(grid.x + 1.0, c.bottom() + 8.0, side, 18.0), &f, p.text.fade(1.0 - (l * 3.0).min(1.0)));
                 }
                 if l > 0.01 {
                     let o = ((l - 0.5) * 2.0).max(0.0);
                     ui.g.text(t(name), rect(c.right() + 12.0, c.mid().1 - 18.0, 200.0, 18.0), &f, p.text.fade(o));
-                    ui.g.text(&tf("{0} songs", &[&(12 + 9 * i)]), rect(c.right() + 12.0, c.mid().1 + 1.0, 200.0, 17.0), &Font::new(11.5, 500), p.subtle.fade(o));
+                    ui.g.text(&tf("{0} songs", &[&(12 + 9 * i)]), rect(c.right() + 12.0, c.mid().1 + 1.0, 200.0, 17.0), &Font::new(11.5, 500).of(Text::Details), p.subtle.fade(o));
                 }
             }
         });
@@ -414,9 +425,9 @@ impl Previews {
     fn player(&mut self, app: &mut App, ui: &mut Ui, r: Rect) {
         let p = ui.p;
         let high = ui.glide(id("preview bar"), bar::high(&app.set), 160.0);
-        // As wide as in a window that isn't large.
-        let k = ((r.w - 28.0) / 940.0).min((r.h - 20.0) / 122.0);
-        let b = rect(0.0, 0.0, (r.w - 28.0) / k, high);
+        // As wide as in a window that isn't large. For its words larger than that: the end of it isn't there, then.
+        let k = if self.page == "fonts" { 1.3 } else { ((r.w - 28.0) / 940.0).min((r.h - 20.0) / 122.0) };
+        let b = rect(0.0, 0.0, ((r.w - 28.0) / k).max(940.0), high);
         ui.g.push_move(moved(r.x + 14.0, r.mid().1 - high * k / 2.0));
         ui.g.push_move(scaled(k, 0.0, 0.0));
         ui.g.fill(b.inset(1.0), 15.0, p.bar);

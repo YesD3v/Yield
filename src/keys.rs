@@ -245,6 +245,8 @@ pub fn shortcut(app: &mut App, ui: &mut Ui, c: Chord) -> bool {
     if c.vk == ESCAPE {
         if app.menu.is_some() {
             app.menu = None;
+        } else if app.font_ask.is_some() {
+            app.font_ask = None;
         } else if app.overlay != Overlay::None {
             app.leave();
             ui.focus = None;

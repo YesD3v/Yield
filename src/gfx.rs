@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
-use windows::core::{Interface, Result, w};
+use windows::core::{HSTRING, Interface, Result, w};
 use windows_numerics::Vector2;
 
 pub use crate::basics::*;
@@ -121,6 +121,9 @@ pub struct Gfx {
     factory: ID2D1Factory1,
     pub ctx: ID2D1DeviceContext,
     write: IDWriteFactory,
+    /// The fonts people brought that were needed so far, and what's written in which. (None: that file is no font.)
+    faces: HashMap<u64, Option<(IDWriteFontCollection, HSTRING)>>,
+    dress: Rc<Dress>,
     solid: ID2D1SolidColorBrush,
     round: ID2D1StrokeStyle,
     blur: ID2D1Effect,
@@ -179,6 +182,8 @@ impl Gfx {
             let blur = ctx.CreateEffect(&CLSID_D2D1GaussianBlur)?;
             Ok(Gfx {
                 write,
+                faces: HashMap::new(),
+                dress: Rc::default(),
                 device,
                 factory,
                 solid,
@@ -213,6 +218,8 @@ impl Gfx {
     pub fn twin(&self) -> Gfx {
         Gfx {
             write: self.write.clone(),
+            faces: self.faces.clone(),
+            dress: self.dress.clone(),
             device: self.device.clone(),
             factory: self.factory.clone(),
             solid: self.solid.clone(),
@@ -463,7 +470,7 @@ impl Gfx {
     /// `area` is what it draws in; `key` has to change with how it looks.
     pub fn blurred(&mut self, key: u64, area: Rect, sigma: f32, opacity: f32, draw: impl FnOnce(&mut Gfx)) {
         let mut h = DefaultHasher::new();
-        (key, (sigma * 4.0) as u32, area.w.to_bits(), area.h.to_bits(), self.scale.to_bits()).hash(&mut h);
+        (key, (sigma * 4.0) as u32, area.w.to_bits(), area.h.to_bits(), self.scale.to_bits(), self.dress.key).hash(&mut h);
         let key = h.finish();
         if !self.kept.contains_key(&key) {
             let Some(img) = self.make_blurred(area, sigma, draw) else { return };
@@ -750,24 +757,82 @@ impl Gfx {
 
     // ---------------------------------------------------------------- words
 
+    /// What texts are written in from now on. Returns what they were.
+    pub fn wear(&mut self, dress: &Rc<Dress>) -> Rc<Dress> {
+        std::mem::replace(&mut self.dress, dress.clone())
+    }
+
+    /// Changes with what texts are written in: for what's worked out from how wide they are.
+    pub fn worn(&self) -> u64 {
+        self.dress.key
+    }
+
+    /// Somebody's own font, read in once it's needed.
+    fn face(&mut self, font: &Family) -> Option<(IDWriteFontCollection, HSTRING)> {
+        if let Some(f) = self.faces.get(&font.key) {
+            return f.clone();
+        }
+        let read = || -> Result<(IDWriteFontCollection, HSTRING)> {
+            unsafe {
+                let five: IDWriteFactory5 = self.write.cast()?;
+                let all = five.CreateFontSetBuilder()?;
+                for (path, ..) in &font.files {
+                    all.AddFontFile(&self.write.CreateFontFileReference(&HSTRING::from(path.as_os_str()), None)?)?;
+                }
+                let set = all.CreateFontSet()?;
+                // All weights under one name, where Windows can do that.
+                let c: IDWriteFontCollection = match self.write.cast::<IDWriteFactory6>().and_then(|six| if cfg!(debug_assertions) && std::env::var_os("YIELD_OLD_FONTS").is_some() { Err(windows::core::Error::empty()) } else { Ok(six) }).and_then(|six| six.CreateFontCollectionFromFontSet(&set, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC)) {
+                    Ok(c) => c.cast()?,
+                    Err(_) => five.CreateFontCollectionFromFontSet(&set)?.cast()?,
+                };
+                // (Else the one with the most of them.)
+                let family = (0..c.GetFontFamilyCount()).filter_map(|i| c.GetFontFamily(i).ok()).max_by_key(|f| f.GetFontCount()).ok_or(windows::core::Error::empty())?;
+                let names = family.GetFamilyNames()?;
+                let mut name = vec![0u16; names.GetStringLength(0)? as usize + 1];
+                names.GetString(0, &mut name)?;
+                name.pop();
+                Ok((c, HSTRING::from_wide(&name)))
+            }
+        };
+        let face = read().map_err(|e| crate::store::log(&format!("the font {} can't be used: {e}", font.id))).ok();
+        self.faces.insert(font.key, face.clone());
+        face
+    }
+
     pub fn lay(&mut self, text: &str, f: &Font, width: f32) -> Rc<Laid> {
-        let width = if f.wrap || f.align != 0 { (width / f.stretch).max(1.0) } else { 100_000.0 };
+        let width = if f.wrap || f.align != 0 { (width / self.dress.wide(f)).max(1.0) } else { 100_000.0 };
+        let worn = self.dress.of(f).map_or(0, |w| w.key);
         let mut h = DefaultHasher::new();
-        (text, f.size.to_bits(), f.weight, f.display, f.wrap, f.lines, f.line.to_bits(), f.align, f.icons, width.to_bits(), self.scale.to_bits()).hash(&mut h);
+        (text, f.size.to_bits(), f.weight, f.display, f.wrap, f.lines, f.line.to_bits(), f.align, f.icons, width.to_bits(), self.scale.to_bits(), worn).hash(&mut h);
         let key = h.finish();
         if let Some((l, used)) = self.texts.get_mut(&key) {
             *used = self.frame;
             return l.clone();
         }
-        let laid = Rc::new(self.make_layout(text, f, width).expect("a text layout"));
+        let worn = self.dress.of(f).cloned();
+        let own = worn.as_ref().and_then(|w| w.font.clone()).and_then(|font| Some((self.face(&font)?, font.fit)));
+        let laid = Rc::new(self.make_layout(text, f, width, worn, own).expect("a text layout"));
         self.texts.insert(key, (laid.clone(), self.frame));
         laid
     }
 
-    fn make_layout(&self, text: &str, f: &Font, width: f32) -> Result<Laid> {
+    #[allow(clippy::type_complexity)]
+    fn make_layout(&self, text: &str, f: &Font, width: f32, worn: Option<Worn>, own: Option<((IDWriteFontCollection, HSTRING), f32)>) -> Result<Laid> {
         unsafe {
             let face = if f.icons { w!("Segoe Fluent Icons") } else if f.display { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
-            let format = self.write.CreateTextFormat(face, None, DWRITE_FONT_WEIGHT(weight(f.weight)), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, f.size, w!("en-us"))?;
+            let (mut bold, mut size) = (weight(f.weight), f.size);
+            if let Some(w) = &worn {
+                bold = if w.weight == 1.0 && own.is_none() { bold } else { ((f.weight as f32 * w.weight / 10.0).round() as i32 * 10).clamp(100, 950) };
+                size *= w.size * own.as_ref().map_or(1.0, |o| o.1);
+            }
+            let format = match &own {
+                Some(((all, name), _)) => self.write.CreateTextFormat(name, all, DWRITE_FONT_WEIGHT(bold), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?,
+                None => self.write.CreateTextFormat(face, None, DWRITE_FONT_WEIGHT(bold), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?,
+            };
+            if worn.is_some() && f.line <= 0.0 {
+                // Its lines are as high as with Yield's font, whatever the font would like.
+                format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, f.size * LINE, f.size * BASE)?;
+            }
             format.SetWordWrapping(if f.wrap { DWRITE_WORD_WRAPPING_EMERGENCY_BREAK } else { DWRITE_WORD_WRAPPING_NO_WRAP })?;
             format.SetTextAlignment([DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING][f.align as usize])?;
             if f.line > 0.0 {
@@ -794,7 +859,7 @@ impl Gfx {
 
     pub fn measure(&mut self, text: &str, f: &Font, width: f32) -> (f32, f32) {
         let l = self.lay(text, f, width);
-        (l.w * f.stretch, l.h)
+        (l.w * self.dress.wide(f), l.h)
     }
 
     /// A new frame: `live` is what's under the pointer.
@@ -808,7 +873,8 @@ impl Gfx {
     /// Returns how wide and high.
     pub fn text(&mut self, text: &str, r: Rect, f: &Font, c: Color) -> (f32, f32) {
         let l = self.lay(text, f, r.w);
-        let wide = l.w * f.stretch;
+        let stretch = self.dress.wide(f);
+        let wide = l.w * stretch;
         let too_long = !f.wrap && wide > r.w + 0.5;
         let (mut x, y) = (r.x, r.y);
         if !f.wrap && f.align != 0 && too_long {
@@ -828,7 +894,7 @@ impl Gfx {
             if off > 0.0 {
                 // Drawn once as a picture: that can move by less than a pixel, so it glides.
                 let (high, left) = (l.h, Font { align: 0, ..*f });
-                (c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits(), f.stretch.to_bits()).hash(&mut h);
+                (c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits(), stretch.to_bits()).hash(&mut h);
                 let key = h.finish();
                 let fade = (r.w * 0.4).min(28.0);
                 let near = off.min(long - off);
@@ -845,14 +911,14 @@ impl Gfx {
                 return (r.w, high);
             }
         }
-        if f.stretch != 1.0 {
-            self.push_move(Matrix3x2 { m11: f.stretch, m12: 0.0, m21: 0.0, m22: 1.0, m31: x, m32: 0.0 });
+        if stretch != 1.0 {
+            self.push_move(Matrix3x2 { m11: stretch, m12: 0.0, m21: 0.0, m22: 1.0, m31: x, m32: 0.0 });
             x = 0.0;
         }
         unsafe {
             if too_long {
-                let end = x + r.w / f.stretch;
-                let fade = (r.w / f.stretch * 0.4).min(28.0);
+                let end = x + r.w / stretch;
+                let fade = (r.w / stretch * 0.4).min(28.0);
                 self.push_clip(rect(x - 2.0, y - 4.0, end - x + 2.0, l.h + 8.0));
                 self.gradient((end - fade, 0.0), (end, 0.0), &[(0.0, c), (1.0, c.alpha(0.0))], |g, b| g.ctx.DrawTextLayout(pt(x, y), &l.layout, b, D2D1_DRAW_TEXT_OPTIONS_NONE));
                 self.pop_clip();
@@ -860,7 +926,7 @@ impl Gfx {
                 self.ctx.DrawTextLayout(pt(x, y), &l.layout, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             }
         }
-        if f.stretch != 1.0 {
+        if stretch != 1.0 {
             self.pop_move();
         }
         (wide.min(r.w), l.h)

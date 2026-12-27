@@ -102,3 +102,20 @@ YesDev's
 Tidewater
 Quiet Streets
 Glasshouse
+Outfit
+Montserrat
+Nunito
+Space Grotesk
+Quicksand
+Fredoka
+Manrope
+Oswald
+Bebas Neue
+Playfair Display
+Lora
+JetBrains Mono
+Orbitron
+Unbounded
+Pixelify Sans
+Caveat
+SIL Open Font License 1.1

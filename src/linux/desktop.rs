@@ -498,6 +498,7 @@ pub enum Pick {
     Picture,
     /// A picture or a drawing, for a button.
     Icon,
+    Font,
     Config,
     /// Where a config goes.
     Save,
@@ -505,6 +506,7 @@ pub enum Pick {
 
 const MUSIC: [&str; 6] = ["*.mp3", "*.m4a", "*.aac", "*.flac", "*.wav", "*.ogg"];
 const PICTURES: [&str; 5] = ["*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp"];
+const FONTS: [&str; 3] = ["*.ttf", "*.otf", "*.ttc"];
 const ICONS: [&str; 6] = ["*.svg", "*.png", "*.webp", "*.jpg", "*.jpeg", "*.bmp"];
 
 /// Asks for files with the desktop's own window. Yield goes on meanwhile; `then` gets what was picked, if anything was.
@@ -557,6 +559,10 @@ fn by_portal(what: Pick, name: &str, owner: Option<u32>) -> zbus::Result<Vec<Str
         Pick::Picture => {
             how.insert("filters", kinds(t("Pictures"), &PICTURES));
         }
+        Pick::Font => {
+            how.insert("multiple", Value::from(true));
+            how.insert("filters", kinds(t("Fonts"), &FONTS));
+        }
         Pick::Icon => {
             how.insert("filters", kinds(t("Pictures"), &ICONS));
         }
@@ -585,6 +591,7 @@ fn title(what: Pick) -> &'static str {
         Pick::Music => t("Pick music"),
         Pick::Folder => t("Pick a folder"),
         Pick::Picture | Pick::Icon => t("Pick a picture"),
+        Pick::Font => t("Pick fonts"),
         Pick::Config => t("Import a config"),
         Pick::Save => t("Export"),
     }
@@ -595,6 +602,7 @@ fn by_program(what: Pick, name: &str) -> zbus::Result<Vec<String>> {
     let kinds = match what {
         Pick::Picture => PICTURES.join(" "),
         Pick::Icon => ICONS.join(" "),
+        Pick::Font => FONTS.join(" "),
         Pick::Config | Pick::Save => "*.json".into(),
         _ => MUSIC.join(" "),
     };
@@ -602,7 +610,7 @@ fn by_program(what: Pick, name: &str) -> zbus::Result<Vec<String>> {
     z.args(["--file-selection", "--separator=\n", "--title", title(what)]);
     match what {
         Pick::Folder => { z.arg("--directory"); }
-        Pick::Music => { z.args(["--multiple", "--file-filter", &kinds]); }
+        Pick::Music | Pick::Font => { z.args(["--multiple", "--file-filter", &kinds]); }
         Pick::Picture | Pick::Icon | Pick::Config => { z.args(["--file-filter", &kinds]); }
         Pick::Save => { z.args(["--save", "--confirm-overwrite", "--filename", name]); }
     }
@@ -610,7 +618,7 @@ fn by_program(what: Pick, name: &str) -> zbus::Result<Vec<String>> {
     k.args(["--title", title(what)]);
     match what {
         Pick::Folder => { k.args(["--getexistingdirectory", "."]); }
-        Pick::Music => { k.args(["--multiple", "--separate-output", "--getopenfilename", ".", &kinds]); }
+        Pick::Music | Pick::Font => { k.args(["--multiple", "--separate-output", "--getopenfilename", ".", &kinds]); }
         Pick::Picture | Pick::Icon | Pick::Config => { k.args(["--getopenfilename", ".", &kinds]); }
         Pick::Save => { k.args(["--getsavefilename", name, &kinds]); }
     }

@@ -18,7 +18,13 @@ struct News {
     fixed: &'static [&'static str],
 }
 
-const ALL: [News; 5] = [
+const ALL: [News; 6] = [
+    News {
+        version: "2026.12.27.2",
+        added: &["Fonts: bring your own, or download one with a click", "A font, size and thickness for every kind of text"],
+        changes: &["YesDev's config is up to date"],
+        fixed: &[],
+    },
     News {
         version: "2026.12.27",
         added: &["Live previews for covers, icons, lyrics and more", "Automatic colors that go with your theme", "Go through songs an import couldn't find in one go"],
@@ -104,7 +110,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
     let b = rect(r.x + edge, r.y + edge, wide - 2.0 * edge, banner);
     crate::settings::all_over(ui, b, 12.0, 0.27);
     let white = |a: f32| Color::rgb(1.0, 1.0, 1.0).alpha(a);
-    ui.g.text("Yield", rect(b.x + 20.0, b.bottom() - 82.0, b.w - 40.0, 50.0), &Font { stretch: 1.3, ..Font::heading(36.0) }, white(1.0));
+    ui.g.text("Yield", rect(b.x + 20.0, b.bottom() - 82.0, b.w - 40.0, 50.0), &Font { stretch: 1.3, ..Font::heading(36.0) }.of(Text::Fixed), white(1.0));
     ui.g.text(&tf("What's new in {0}", &[&VERSION]), rect(b.x + 21.0, b.bottom() - 35.0, b.w - 42.0, 20.0), &Font::new(13.5, 600), white(0.72));
 
     let view = rect(r.x, b.bottom(), wide, r.bottom() - foot - b.bottom());

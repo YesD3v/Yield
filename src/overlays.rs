@@ -444,7 +444,7 @@ fn search(app: &mut App, ui: &mut Ui) {
             }
         };
         let room = b.w - 70.0 - 110.0;
-        ui.g.text(&title, rect(b.x + 70.0, b.y + 11.0, room, 21.0), &Font::new(14.5, 700), p.text);
+        ui.g.text(&title, rect(b.x + 70.0, b.y + 11.0, room, 21.0), &Font::new(14.5, 700).of(Text::Songs), p.text);
         ui.g.text(&sub, rect(b.x + 70.0, b.y + 32.0, room, 18.0), &Font::new(12.5, 500), p.subtle);
         ui.g.text_mid(&time, rect(b.right() - 110.0, b.y, 58.0, b.h), &Font::new(13.0, 500).right(), p.subtle);
         let mb = rect(b.right() - 40.0, b.y + 15.0, 30.0, 30.0);
@@ -543,7 +543,7 @@ fn candidates(app: &mut App, ui: &mut Ui, key: u64, view: Rect, all: &[crate::yt
         }
         screens::cover(app, ui, c.image.as_deref(), rect(row.x + 48.0, cy - 21.0, 42.0, 42.0), 8.0);
         let (tx, room) = (row.x + 102.0, row.w - 102.0 - 62.0);
-        ui.g.text(&c.title, rect(tx, row.y + 9.0, room, 20.0), &Font::new(13.5, 700), p.text);
+        ui.g.text(&c.title, rect(tx, row.y + 9.0, room, 20.0), &Font::new(13.5, 700).of(Text::Songs), p.text);
         let apart = (c.duration - song.duration).round();
         let odd = song.duration > 0.0 && c.duration > 0.0 && apart.abs() >= 2.0;
         let mut long = clock(c.duration);
@@ -632,7 +632,7 @@ fn asked(app: &mut App, ui: &mut Ui, s: &Song, why: &str, r: Rect) {
     screens::song_cover(app, ui, s, rect(r.x + 14.0, r.y + 14.0, r.h - 28.0, r.h - 28.0), 10.0);
     let (x, w) = (r.x + r.h + 4.0, r.w - r.h - 20.0);
     let top = r.y + if why.is_empty() { (r.h - 42.0) / 2.0 } else { 14.0 };
-    ui.g.text(&s.title, rect(x, top, w, 22.0), &Font::new(15.0, 700), p.text);
+    ui.g.text(&s.title, rect(x, top, w, 22.0), &Font::new(15.0, 700).of(Text::Songs), p.text);
     let line = [s.artist.clone(), s.duration_text()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     ui.g.text(&line, rect(x, top + 22.0, w, 18.0), &Font::new(12.5, 500), p.subtle);
     if !why.is_empty() {

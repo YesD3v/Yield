@@ -222,7 +222,7 @@ pub fn name_on(app: &mut App, ui: &mut Ui, name: &str, r: Rect) {
     let words = match app.broken.get(name) {
         Some(w) => w.clone(),
         None => {
-            let face = Font { display: true, stretch: 1.3, ..Font::new(100.0, 800) };
+            let face = Font { display: true, stretch: 1.3, ..Font::new(100.0, 800) }.of(Text::Covers);
             let shared = std::cell::RefCell::new(&mut *ui);
             let lines = covers::break_lines(name, 3, |l| {
                 let wide = l.iter().map(|l| shared.borrow_mut().g.measure(l, &face, 0.0).0).fold(1.0, f32::max);

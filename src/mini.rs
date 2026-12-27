@@ -117,6 +117,7 @@ fn under(ui: &mut Ui, text: &str, r: Rect, f: &Font, dark: f32) {
 }
 
 pub fn draw(app: &mut App, ui: &mut Ui, m: &mut Mini) {
+    ui.g.wear(&app.dress());
     let (w, h) = (ui.w, ui.h);
     let all = rect(0.0, 0.0, w, h);
     let halftone = app.set.halftone();
@@ -275,8 +276,8 @@ fn sing(app: &mut App, ui: &mut Ui, m: &mut Mini, r: Rect, size: f32, shown: f32
         return;
     }
     let align = u8::from(r.w <= (ui.h - m.room) * 1.25 && app.set.mini_style != "small");
-    let f = Font { align, line: size * 1.24, ..Font::new(size, 700) }.wrap(0);
-    let key = id((app.lyrics_number, app.lyrics_pick, (inner.w * 2.0) as i32, (size * 8.0) as i32));
+    let f = Font { align, line: size * 1.24, ..Font::new(size, 700) }.wrap(0).of(Text::Lyrics);
+    let key = id((app.lyrics_number, app.lyrics_pick, (inner.w * 2.0) as i32, (size * 8.0) as i32, ui.g.worn()));
     if m.rows.0 != key {
         let mut y = 0.0;
         let mut rows = vec![0.0];
@@ -360,10 +361,10 @@ fn song(app: &mut App, ui: &mut Ui, m: &mut Mini, r: Rect, bare: f32) {
     let y = r.mid().1 - high / 2.0;
     let name = playing.as_ref().map_or(t("Nothing playing").to_string(), |s| s.title.clone());
     if room > 24.0 {
-        words(ui, &name, rect(x, y, room, title * 1.4), &Font::new(title, 700), white(1.0), bare);
+        words(ui, &name, rect(x, y, room, title * 1.4), &Font::new(title, 700).of(Text::Mini), white(1.0), bare);
         if let Some(s) = &playing {
             let line = [s.artist.as_str(), s.album.as_str()].into_iter().filter(|s| !s.is_empty() && *s != "YouTube").collect::<Vec<_>>().join(" · ");
-            words(ui, &line, rect(x, y + title * 1.33, room, under * 1.4), &Font::new(under, 500), white(0.78), bare);
+            words(ui, &line, rect(x, y + title * 1.33, room, under * 1.4), &Font::new(under, 500).of(Text::Mini), white(0.78), bare);
         }
     }
     if h > 0.01 {
@@ -429,10 +430,10 @@ fn full(app: &mut App, ui: &mut Ui, m: &mut Mini, r: Rect, bare: f32) {
     // (Next to the cover, it makes room for the corner buttons.)
     let here = ui.glide(id("mini corner"), if m.over { 1.0 } else { 0.0 }, 160.0);
     let aside = if wide && y < 38.0 { 62.0 * here } else { 0.0 };
-    words(ui, &name, rect(info.x, y, info.w - aside, title * 1.4), &Font { align: middle, ..Font::new(title, 700) }, p.text, bare);
+    words(ui, &name, rect(info.x, y, info.w - aside, title * 1.4), &Font { align: middle, ..Font::new(title, 700) }.of(Text::Mini), p.text, bare);
     y += title * 1.33 + 2.0;
     if let Some(s) = &song {
-        words(ui, &s.artist, rect(info.x, y, info.w, artist * 1.4), &Font { align: middle, ..Font::new(artist, 500) }, white(0.8), bare);
+        words(ui, &s.artist, rect(info.x, y, info.w, artist * 1.4), &Font { align: middle, ..Font::new(artist, 500) }.of(Text::Mini), white(0.8), bare);
     }
     y += artist * 1.33;
     // The buttons can go away while the pointer is somewhere else.
@@ -445,7 +446,7 @@ fn full(app: &mut App, ui: &mut Ui, m: &mut Mini, r: Rect, bare: f32) {
         let at = screens::seek_line(app, ui, rect(info.x, y, info.w, 16.0), "mini");
         y += 16.0;
         if times {
-            let f = Font::new(11.0, 500);
+            let f = Font::new(11.0, 500).of(Text::Mini);
             words(ui, &crate::model::clock(at), rect(info.x, y + 2.0, 60.0, 15.0), &f, white(0.7), bare);
             words(ui, &crate::model::clock(app.length), rect(info.right() - 60.0, y + 2.0, 60.0, 15.0), &f.right(), white(0.7), bare);
             y += 17.0;

@@ -180,13 +180,14 @@ fn pasted() -> Option<String> {
 }
 
 /// Music to add: files, or a whole folder.
-fn pick_music(owner: HWND, folder: bool) -> Vec<String> {
+fn pick_many(owner: HWND, folder: bool, what: &str, kinds: &str) -> Vec<String> {
+    let (what, all) = (HSTRING::from(what), HSTRING::from(kinds));
     let ask = || -> windows::core::Result<Vec<String>> {
         unsafe {
             let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
             d.SetOptions(d.GetOptions()? | if folder { FOS_PICKFOLDERS } else { FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST })?;
             if !folder {
-                let kinds = [windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: w!("Music"), pszSpec: w!("*.mp3;*.m4a;*.aac;*.flac;*.wav;*.ogg") }];
+                let kinds = [windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: PCWSTR(what.as_ptr()), pszSpec: PCWSTR(all.as_ptr()) }];
                 d.SetFileTypes(&kinds)?;
             }
             d.Show(Some(owner))?;
@@ -1092,6 +1093,12 @@ fn act(win: &mut Window, hwnd: HWND) {
                         win.app.take_icon(f);
                     }
                 }
+                WindowAction::PickFont => {
+                    let found = pick_many(hwnd, false, t("Fonts"), "*.ttf;*.otf;*.ttc");
+                    if !found.is_empty() {
+                        win.app.take_fonts(found);
+                    }
+                }
                 WindowAction::PickConfig => {
                     if let Some(f) = pick_file(hwnd, t("Configs"), "*.json", None) {
                         win.app.import_config(f);
@@ -1111,7 +1118,7 @@ fn act(win: &mut Window, hwnd: HWND) {
                     }
                 }
                 WindowAction::PickStorage => {
-                    if let Some(d) = pick_music(hwnd, true).pop() {
+                    if let Some(d) = pick_many(hwnd, true, "", "").pop() {
                         win.app.move_storage(Some(std::path::Path::new(&d).join("Yield")));
                     }
                 }
@@ -1142,7 +1149,7 @@ fn act(win: &mut Window, hwnd: HWND) {
                     Err(e) => win.app.fail(t("Couldn't put the update in"), &e),
                 },
                 WindowAction::PickMusic(folder) => {
-                    let files = pick_music(hwnd, folder);
+                    let files = pick_many(hwnd, folder, t("Music"), "*.mp3;*.m4a;*.aac;*.flac;*.wav;*.ogg");
                     if !files.is_empty() {
                         win.app.take_files(files);
                     }
