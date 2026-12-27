@@ -1,0 +1,69 @@
+name: Enhancement
+description: An idea for something new, or for making something better.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One idea per issue, please. There are 150+ settings, so it may be in there already: try the search in Settings.
+  - type: input
+    id: version
+    attributes:
+      label: Version of Yield
+      description: You find it in Settings > About.
+      placeholder: 2026.12.27.3
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of idea is it?
+      options:
+        - Something new
+        - Something that's there, but better
+        - A new setting or look
+        - A translation
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part of Yield?
+      options:
+        - Sound and playback
+        - Home, Explore and search
+        - Library and playlists
+        - Importing playlists
+        - Lyrics
+        - Cinema and videos
+        - Miniplayer
+        - Looks, icons and fonts
+        - Shortcuts and media keys
+        - Discord status
+        - Downloads and own files
+        - Installing and updating
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should Yield do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What would you use it for?
+      description: It helps to find the best way to do it.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I read the [FAQ](https://yesdev.net/yield/faq/), and Yield can't do this yet.
+          required: true
+        - label: I searched the [issues, open and closed](https://github.com/YesD3v/Yield/issues?q=is%3Aissue), and nobody asked for this yet.
+          required: true

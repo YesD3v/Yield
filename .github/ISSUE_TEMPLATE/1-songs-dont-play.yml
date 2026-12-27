@@ -1,0 +1,78 @@
+name: Songs don't play
+description: Error 403, "YouTube is refusing right now", songs that stop or are skipped.
+labels: [bug, playback]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Error 403?** Version 2026.12.27.3 has a fix for it, so update first. The other fixes are [in the FAQ](https://yesdev.net/yield/faq/#songs-403).
+  - type: input
+    id: version
+    attributes:
+      label: Version of Yield
+      description: You find it in Settings > About.
+      placeholder: 2026.12.27.3
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux, AppImage
+        - Linux, .deb
+    validations:
+      required: true
+  - type: dropdown
+    id: songs
+    attributes:
+      label: Which songs don't play?
+      options:
+        - All of them
+        - Many, but not all
+        - Only one or a few
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens?
+      description: The message Yield shows, and a song it happens with.
+    validations:
+      required: true
+  - type: dropdown
+    id: vpn
+    attributes:
+      label: VPN, proxy or a blocker for ads or websites?
+      options:
+        - None
+        - Yes, and it's the same with it turned off
+        - Yes, and I can't turn it off
+    validations:
+      required: true
+  - type: input
+    id: country
+    attributes:
+      label: Country
+      description: Some songs and connections are only refused in some countries.
+  - type: textarea
+    id: log
+    attributes:
+      label: The last lines of your log
+      description: Settings > About > Open the log. Look through it first, it has the names of songs you played in it, and everybody can read this here.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I read the [FAQ](https://yesdev.net/yield/faq/), and it didn't fix this.
+          required: true
+        - label: I searched the [issues, open and closed](https://github.com/YesD3v/Yield/issues?q=is%3Aissue), and this isn't there yet.
+          required: true
+        - label: I use the [newest version](https://github.com/YesD3v/Yield/releases/latest).
+          required: true

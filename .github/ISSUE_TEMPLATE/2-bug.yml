@@ -1,0 +1,82 @@
+name: Bug
+description: Something doesn't work or looks wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One bug per issue, please. If songs don't play, use [that form](https://github.com/YesD3v/Yield/issues/new?template=1-songs-dont-play.yml) instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version of Yield
+      description: You find it in Settings > About.
+      placeholder: 2026.12.27.3
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux, AppImage
+        - Linux, .deb
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part of Yield?
+      options:
+        - Sound and playback
+        - Home, Explore and search
+        - Library and playlists
+        - Importing playlists
+        - Lyrics
+        - Cinema and videos
+        - Miniplayer
+        - Looks, icons and fonts
+        - Shortcuts and media keys
+        - Discord status
+        - Downloads and own files
+        - Installing and updating
+        - Memory, speed or a crash
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what should happen?
+      description: A screenshot or a short video helps a lot. You can drop it in here.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can I see it too?
+      description: What you click, step by step. If it only happens now and then, say so.
+      placeholder: |
+        1. Open ...
+        2. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: The last lines of your log
+      description: Settings > About > Open the log. Look through it first, it has the names of songs you played in it, and everybody can read this here.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: I read the [FAQ](https://yesdev.net/yield/faq/), and it didn't fix this.
+          required: true
+        - label: I searched the [issues, open and closed](https://github.com/YesD3v/Yield/issues?q=is%3Aissue), and this isn't there yet.
+          required: true
+        - label: I use the [newest version](https://github.com/YesD3v/Yield/releases/latest).
+          required: true

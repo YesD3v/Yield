@@ -1,0 +1,17 @@
+blank_issues_enabled: false
+contact_links:
+  - name: FAQ, look here first
+    url: https://yesdev.net/yield/faq/
+    about: Error 403, no sound, wrong songs, updates, imports and more, with the fixes.
+  - name: Yield for Android
+    url: https://github.com/YesD3v/yield-android/issues
+    about: Problems and ideas for the Android app go there.
+  - name: Yield for iPhone
+    url: https://github.com/YesD3v/yield-ios/issues
+    about: Problems and ideas for the iPhone app go there.
+  - name: Questions and help
+    url: https://discord.gg/P2DFbPX3Qh
+    about: Ask on Discord. Issues are only for bugs and ideas.
+  - name: Feedback without a GitHub account
+    url: https://yesdev.net/yield/feedback/
+    about: The same as here, on Yield's website.
