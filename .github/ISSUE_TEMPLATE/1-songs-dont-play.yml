@@ -47,7 +47,7 @@ body:
     attributes:
       label: VPN, proxy or a blocker for ads or websites?
       options:
-        - None
+        - No, nothing like that
         - Yes, and it's the same with it turned off
         - Yes, and I can't turn it off
     validations:
