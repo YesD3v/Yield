@@ -16,6 +16,10 @@ use crate::ui::{Id, Ui, id};
 use std::collections::HashMap;
 
 const CARD: f32 = 68.0;
+/// How far the list fades out at the top. "Now playing" rests below that, `LEAD` further from the last played song: so
+/// it's never faded there, and that song can't be seen above it.
+const FADE: f32 = 18.0;
+const LEAD: f32 = 10.0;
 /// How many shapes stand in for songs that are still being found.
 const GHOSTS: usize = 7;
 /// How long it stays scrolled away from the playing song with nobody using it.
@@ -130,7 +134,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
         *time += 1;
         rows.push(Row { key: id(("past", s.key(), *time)) & !0xF, before: [id(("now", s.key())), 0], y: y + 34.0 + n as f32 * ROW, card: 0.0, shown: 0.55 });
     }
-    y += past;
+    y += if past > 0.0 { past + LEAD } else { 2.0 };
     let now_at = rows.len();
     rows.push(part("now", y));
     rows.push(part("card", y + 34.0));
@@ -155,7 +159,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
     let finding = app.finding.is_some() && coming.is_empty();
     let ghosts = ui.glide(id("queue ghosts"), if finding { 1.0 } else { 0.0 }, if finding { 260.0 } else { 420.0 });
     let tall = list + coming.len().max(if finding { GHOSTS } else { 1 }) as f32 * ROW + 16.0;
-    // Where it rests: "Now playing" at the very top, with nothing of the last played song's cover showing above it.
+    // Where it rests: "Now playing" at the top, with nothing of the last played song's cover showing above it.
     let home = if past > 0.0 { past + 8.0 } else { 0.0 };
 
     // It stays on the playing song. Scrolled away, it glides back there once nobody uses it for a moment.
@@ -203,7 +207,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
         }
     }
     let off = ui.scroll(sid, r, tall.max(r.h + home));
-    ui.fade(sid, r);
+    ui.fade_ends(sid, r, (FADE, 34.0));
     v.synced = ui.scrolls[&sid].to;
     if first {
         v.trips.clear();

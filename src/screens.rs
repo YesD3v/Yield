@@ -108,7 +108,7 @@ pub fn mix_words(ui: &mut Ui, words: &str, c: Rect) {
 }
 
 /// A genre's name in big letters on its card.
-fn card_words(ui: &mut Ui, title: &str, c: Rect) {
+pub fn card_words(ui: &mut Ui, title: &str, c: Rect) {
     let k = c.w / 528.0;
     let face = |size: f32| Font { display: true, stretch: 1.22, ..Font::new(size, 800) };
     let room = 460.0;
@@ -1357,7 +1357,7 @@ pub fn library_cover(app: &mut App, ui: &mut Ui, i: &LibItem, r: Rect, radius: f
 
 /// The logo of the service something came from, in the corner of its cover: one color, light or dark, whichever stands
 /// out there, with a touch of what's under it.
-fn service_corner(app: &mut App, ui: &mut Ui, s: crate::services::Service, url: Option<&str>, r: Rect, radius: f32) {
+pub fn service_corner(app: &mut App, ui: &mut Ui, s: crate::services::Service, url: Option<&str>, r: Rect, radius: f32) {
     let own = url.and_then(|u| crate::presets::drawn_as(app, u));
     let under = own.as_deref().or(url).and_then(|u| app.images.corner(u));
     let [red, green, blue] = under.unwrap_or(if ui.p.light { [0.9; 3] } else { [0.1; 3] });

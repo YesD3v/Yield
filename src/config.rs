@@ -563,6 +563,7 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
     let mut on = app.config_seen.1.clone().into_iter();
     let mut picked = None;
+    let mut over = None;
     for (label, all) in all {
         if all.is_empty() {
             continue;
@@ -585,8 +586,12 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
             let own = !matches!(w, Which::Everyones(_));
             let words = if on { t("On") } else { t("Use") };
             let wide = ui.small_width(words, on);
+            let top = r.y();
             let (right, mid) = r.row(ui, icon, &title, &about, wide + if own { 80.0 } else { 0.0 });
             let k = id(("config", &title, own, matches!(w, Which::Before(_))));
+            if !on && ui.inside(&rect(r.x(), top, r.w(), r.y() - top)) {
+                over = Some(w);
+            }
             let b = rect(right - wide, mid - 18.0, wide, 36.0);
             if on {
                 // Nothing to click: it says which one it is.
@@ -605,6 +610,12 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
                 }
             }
         }
+    }
+    // The preview shows the one the pointer is on.
+    match over.and_then(|w| app.configs.get(w)) {
+        Some(c) if app.previews.config.as_ref().is_none_or(|p| p.0 != c.title) => app.previews.config = Some((c.title.clone(), Box::new(c.on(&app.set, &HashMap::new())))),
+        Some(_) => {}
+        None => app.previews.config = None,
     }
     let Some((w, what)) = picked else { return };
     let Some(c) = app.configs.get(w).cloned() else { return };

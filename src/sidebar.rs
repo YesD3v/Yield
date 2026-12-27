@@ -256,39 +256,60 @@ pub fn draw(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect, open: f32) {
     ui.unclip();
 }
 
+/// How high the sidebar's picture has to be for all of its buttons.
+pub fn least_high(set: &Settings) -> f32 {
+    let size = Size::of(set);
+    let buttons = MOVABLE.iter().filter(|k| shown(set, k)).count() as f32;
+    size.top(shown(set, "Fold")) + buttons * size.step() + size.row + 11.5 + 20.0
+}
+
 /// The sidebar the way it's set as a picture, `open` of the way: nothing in it can be pressed, and what's pinned is made up.
-pub fn still(app: &mut App, ui: &mut Ui, r: Rect, open: f32) {
+/// Buttons that go somewhere else, or away, glide there. (`name` is the picture's.)
+pub fn still(app: &mut App, ui: &mut Ui, r: Rect, open: f32, name: &str) {
     let p = ui.p;
     let (size, inks) = (Size::of(&app.set), Inks::of(&app.set.sidebar_icons, &p, &ui.cover));
-    let mut buttons: Vec<&'static str> = order(&app.set).into_iter().filter(|k| shown(&app.set, k)).collect();
+    let order = app.drag_order.clone().unwrap_or_else(|| order(&app.set));
+    let here: Vec<&'static str> = order.iter().copied().filter(|k| shown(&app.set, k)).collect();
     let has_fold = shown(&app.set, "Fold");
-    let all = usize::from(has_fold) + buttons.len() + 3;
+    let first = usize::from(has_fold);
+    let all = first + here.len() + 4;
     let (margin, column) = (size.margin(open), size.column(open));
     let (x, w) = (r.x + margin, r.w - 2.0 * margin);
     let f = Font::new(14.0, 600);
-    if has_fold {
+    let v = ui.glide(id((name, "still fold")), if has_fold { 1.0 } else { 0.0 }, 260.0);
+    if v > 0.01 {
         let look = icon_sets::now(app, "Fold");
-        icon_sets::draw_now(app, ui, look, rect(x, r.y + 10.0, column, size.fold()), 15.5 * size.k, inks.at(0, all).rest, 0.0, size.thick);
+        icon_sets::draw_now(app, ui, look, rect(x, r.y + 10.0, column, size.fold()), 15.5 * size.k, inks.at(0, all).rest.fade(v), 0.0, size.thick);
     }
-    let mut y = r.y + size.top(has_fold);
+    let top = r.y + mix(size.top(false), size.top(true), v);
     let low = r.bottom() - size.row - 11.5;
-    buttons.push("Settings");
-    for (n, key) in buttons.into_iter().enumerate() {
-        let (ink, on, last) = (inks.at(usize::from(has_fold) + n, all), key == "Home", key == "Settings");
-        let b = rect(x, if last { low } else { y }, w, size.row);
-        let ink = if last { inks.at(all, all) } else { ink };
-        let c = if on { ink.on } else { ink.rest };
+    let one = |app: &mut App, ui: &mut Ui, key: &str, y: f32, ink: Tone, o: f32| {
+        let (on, b) = (key == "Home", rect(x, y, w, size.row));
+        let c = if on { ink.on } else { ink.rest }.fade(o);
         if on {
-            ui.g.fill(b, 11.0, ink.back);
+            ui.g.fill(b, 11.0, ink.back.fade(o));
         }
         let look = icon_sets::now(app, key);
         icon_sets::draw_now(app, ui, look, rect(b.x + 0.5, b.y, column, b.h), 16.5 * size.k, c, 0.85, size.thick);
         if open > 0.02 {
             ui.g.text_mid(t(key), rect(b.x + column + 4.0, b.y, (b.w - column - 10.0).max(1.0), b.h), &f, c.fade(open));
         }
-        if !last {
-            y += size.step();
+    };
+    for key in MOVABLE {
+        let k = id((name, "still", key));
+        let place = here.iter().position(|h| *h == key);
+        let o = ui.glide(k, if place.is_some() { 1.0 } else { 0.0 }, 220.0);
+        // (One that's gone stays where it was among the others.)
+        let n = place.unwrap_or_else(|| order.iter().take_while(|a| **a != key).filter(|a| here.contains(a)).count());
+        let y = ui.glide(k ^ 1, n as f32, 260.0);
+        if o > 0.01 {
+            one(app, ui, key, top + y * size.step(), inks.at(first + n, all), o);
         }
+    }
+    one(app, ui, "Settings", low, inks.at(all, all), 1.0);
+    let mut y = top + ui.glide(id((name, "still many")), here.len() as f32, 260.0) * size.step();
+    if y + 20.0 + size.cover + 16.0 > low {
+        return;
     }
     ui.g.fill(rect(x + 8.0, y + 8.6, w - 16.0, 1.0), 0.0, p.divider);
     y += 20.0;
@@ -323,25 +344,18 @@ fn sizes(ui: &mut Ui, r: &mut Rows, look: &mut IconLook, about: &str, set: &str)
 /// The colors of the icons in one place.
 fn paints(app: &mut App, ui: &mut Ui, r: &mut Rows, look: &mut IconLook, name: &str) -> bool {
     let (p, cover) = (ui.p, ui.cover);
-    let main = |c: Color| if app.follows_cover() { Normal::Cover(c) } else { Normal::Color(c) };
-    let (on, back) = (main(p.accent), main(p.selected));
     let mut hit = r.choice(ui, &icons::PALETTE, name, "A fade goes from the first one to the last", &mut look.fill, &logo::FILLS[..2]);
-    if look.fill == "fade" {
-        hit |= r.color(app, ui, &icons::PALETTE, "Starts with", "", &mut look.color, Normal::Color(p.subtle), &cover);
-        let first = look::picked(&look.color, p.subtle, &cover);
-        hit |= r.color(app, ui, &icons::PALETTE, "Fades into", "", &mut look.fade_to, Normal::Fades(first.fade(FAINT), "Almost nothing"), &cover);
-    } else {
-        hit |= r.color(app, ui, &icons::PALETTE, "Their color", "", &mut look.color, Normal::Color(p.subtle), &cover);
-    }
-    hit |= r.color(app, ui, &icons::CHECK, "The one that's open", "", &mut look.on, on, &cover);
-    hit | r.color(app, ui, &icons::LAYERS, "Behind the one that's open", "", &mut look.back, back, &icon_sets::behind(&cover))
+    hit |= r.color(app, ui, &icons::PALETTE, "Their color", "", &mut look.color, Normal::Automatic(p.subtle), &cover);
+    let first = look::picked(&look.color, p.subtle, &cover);
+    r.fold(ui, name, look.fill == "fade", |r, ui| hit |= r.color(app, ui, &icons::PALETTE, "Fades into", "", &mut look.fade_to, Normal::Fades(first.fade(FAINT), "Almost nothing"), &cover));
+    hit |= r.color(app, ui, &icons::CHECK, "The one that's open", "", &mut look.on, Normal::Automatic(p.accent), &cover);
+    hit | r.color(app, ui, &icons::LAYERS, "Behind the one that's open", "", &mut look.back, Normal::Automatic(p.selected), &icon_sets::behind(&cover))
 }
 
 /// The icons in one place as they look now, side by side: the ones next to the player on a bit of its bar.
-fn strip(app: &mut App, ui: &mut Ui, r: Rect, s: &Settings, player: bool) {
+pub fn strip(app: &mut App, ui: &mut Ui, r: Rect, player: bool) {
     let p = ui.p;
-    ui.g.push_round(r, 13.0, 1.0);
-    ground(app, ui, r);
+    let s = &app.set.clone();
     let (place, look, lit) = if player { (SIDE..BUTTONS.len(), &s.player_icons, 0) } else { (0..SIDE, &s.sidebar_icons, 1) };
     let (size, bold, wide, high) = if player { (15.0, 0.0, 38.0, 32.0) } else { (16.5, 0.85, 42.0f32.max(32.0 * look.large() + 10.0), 40.0) };
     if player {
@@ -361,20 +375,18 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, s: &Settings, player: bool) {
         let icon = icon_sets::of(app, &s.icon_set, key);
         icon_sets::draw_now(app, ui, icon, b, size * look.large(), if n == lit { ink.on } else { ink.rest }, bold, look.thick());
     }
-    ui.g.pop_layer();
-    ui.g.edge(r, 13.0, 1.0, p.text.alpha(0.12));
 }
 
 /// How high a button's row is, and the card with them.
 const ROW: f32 = 48.0;
-const CARD: f32 = 344.0;
+const CARD: f32 = ROW * 6.0 + 38.0;
 
 pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let mut s = app.set.clone();
     let mut hit = false;
     r.card(ui);
-    hit |= buttons(app, ui, rect(r.x(), r.y() + 9.0, r.w(), CARD), &mut s);
-    r.go(CARD + 18.0);
+    hit |= buttons(app, ui, rect(r.x(), r.y() + 4.0, r.w(), CARD), &mut s);
+    r.go(CARD + 8.0);
 
     r.card(ui);
     let mut now = if s.sidebar_collapsed { "closed" } else { "open" }.to_string();
@@ -411,50 +423,49 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
 pub fn icons_page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let mut s = app.set.clone();
     let mut hit = false;
+    r.part("sets");
     r.label(ui, "Icon sets");
     r.card(ui);
     hit |= sets(app, ui, r, &mut s);
-    if let Some(e) = app.icon_edit.take() {
-        hit |= editor(app, ui, r, &mut s, e);
+    // The last one stays until it's folded away.
+    let editing = app.icon_edit.is_some();
+    let there = ui.glide(id("icons unfold"), if editing { 1.0 } else { 0.0 }, 320.0);
+    if let Some(e) = app.icon_edit.take().or_else(|| app.icon_left.take()).filter(|_| editing || there > 0.0) {
+        let left = icon_sets::IconEdit { set: e.set.clone(), button: e.button, name: Default::default(), fresh: false };
+        hit |= r.unfold(ui, id("icon editor"), there, editing, |r, ui| editor(app, ui, r, &mut s, e));
+        if !editing {
+            // (Drawn once more, it isn't opened by that.)
+            app.icon_edit = None;
+        }
+        app.icon_left = Some(left);
     }
 
     // The same for the two places they're in, and between them the ones that play.
     for player in [false, true] {
         if player {
+            r.part("play");
             r.label(ui, "Player buttons");
             r.card(ui);
-            let b = rect(r.x() + 19.0, r.y() + 13.0, r.w() - 38.0, 58.0);
-            ui.g.push_round(b, 13.0, 1.0);
-            ground(app, ui, b);
-            crate::bar::strip(app, ui, b);
-            ui.g.pop_layer();
-            ui.g.edge(b, 13.0, 1.0, ui.p.text.alpha(0.12));
-            r.go(84.0);
-            r.line(ui, 16.0);
             let look = &mut s.control_icons;
             hit |= r.slide(ui, &icons::GRID, "Icon size", "Shuffle, back, play, next, repeat and the heart", &mut look.size, icon_sets::SIZES, |v| format!("{v:.0}%"));
             hit |= r.slide(ui, &icons::EDIT, "Icon thickness", "", &mut look.weight, icon_sets::THICK, |v| format!("{v:.0}%"));
         }
+        r.part(if player { "right" } else { "side" });
         r.label(ui, if player { "Buttons at the bottom right" } else { "Buttons in the sidebar" });
         r.card(ui);
-        strip(app, ui, rect(r.x() + 19.0, r.y() + 13.0, r.w() - 38.0, 58.0), &s, player);
-        r.go(84.0);
-        r.line(ui, 16.0);
         let set = s.icon_set.clone();
         let (look, about, name) = if player { (&mut s.player_icons, "", "Icon color") } else { (&mut s.sidebar_icons, "Your pinned playlists and albums grow with them", "Icons and names") };
         hit |= sizes(ui, r, look, about, &set);
         hit |= paints(app, ui, r, look, name);
     }
+    r.part("logo");
     r.label(ui, "Yield's logo");
     r.card(ui);
     hit |= logos(app, ui, r, &mut s);
     hit |= r.slide(ui, &icons::FULL_SCREEN, "Logo size", "", &mut s.logo_size, logo::SIZES, |v| format!("{v:.0}%"));
-    if ["stripes", "dots", "pixels"].contains(&s.logo.as_str()) {
-        hit |= r.slide(ui, &icons::GRID, "Detail", "Few large pieces, or many small ones", &mut s.logo_detail, (0.0, 100.0, 5.0), |v| format!("{v:.0}%"));
-    }
-    if s.logo != "cover" {
-        hit |= logo_colors(app, ui, r, &mut s);
-    }
+    let logo = s.logo.clone();
+    r.fold(ui, "logo detail", ["stripes", "dots", "pixels"].contains(&logo.as_str()), |r, ui| hit |= r.slide(ui, &icons::GRID, "Detail", "Few large pieces, or many small ones", &mut s.logo_detail, (0.0, 100.0, 5.0), |v| format!("{v:.0}%")));
+    r.fold(ui, "logo colors", logo != "cover", |r, ui| hit |= logo_colors(app, ui, r, &mut s));
 
     r.card(ui);
     let came = Settings::default();
@@ -476,16 +487,16 @@ pub fn icons_page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
 }
 
-/// The closed sidebar as it looks now, and its buttons to drag, remove and bring back.
+/// The sidebar's buttons to drag, remove and bring back.
 fn buttons(app: &mut App, ui: &mut Ui, r: Rect, s: &mut Settings) -> bool {
     let p = ui.p;
     let mut hit = false;
     let mut all = order(s);
-    let list = rect(r.x + 200.0, r.y, r.w - 221.0, ROW * 6.0);
+    let list = rect(r.x + 10.0, r.y, r.w - 20.0, ROW * 6.0);
     let top = list.y + ROW; // where the ones that can be moved start
     let held = app.drag_button.filter(|h| h.0 < all.len());
     if let Some((from, grab)) = held {
-        // As if it was let go of now: the others make room, here and in the picture.
+        // As if it was let go of now: the others make room, here and in the preview.
         let to = ((ui.mouse.1 - grab - top) / ROW).round().clamp(0.0, all.len() as f32 - 1.0) as usize;
         let key = all.remove(from);
         all.insert(to, key);
@@ -498,7 +509,7 @@ fn buttons(app: &mut App, ui: &mut Ui, r: Rect, s: &mut Settings) -> bool {
         }
     }
     let lifted = held.filter(|_| ui.is_down).map(|(from, _)| order(s)[from]);
-    rail(app, ui, rect(r.x + 19.0, r.y + 8.0, 158.0, r.h - 16.0), s, &all);
+    app.drag_order = lifted.map(|_| all.clone());
 
     let mut row = |app: &mut App, ui: &mut Ui, key: &'static str, b: Rect, up: bool| {
         let name = BUTTONS.iter().find(|x| x.0 == key).map_or("", |x| x.1);
@@ -554,7 +565,7 @@ fn buttons(app: &mut App, ui: &mut Ui, r: Rect, s: &mut Settings) -> bool {
 }
 
 /// What the sidebar and the title bar lie on, a small piece of it.
-fn ground(app: &mut App, ui: &mut Ui, r: Rect) {
+pub fn ground(app: &mut App, ui: &mut Ui, r: Rect) {
     let p = ui.p;
     let white = Color::rgb(1.0, 1.0, 1.0);
     if p.glass {
@@ -566,70 +577,6 @@ fn ground(app: &mut App, ui: &mut Ui, r: Rect) {
     } else {
         ui.g.fill(r, 0.0, p.window);
     }
-}
-
-/// The logo as it looks now, at the top of the page: the one in the title bar can't be seen behind the settings.
-pub fn logo_now(app: &mut App, ui: &mut Ui, r: Rect) {
-    ui.g.push_round(r, 13.0, 1.0);
-    ground(app, ui, r);
-    logo::draw_now(app, ui, r.mid());
-    ui.g.pop_layer();
-    let c = ui.p.text.alpha(0.12);
-    ui.g.edge(r, 13.0, 1.0, c);
-}
-
-/// The closed sidebar next to a bit of the page, as large as it is.
-fn rail(app: &mut App, ui: &mut Ui, r: Rect, s: &Settings, all: &[&'static str]) {
-    let p = ui.p;
-    let (size, inks) = (Size::of(s), Inks::of(&s.sidebar_icons, &p, &ui.cover));
-    let first = usize::from(shown(s, "Fold"));
-    let count = first + all.iter().filter(|k| shown(s, k)).count() + s.pinned_library.len().min(PINS) + 1;
-    ui.g.push_round(r, 13.0, 1.0);
-    ground(app, ui, r);
-    // (Its left edge is where the window's is.)
-    let closed = ui.glide(id("rail wide"), size.closed, 120.0);
-    let page = rect(r.x + 8.0 + closed, r.y + 8.0, r.w, r.h + 20.0);
-    ui.g.fill(page, 15.0, p.main);
-    ui.pane_edge(page, 15.0);
-    let (margin, column) = (size.margin(0.0), size.column(0.0));
-    let x = r.x + 8.0 + margin;
-    let has_fold = shown(s, "Fold");
-    let v = ui.glide(id("rail fold"), if has_fold { 1.0 } else { 0.0 }, 260.0);
-    if v > 0.01 {
-        let look = icon_sets::now(app, "Fold");
-        icon_sets::draw_now(app, ui, look, rect(x, r.y + 10.0, column, size.fold()), 15.5 * size.k, inks.at(0, count).rest.fade(v), 0.0, size.thick);
-    }
-    let top = r.y + mix(size.top(false), size.top(true), v);
-    let here: Vec<&str> = all.iter().filter(|k| shown(s, k)).copied().collect();
-    let draw = |app: &mut App, ui: &mut Ui, key: &str, b: Rect, on: f32, o: f32, ink: Tone| {
-        ui.g.fill(b, 11.0, ink.back.fade(on * o));
-        let look = icon_sets::now(app, key);
-        icon_sets::draw_now(app, ui, look, rect(b.x + 0.5, b.y, b.w, b.h), 16.5 * size.k, ink.rest.mix(ink.on, on).fade(o), 0.85, size.thick);
-    };
-    for key in MOVABLE {
-        let k = id(("rail", key));
-        let place = here.iter().position(|h| *h == key);
-        let o = ui.glide(k, if place.is_some() { 1.0 } else { 0.0 }, 220.0);
-        let n = place.unwrap_or_else(|| all.iter().take_while(|a| **a != key).filter(|a| here.contains(a)).count());
-        let y = ui.glide(k ^ 1, n as f32, 260.0);
-        if o > 0.01 {
-            draw(app, ui, key, rect(x, top + y * size.step(), column, size.row), if key == "Home" { 1.0 } else { 0.0 }, o, inks.at(first + n, count));
-        }
-    }
-    let low = r.bottom() - size.row - 9.0;
-    draw(app, ui, "Settings", rect(x, low, column, size.row), 0.0, 1.0, inks.at(count, count));
-    // Where something is pinned, as far as there's room.
-    let mut y = top + here.len() as f32 * size.step() + 8.6;
-    if y > r.y + 18.7 && y + 11.2 + size.cover < low - 8.0 {
-        ui.g.fill(rect(x + 8.0, y, column - 16.0, 1.0), 0.0, p.divider);
-    }
-    y += 16.2;
-    while y + size.cover < low - 8.0 {
-        ui.g.fill(rect(x + (column - size.cover) / 2.0, y, size.cover, size.cover), 9.0, p.ghost);
-        y += size.cover + 12.0;
-    }
-    ui.g.pop_layer();
-    ui.g.edge(r, 13.0, 1.0, p.text.alpha(0.12));
 }
 
 /// The sets to pick from: Yield's, people's own, and a place to make one.
@@ -721,31 +668,28 @@ fn logos(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings) -> bool {
 /// What the logo is filled with, and the colors for that.
 fn logo_colors(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings) -> bool {
     let (one, cover) = (ui.p.accent, ui.cover);
-    let main = if app.follows_cover() { Normal::Cover(one) } else { Normal::Color(one) };
+    let main = Normal::Automatic(one);
     let mut hit = r.choice(ui, &icons::PALETTE, "Logo color", "", &mut s.logo_fill, &logo::FILLS);
-    match s.logo_fill.as_str() {
-        "fade" => {
-            hit |= r.color(app, ui, &icons::PALETTE, "Starts with", "", &mut s.logo_fade_from, main, &cover);
-            hit |= r.color(app, ui, &icons::PALETTE, "Fades into", "Nothing lets what's behind it show through", &mut s.logo_fade_to, Normal::Fades(one.alpha(0.0), "Nothing"), &cover);
-            let ways = logo::WAYS;
-            let now = ways.iter().find(|w| w.0 == s.logo_fade_way).map_or(t(ways[0].1), |w| t(w.1));
-            r.pick(app, ui, &icons::SORT, "Direction", "", now, |_| ways.into_iter().map(|(key, name)| Item::Do(&icons::SORT, t(name).into(), Box::new(move |a: &mut App| {
-                a.set.logo_fade_way = key.into();
-                a.save_settings();
-            }))).collect());
-            hit |= r.slide(ui, &icons::EQUALIZER, "Middle of the fade", "Early or late on the way", &mut s.logo_fade_middle, (5.0, 95.0, 5.0), |v| format!("{v:.0}%"));
-            if look::untouched(&s.logo_fade_to) {
-                hit |= r.slide(ui, &icons::SHOW, "Left at the end", "How much of it can still be seen there", &mut s.logo_fade_rest, (0.0, 70.0, 5.0), |v| format!("{v:.0}%"));
-            }
+    let fill = match s.logo_fill.as_str() { "fade" => 1, "colorful" => 2, _ => 0 };
+    r.fold(ui, "logo flat", fill == 0, |r, ui| hit |= r.color(app, ui, &icons::PALETTE, "Its color", "", &mut s.logo_color, main, &cover));
+    r.fold(ui, "logo fade", fill == 1, |r, ui| {
+        hit |= r.color(app, ui, &icons::PALETTE, "Starts with", "", &mut s.logo_fade_from, main, &cover);
+        hit |= r.color(app, ui, &icons::PALETTE, "Fades into", "Nothing lets what's behind it show through", &mut s.logo_fade_to, Normal::Fades(one.alpha(0.0), "Nothing"), &cover);
+        let ways = logo::WAYS;
+        let now = ways.iter().find(|w| w.0 == s.logo_fade_way).map_or(t(ways[0].1), |w| t(w.1));
+        r.pick(app, ui, &icons::SORT, "Direction", "", now, |_| ways.into_iter().map(|(key, name)| Item::Do(&icons::SORT, t(name).into(), Box::new(move |a: &mut App| {
+            a.set.logo_fade_way = key.into();
+            a.save_settings();
+        }))).collect());
+        hit |= r.slide(ui, &icons::EQUALIZER, "Middle of the fade", "Early or late on the way", &mut s.logo_fade_middle, (5.0, 95.0, 5.0), |v| format!("{v:.0}%"));
+        r.fold(ui, "logo rest", look::untouched(&s.logo_fade_to), |r, ui| hit |= r.slide(ui, &icons::SHOW, "Left at the end", "How much of it can still be seen there", &mut s.logo_fade_rest, (0.0, 70.0, 5.0), |v| format!("{v:.0}%")));
+    });
+    r.fold(ui, "logo colorful", fill == 2, |r, ui| {
+        s.logo_colors.resize(3, String::new());
+        for (n, name) in ["Top", "Right", "Left"].into_iter().enumerate() {
+            hit |= r.color(app, ui, &icons::PALETTE, name, "", &mut s.logo_colors[n], Normal::Automatic(ui.three[n]), &cover);
         }
-        "colorful" => {
-            s.logo_colors.resize(3, String::new());
-            for (n, name) in ["Top", "Right", "Left"].into_iter().enumerate() {
-                hit |= r.color(app, ui, &icons::PALETTE, name, "", &mut s.logo_colors[n], Normal::Color(ui.three[n]), &cover);
-            }
-        }
-        _ => hit |= r.color(app, ui, &icons::PALETTE, "Its color", "", &mut s.logo_color, main, &cover),
-    }
+    });
     hit
 }
 

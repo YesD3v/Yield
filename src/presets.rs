@@ -211,24 +211,29 @@ pub fn cover(app: &mut App, ui: &mut Ui, url: &str, r: Rect, radius: f32) {
         ui.busy |= o < 1.0;
     }
     if app.set.list_names && r.w >= 84.0 && !name.trim().is_empty() {
-        let words = match app.broken.get(name) {
-            Some(w) => w.clone(),
-            None => {
-                let face = Font { display: true, stretch: 1.3, ..Font::new(100.0, 800) };
-                let shared = std::cell::RefCell::new(&mut *ui);
-                let lines = covers::break_lines(name, 3, |l| {
-                    let wide = l.iter().map(|l| shared.borrow_mut().g.measure(l, &face, 0.0).0).fold(1.0, f32::max);
-                    (100.0 * 414.0 / wide).min(match l.len() { 1 => 115.0, 2 => 96.0, _ => 78.0 })
-                });
-                let w = lines.join("\n").replace('|', "/");
-                app.broken.insert(name.into(), w.clone());
-                w
-            }
-        };
         ui.g.push_round(r, radius, 1.0);
-        screens::mix_words(ui, &words, r);
+        name_on(app, ui, name, r);
         ui.g.pop_layer();
     }
+}
+
+/// A name in big letters on a cover, on as many lines as suit it.
+pub fn name_on(app: &mut App, ui: &mut Ui, name: &str, r: Rect) {
+    let words = match app.broken.get(name) {
+        Some(w) => w.clone(),
+        None => {
+            let face = Font { display: true, stretch: 1.3, ..Font::new(100.0, 800) };
+            let shared = std::cell::RefCell::new(&mut *ui);
+            let lines = covers::break_lines(name, 3, |l| {
+                let wide = l.iter().map(|l| shared.borrow_mut().g.measure(l, &face, 0.0).0).fold(1.0, f32::max);
+                (100.0 * 414.0 / wide).min(match l.len() { 1 => 115.0, 2 => 96.0, _ => 78.0 })
+            });
+            let w = lines.join("\n").replace('|', "/");
+            app.broken.insert(name.into(), w.clone());
+            w
+        }
+    };
+    screens::mix_words(ui, &words, r);
 }
 
 // ---------------------------------------------------------------- picking one

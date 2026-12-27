@@ -119,6 +119,10 @@ impl App {
     }
 
     pub fn show_discord(&mut self) {
+        // (A test out of sight has nothing to say to whoever's Discord is open here.)
+        if self.pretend || std::env::var_os("YIELD_OFFSCREEN").is_some() {
+            return;
+        }
         // Its picture is looked up along with the song.
         if let Some(a) = self.current.as_ref().filter(|_| self.set.discord_rpc && self.set.discord_show_artist).and_then(|s| s.everyone().into_iter().next()) {
             let _ = self.face(&a.name);

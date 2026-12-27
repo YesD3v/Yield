@@ -53,6 +53,8 @@ pub struct LyricView {
     tab: Rect,
     /// The list of where they come from, while it's open.
     list: u64,
+    /// It's one in the settings, which shows what they do (see `App::on_stage`).
+    pub picture: bool,
 }
 
 /// How long the way back to the sung line takes, once the wheel lets go.
@@ -207,7 +209,7 @@ impl LyricView {
         self.tall = y + l.bottom;
     }
 
-    fn draw(&mut self, app: &mut App, ui: &mut Ui, view: Rect, cinema: bool) {
+    pub fn draw(&mut self, app: &mut App, ui: &mut Ui, view: Rect, cinema: bool) {
         let l = look(if cinema { &app.set.cinema_lyrics } else { &app.set.side_lyrics }, cinema);
         let lines: Vec<Line> = app.lines().to_vec();
         if lines.is_empty() {
@@ -246,7 +248,7 @@ impl LyricView {
         let active = if over { None } else { at };
 
         // The wheel: the view follows the hand, and goes back to the song two seconds later.
-        let sid = Ui::scroll_id(("lyrics", cinema), false);
+        let sid = Ui::scroll_id(("lyrics", cinema, self.picture), false);
         let held = app.lyrics_scrolled.is_some() || !synced;
         if let Some(s) = ui.scrolls.get(&sid) {
             if (s.to - self.synced).abs() > 0.5 && self.placed {
@@ -329,7 +331,7 @@ impl LyricView {
             } else {
                 ((3.4 + (d - 1.0) * 1.7).min(9.0), (0.92 - d * 0.11).max(0.42))
             };
-            let k = id(("line", cinema, i));
+            let k = id(("line", cinema, self.picture, i));
             let blur = ui.glide(k, blur * l.blur, 420.0);
             let shown = ui.glide(k ^ 1, shown, 420.0);
             let grown = ui.glide(k ^ 2, if on || !synced { 1.0 } else { 0.0 }, 380.0);

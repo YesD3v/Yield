@@ -358,67 +358,6 @@ pub fn clear_cache() {
     store::save("song-cache.json", &HashMap::<String, u32>::new());
 }
 
-// ---------------------------------------------------------------- secrets
-
-#[cfg(windows)]
-pub use of_windows::{lock, random, unlock};
-#[cfg(unix)]
-pub use of_linux::{lock, random, unlock};
-
-#[cfg(windows)]
-mod of_windows {
-    use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::Security::Cryptography::*;
-
-    /// Bytes nobody can guess.
-    pub fn random(out: &mut [u8]) {
-        let ok = unsafe { BCryptGenRandom(None, out, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok();
-        assert!(ok, "Windows gave no random numbers");
-    }
-
-    fn blob(data: &[u8]) -> CRYPT_INTEGER_BLOB {
-        CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as _ }
-    }
-
-    /// Locked with a key Windows keeps for this account on this PC: elsewhere it's only noise.
-    pub fn lock(data: &[u8]) -> Vec<u8> {
-        let (from, mut to) = (blob(data), CRYPT_INTEGER_BLOB::default());
-        match unsafe { CryptProtectData(&from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to) } {
-            Ok(()) => take(to),
-            Err(_) => vec![],
-        }
-    }
-
-    pub fn unlock(data: &[u8]) -> Option<Vec<u8>> {
-        let (from, mut to) = (blob(data), CRYPT_INTEGER_BLOB::default());
-        unsafe { CryptUnprotectData(&from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to) }.ok().map(|()| take(to))
-    }
-
-    fn take(b: CRYPT_INTEGER_BLOB) -> Vec<u8> {
-        let out = unsafe { std::slice::from_raw_parts(b.pbData, b.cbData as usize) }.to_vec();
-        unsafe { LocalFree(Some(HLOCAL(b.pbData as _))) };
-        out
-    }
-}
-
-/// (On Linux nothing holds a key for a program by itself. What's kept is in a folder only this account can open.)
-#[cfg(unix)]
-mod of_linux {
-    /// Bytes nobody can guess.
-    pub fn random(out: &mut [u8]) {
-        use std::io::Read;
-        std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(out)).expect("random numbers");
-    }
-
-    pub fn lock(data: &[u8]) -> Vec<u8> {
-        data.to_vec()
-    }
-
-    pub fn unlock(data: &[u8]) -> Option<Vec<u8>> {
-        Some(data.to_vec())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

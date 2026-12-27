@@ -335,7 +335,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
 // ---------------------------------------------------------------- its page in Settings
 
 /// Whether that page is open and there's a bar to be seen with it.
-fn on_show(app: &App) -> bool {
+pub fn on_show(app: &App) -> bool {
     app.overlay == Overlay::Settings && app.settings_page == "bar" && app.current.as_ref().is_some_and(|s| !app.is_away(s))
 }
 
@@ -398,8 +398,10 @@ pub fn strip(app: &mut App, ui: &mut Ui, r: Rect) {
     ui.g.fill(r, 0.0, p.bar);
     let was = std::mem::replace(&mut ui.off, true);
     let keys = Keys::bar(&look, 1.0, 1.24);
-    transport(app, ui, r.mid(), &keys, "strip");
-    let x = r.mid().0 + keys.wide() / 2.0 + 26.0;
+    // (All of it is in the middle, the heart too.)
+    let cx = r.mid().0 - 26.0;
+    transport(app, ui, (cx, r.mid().1), &keys, "strip");
+    let x = cx + keys.wide() / 2.0 + 16.0;
     let liked = app.current.clone().is_some_and(|s| app.is_liked(&s));
     heart_now(ui, id("strip heart"), rect(x, r.mid().1 - 18.0, 36.0, 36.0), liked, (16.0 * look.large(), look.thick()));
     ui.off = was;

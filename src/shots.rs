@@ -189,6 +189,9 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
             }
             "yes" => app.review_out = Some(true),
             "no" => app.review_out = Some(false),
+            // As many songs an import couldn't find as `with` says, and the window that goes through them.
+            "missing" => app.missing = app.every_song().into_iter().filter(|s| s.duration > 0.0).take(with.parse().unwrap_or(3)).map(|track| app::Missing { track, from: "Late trains".into(), when: String::new() }).collect(),
+            "fix" => app.fix_missing(with.parse().unwrap_or(0)),
             "others" => if let Some(s) = app.current.clone() { app.find_others(&s) },
             "coversize" => app.set.cinema_cover = with.parse().unwrap_or(75.0),
             "overlay" => app.overlay = if with == "review" { Overlay::Review } else { Overlay::Wrong },
@@ -249,6 +252,7 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                     crate::keys::shortcut(&mut app, &mut ui, c);
                 }
             }
+            "escape" => { crate::keys::shortcut(&mut app, &mut ui, crate::keys::Chord { vk: 0x1B, ..Default::default() }); }
             "type" => ui.keys.extend(with.chars().map(|c| crate::ui::Press { key: crate::ui::Key::Char(c), ctrl: false, shift: false, alt: false })),
             "down" => ui.mouse_down(false),
             "up" => ui.mouse_up(),
@@ -266,6 +270,18 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                 while since.elapsed().as_secs_f64() < with.parse().unwrap_or(3.0) {
                     last = frames(&mut app, &mut ui, &mut stage, Duration::from_millis(60)).or(last);
                 }
+            }
+            // How long a picture takes to draw, over this many seconds (reading it back is in there too).
+            "cost" => {
+                let (since, mut n) = (Instant::now(), 0);
+                while since.elapsed().as_secs_f64() < with.parse().unwrap_or(3.0) {
+                    app.run_tasks();
+                    app.tick();
+                    ui.begin(w as f32 / scale, h as f32 / scale);
+                    render(&mut app, &mut ui, &mut stage, w, h, scale);
+                    n += 1;
+                }
+                println!("{:.2} ms a picture, {:.0} MB", since.elapsed().as_secs_f64() * 1000.0 / n as f64, crate::memory::private() as f64 / 1_048_576.0);
             }
             // The second click of a double one, held until "up".
             "twice" => ui.mouse_down(true),

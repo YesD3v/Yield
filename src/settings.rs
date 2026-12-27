@@ -9,7 +9,7 @@ use crate::icons::{self, Icon};
 use crate::lang::{SAME, LANGUAGES, t, tf};
 use crate::look;
 use crate::ui::{Edit, Id, Ui, id};
-use crate::{explore, links, local, lyric_view, offline, store, taste as tastes};
+use crate::{explore, links, local, lyric_view, offline, previews, store, taste as tastes};
 
 type Page = (&'static str, &'static str, &'static str, &'static Icon, u8);
 
@@ -18,7 +18,7 @@ const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
 #[cfg(not(windows))]
 const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES-LINUX.txt");
 
-const PAGES: [Page; 19] = [
+const PAGES: [Page; 18] = [
     ("you", "You", "", &icons::ARTIST, 9),
     ("playback", "Playback", "How songs sound and how fast they go.", &icons::PLAY, 0),
     ("equalizer", "Equalizer", "Shape the sound, or pick a curve that's ready.", &icons::EQUALIZER, 0),
@@ -33,7 +33,6 @@ const PAGES: [Page; 19] = [
     ("config", "Config", "All of your settings in one: save them, share them, or use somebody else's. Your music, accounts and folders are never in it.", &icons::DOCS, 1),
     ("taste", "Recommendations", "How Yield picks music for you: Home, Explore, mixes, radio and what plays next.", &icons::SPARK, 2),
     ("local", "Your files", "Play music you already have on this PC.", &icons::FOLDER, 2),
-    ("linked", "Music services", "Link your accounts, and the playlists you have there are in your library.", &icons::LAYERS, 2),
     ("import", "Import", "Bring in a playlist, album or song: copy its share link in another app and paste it here.", &icons::LINK, 2),
     ("discord", "Discord", "Let friends see what you're listening to.", &icons::DISCORD, 2),
     ("storage", "Storage", "What Yield keeps on this PC.", &icons::STORAGE, 3),
@@ -42,7 +41,7 @@ const PAGES: [Page; 19] = [
 const GROUPS: [&str; 4] = ["Player", "Interface", "Music", "Application"];
 
 /// What the search finds: (page, name, other words for it).
-const FINDS: [(&str, &str, &str); 67] = [
+const FINDS: [(&str, &str, &str); 66] = [
     ("you", "Your listening", "stats top artists songs hours played wrapped styles favorite album"),
     ("playback", "Speed", "faster slower tempo"),
     ("playback", "Slowed, nightcore", "reverb style edit sped up"),
@@ -55,8 +54,6 @@ const FINDS: [(&str, &str, &str); 67] = [
     ("playback", "8D audio", "spatial surround headphones orbit circle"),
     ("playback", "Music quality", "opus aac data saver bitrate kbps"),
     ("playback", "What a double-click does", "click play next queue"),
-    ("linked", "Link an account", "sign in login connect spotify youtube music soundcloud deezer service account sync"),
-    ("linked", "Logo of the service on covers", "corner icon badge where it came from"),
     ("about", "Updates", "update newer version check automatic download"),
     ("equalizer", "Equalizer", "eq bass treble bands presets boost"),
     ("equalizer", "Save a curve", "own preset custom equalizer"),
@@ -90,6 +87,7 @@ const FINDS: [(&str, &str, &str); 67] = [
     ("covers", "Mix covers", "photo full dotted dynamic color background custom own picture name text"),
     ("covers", "Playlist covers", "presets waves dotted dynamic color name text own library"),
     ("covers", "Genre cards", "dotted dynamic color background icons names text explore"),
+    ("covers", "Logo of the service on covers", "corner icon badge where it came from spotify apple music youtube soundcloud deezer"),
     ("config", "Configs", "import export share save load settings profile preset json backup yesdev"),
     ("taste", "Familiar or new", "algorithm recommendations discover mix known fresh taste"),
     ("taste", "Hits or deep cuts", "algorithm popular underground"),
@@ -129,11 +127,17 @@ pub struct Rows {
     /// For how long the page has been open, and whether it came from further up in the list.
     since: (f64, bool),
     rising: bool,
-    /// Where the page starts on the screen.
-    top: f32,
+    /// Where the page's rows are on the screen.
+    view: Rect,
+    /// What's drawn now is folding away: nothing in it can be used any more.
+    shut: bool,
+    /// Where the parts of the page start, for the preview above them.
+    parts: Vec<(&'static str, f32)>,
 }
 
 const VALUE: f32 = 70.0;
+/// How long rows take to unfold.
+const FOLD: f32 = 320.0;
 
 impl Rows {
     fn key(&self, what: &str) -> Id {
@@ -156,7 +160,56 @@ impl Rows {
     pub fn show_here(&self, ui: &mut Ui, under: f32) {
         let sid = Ui::scroll_id(("settings", self.page), false);
         let at = ui.scrolls.get(&sid).map_or(0.0, |s| s.at);
-        ui.scroll_to(sid, at + self.y - self.top - under, false);
+        ui.scroll_to(sid, at + self.y - self.view.y - under, false);
+    }
+
+    /// What comes next is about `name`: the preview above the page shows that.
+    pub fn part(&mut self, name: &'static str) {
+        self.parts.push((name, self.y));
+    }
+
+    /// Rows that are only there sometimes: they unfold under what decides about them, and fold away again.
+    pub fn fold(&mut self, ui: &mut Ui, what: &str, on: bool, f: impl FnOnce(&mut Self, &mut Ui)) {
+        let k = id((self.page, "fold", what));
+        let there = ui.glide(k, if on { 1.0 } else { 0.0 }, FOLD);
+        if on || there > 0.0 {
+            self.unfold(ui, k ^ 1, there, on, f);
+        }
+    }
+
+    /// Draws what `f` does as far as it's unfolded. While it folds away it can't be used any more.
+    pub fn unfold<T>(&mut self, ui: &mut Ui, k: Id, there: f32, on: bool, f: impl FnOnce(&mut Self, &mut Ui) -> T) -> T {
+        let (moving, was) = (there < 1.0, (self.shut, ui.off));
+        if moving {
+            self.settle(ui);
+        }
+        let top = self.y;
+        if moving {
+            let r = rect(self.x - 8.0, top, self.w + 16.0, ui.sizes.get(&k).copied().unwrap_or(0.0) * there);
+            ui.clip(r);
+            ui.g.push_opacity(r, there);
+        }
+        if !on {
+            (self.shut, ui.off) = (true, true);
+        }
+        let out = f(self, ui);
+        (self.shut, ui.off) = was;
+        let high = self.y - top;
+        ui.sizes.insert(k, high);
+        self.y = top + high * there;
+        if moving {
+            self.settle(ui);
+            ui.g.pop_layer();
+            ui.unclip();
+            // What opens at the bottom of the page is seen: the page goes on by as much as it takes.
+            let over = (self.y + 14.0 - self.view.bottom()).min(top - 70.0 - self.view.y);
+            if on && over > 0.0 {
+                let sid = Ui::scroll_id(("settings", self.page), false);
+                let at = ui.scrolls.get(&sid).map_or(0.0, |s| s.at);
+                ui.scroll_to(sid, at + over, false);
+            }
+        }
+        out
     }
 
     pub fn go(&mut self, by: f32) {
@@ -245,8 +298,11 @@ impl Rows {
         let h = (19.0 + ah).max(38.0) + 24.0;
         let mid = self.y + h / 2.0;
         let b = rect(self.x + 19.0, mid - 18.0, 36.0, 36.0);
-        ui.g.fill(b, 11.0, p.raised.fade(o));
-        ui.g.icon(icon, b, 14.0, p.accent.fade(o));
+        // (Without an icon a picture goes there, in a shape of its own.)
+        if *icon != icons::NOTHING {
+            ui.g.fill(b, 11.0, p.raised.fade(o));
+            ui.g.icon(icon, b, 14.0, p.accent.fade(o));
+        }
         let top = mid - (19.0 + ah) / 2.0;
         ui.g.text(t(title), rect(tx, top, tw + room * f32::from(u8::from(room < 60.0)), 20.0), &Font::new(14.0, 700), p.text.fade(o));
         if !about.is_empty() {
@@ -259,13 +315,13 @@ impl Rows {
     /// The next row can't be used unless `on`.
     pub fn only(&mut self, ui: &mut Ui, on: bool) -> &mut Self {
         self.off = !on;
-        ui.off = !on;
+        ui.off = !on || self.shut;
         self
     }
 
     fn done<T>(&mut self, ui: &mut Ui, v: T) -> T {
         self.off = false;
-        ui.off = false;
+        ui.off = self.shut;
         v
     }
 
@@ -363,19 +419,18 @@ impl Rows {
     }
 
     /// A color, kept the way `look::picked` reads it. A click opens what it's picked with, under the row: any color, and a
-    /// switch for each of the cover's two. Switched off, it's the color of one's own again, or the normal one.
+    /// switch for the automatic one and for each of the cover's two. Switched off, it's a color of one's own again.
     #[allow(clippy::too_many_arguments)]
     pub fn color(&mut self, app: &mut App, ui: &mut Ui, icon: &Icon, title: &str, about: &str, v: &mut String, normal: Normal, cover: &[Color; 2]) -> bool {
-        let (Normal::Color(auto) | Normal::Cover(auto) | Normal::Fades(auto, _)) = normal;
+        let (auto, name) = match normal {
+            Normal::Automatic(c) => (c, "Automatic"),
+            Normal::Fades(c, name) => (c, name),
+        };
         let c = look::picked(v, auto, cover);
-        // Which of the cover's it is; also where that's the normal one.
-        let lit = if look::untouched(v) && matches!(normal, Normal::Cover(_)) { 1 } else { look::from_cover(v) };
-        let numbered = |n: usize| format!("{} {n}", t("Dynamic Color"));
-        let words = match (lit, look::own_color(v), normal) {
-            (0, Some(own), _) => own.to_string(),
-            (0, None, Normal::Fades(_, name)) => t(name).to_string(),
-            (0, None, _) => t("Normal").to_string(),
-            _ => numbered(lit),
+        let words = match (look::from_cover(v), look::own_color(v)) {
+            (0, None) => t(name).to_string(),
+            (0, Some(own)) => own.to_string(),
+            (n, _) => format!("{} {n}", t("Dynamic Color")),
         };
         let f = Font::new(13.0, 600);
         let w = ui.g.measure(&words, &f, 0.0).0 + 68.0;
@@ -383,6 +438,7 @@ impl Rows {
         self.faint(ui, right, mid, w);
         let p = ui.p;
         let k = self.key(title);
+        let w = ui.glide(k ^ 6, w, 200.0);
         let b = rect(right - w, mid - 18.0, w, 36.0);
         let got = ui.press(k, b);
         let h = ui.glide(k, if got.hover { 1.0 } else { 0.0 }, 160.0);
@@ -390,103 +446,107 @@ impl Rows {
         ui.g.fill(b, 12.0, p.hover.fade(h));
         ui.g.circle(b.x + 20.0, mid, 8.5, c);
         ui.g.edge(rect(b.x + 11.0, mid - 9.0, 18.0, 18.0), 9.0, 1.0, p.text.alpha(0.25));
-        ui.g.text_mid(&words, rect(b.x + 37.0, b.y, w, b.h), &f, p.text);
+        ui.g.text_mid(&words, rect(b.x + 37.0, b.y, b.w - 66.0, b.h), &f, p.text);
         let mut open = app.color_edit.take_if(|e| e.row == k);
+        let of = |v: &str| {
+            let mut typed = Edit::default();
+            typed.set(look::own_color(v).unwrap_or(""));
+            crate::app::ColorEdit { row: k, hsv: look::to_hsv(look::own_color(v).and_then(look::parse_color).unwrap_or(c)), typed }
+        };
+        if got.clicked {
+            open = if open.is_some() { None } else { Some(of(v)) };
+        }
         let turn = ui.glide(k ^ 3, if open.is_some() { 180.0 } else { 0.0 }, 220.0);
         ui.g.push_move(turned(turn, b.right() - 17.0, mid));
         ui.g.icon(&icons::DOWN, rect(b.right() - 25.0, mid - 8.0, 16.0, 16.0), 10.0, p.subtle);
         ui.g.pop_move();
         self.clear(ui);
-        if got.clicked {
-            open = if open.is_some() { None } else {
-                let mut typed = Edit::default();
-                typed.set(look::own_color(v).unwrap_or(""));
-                Some(crate::app::ColorEdit { row: k, hsv: look::to_hsv(look::own_color(v).and_then(look::parse_color).unwrap_or(c)), typed })
-            };
-        }
+        let there = ui.glide(k ^ 7, if open.is_some() { 1.0 } else { 0.0 }, FOLD);
         let mut hit = false;
-        if let Some(mut e) = open {
-            const READY: [&str; 14] = ["#FFFFFF", "#9A9AA0", "#141418", "#FF5A5F", "#FF8A3D", "#FFC93C", "#7DDB4A", "#2EC4B6", "#3FA7FF", "#5B6CFF", "#A56BFF", "#FF6FB5", "#B98A5E", "#DFF5CB"];
-            let (x, y) = (self.x + 69.0, self.y + 4.0);
-            let was = e.hsv;
-            // (With the brightness all the way down there'd be nothing on the wheel to pick from.)
-            if look::own_color(v).is_none() {
-                e.hsv[2] = e.hsv[2].max(0.85);
+        if open.is_some() || there > 0.0 {
+            let on = open.is_some();
+            let mut e = open.unwrap_or_else(|| of(v));
+            hit = self.unfold(ui, k ^ 9, there, on, |r, ui| r.palette(ui, k, &mut e, v, (auto, name), cover));
+            if on {
+                app.color_edit = Some(e);
             }
-            let was = [was[0], was[1], e.hsv[2]];
-            wheel(ui, k ^ 0x10, (x, y), &mut e.hsv);
-            let mut new = (e.hsv != was).then(|| look::hex_of(look::from_hsv(e.hsv)));
-            let x = x + 240.0;
-            for (n, ready) in READY.iter().enumerate() {
-                let r = rect(x + (n % 7) as f32 * 32.0, y + 2.0 + (n / 7) as f32 * 32.0, 24.0, 24.0);
-                let i = id((k, "ready", n));
-                let got = ui.press(i, r.inset(-4.0));
-                let h = ui.glide(i, if got.hover { 1.0 } else { 0.0 }, 160.0);
-                let on = ui.glide(i ^ 1, if v == ready { 1.0 } else { 0.0 }, 200.0);
-                ui.g.circle(r.mid().0, r.mid().1, 12.0 + 1.5 * h - 3.0 * on, look::parse_color(ready).unwrap_or_default());
-                ui.g.edge(r.inset(3.0 * on - 1.5 * h), 14.0, 1.0, p.text.alpha(0.2));
-                ui.g.edge(r.inset(-1.0), 13.0, 2.0, p.text.fade(on));
-                if got.clicked {
-                    new = Some(ready.to_string());
-                    e.hsv = look::to_hsv(look::parse_color(ready).unwrap_or_default());
-                }
-            }
-            if let Some(n) = &new {
-                e.typed.set(n);
-            }
-            // Back to the one it comes with, where none of the switches is that.
-            let back = matches!(normal, Normal::Color(_)) && !look::untouched(v);
-            let room = 216.0 - 44.0 * ui.glide(k ^ 4, if back { 1.0 } else { 0.0 }, 200.0);
-            let (typed, _) = ui.input(id((k, "typed")), rect(x, y + 80.0, room, 36.0), &mut e.typed, "#RRGGBB", 14.0, None);
-            if let Some(c) = look::parse_color(e.typed.text.trim()).filter(|_| typed) {
-                new = Some(look::hex_of(c));
-                e.hsv = look::to_hsv(c);
-            }
-            if back && ui.icon_button(k ^ 5, &icons::UNDO, rect(x + 180.0, y + 80.0, 36.0, 36.0), 14.0, t("Back to normal"), false) {
-                new = Some(String::new());
-                e.typed.set("");
-                e.hsv = look::to_hsv(auto);
-            }
-            // The cover's two, and what a fade can end in.
-            let own = look::own_color(v).unwrap_or("").to_string();
-            let mut rows = vec![(1, numbered(1), cover[0]), (2, numbered(2), cover[1])];
-            if let Normal::Fades(c, name) = normal {
-                rows.push((0, t(name).to_string(), c));
-            }
-            for (i, (n, words, c)) in rows.iter().enumerate() {
-                let top = y + 126.0 + 32.0 * i as f32;
-                let on = if *n == 0 { look::untouched(v) } else { lit == *n };
-                ui.g.circle(x + 9.0, top + 12.0, 8.0, *c);
-                ui.g.edge(rect(x + 0.5, top + 3.5, 17.0, 17.0), 8.5, 1.0, p.text.alpha(0.25));
-                ui.g.text_mid(words, rect(x + 27.0, top, 142.0, 24.0), &f, p.text);
-                if !ui.toggle(id((k, "switch", n)), x + 176.0, top, on) {
-                    continue;
-                }
-                new = Some(match (n, on) {
-                    (0, false) => String::new(),
-                    (0, true) => "dynamic2".into(),
-                    (_, false) => format!("dynamic{n}{own}"),
-                    // Where the cover's is the normal one, the color stays as it is now.
-                    (_, true) if own.is_empty() && matches!(normal, Normal::Cover(_)) => {
-                        let c = look::hex_of(p.window.mix(look::picked(v, auto, cover).alpha(1.0), look::picked(v, auto, cover).a));
-                        e.typed.set(&c);
-                        e.hsv = look::to_hsv(look::parse_color(&c).unwrap_or_default());
-                        c
-                    }
-                    (_, true) => own.clone(),
-                });
-                if *n == 0 {
-                    e.typed.set("");
-                }
-            }
-            if let Some(n) = new.filter(|n| n != v) {
-                *v = n;
-                hit = true;
-            }
-            self.y += 132.0 + 32.0 * rows.len() as f32;
-            app.color_edit = Some(e);
         }
         self.done(ui, hit)
+    }
+
+    /// What a color is picked with.
+    fn palette(&mut self, ui: &mut Ui, k: Id, e: &mut crate::app::ColorEdit, v: &mut String, (auto, name): (Color, &str), cover: &[Color; 2]) -> bool {
+        const READY: [&str; 14] = ["#FFFFFF", "#9A9AA0", "#141418", "#FF5A5F", "#FF8A3D", "#FFC93C", "#7DDB4A", "#2EC4B6", "#3FA7FF", "#5B6CFF", "#A56BFF", "#FF6FB5", "#B98A5E", "#DFF5CB"];
+        let p = ui.p;
+        let (x, y) = (self.x + 69.0, self.y + 4.0);
+        let was = e.hsv;
+        // (With the brightness all the way down there'd be nothing on the wheel to pick from.)
+        if look::own_color(v).is_none() {
+            e.hsv[2] = e.hsv[2].max(0.85);
+        }
+        let was = [was[0], was[1], e.hsv[2]];
+        wheel(ui, k ^ 0x10, (x, y), &mut e.hsv);
+        let mut new = (e.hsv != was).then(|| look::hex_of(look::from_hsv(e.hsv)));
+        let x = x + 240.0;
+        for (n, ready) in READY.iter().enumerate() {
+            let r = rect(x + (n % 7) as f32 * 32.0, y + 2.0 + (n / 7) as f32 * 32.0, 24.0, 24.0);
+            let i = id((k, "ready", n));
+            let got = ui.press(i, r.inset(-4.0));
+            let h = ui.glide(i, if got.hover { 1.0 } else { 0.0 }, 160.0);
+            let on = ui.glide(i ^ 1, if v == ready { 1.0 } else { 0.0 }, 200.0);
+            ui.g.circle(r.mid().0, r.mid().1, 12.0 + 1.5 * h - 3.0 * on, look::parse_color(ready).unwrap_or_default());
+            ui.g.edge(r.inset(3.0 * on - 1.5 * h), 14.0, 1.0, p.text.alpha(0.2));
+            ui.g.edge(r.inset(-1.0), 13.0, 2.0, p.text.fade(on));
+            if got.clicked {
+                new = Some(ready.to_string());
+                e.hsv = look::to_hsv(look::parse_color(ready).unwrap_or_default());
+            }
+        }
+        if let Some(n) = &new {
+            e.typed.set(n);
+        }
+        let (typed, _) = ui.input(id((k, "typed")), rect(x, y + 80.0, 216.0, 36.0), &mut e.typed, "#RRGGBB", 14.0, None);
+        if let Some(c) = look::parse_color(e.typed.text.trim()).filter(|_| typed) {
+            new = Some(look::hex_of(c));
+            e.hsv = look::to_hsv(c);
+        }
+        // The one it comes with, and the cover's two.
+        let f = Font::new(13.0, 600);
+        let (lit, own) = (look::from_cover(v), look::own_color(v).unwrap_or("").to_string());
+        let numbered = |n: usize| format!("{} {n}", t("Dynamic Color"));
+        for (i, (n, words, c)) in [(0, t(name).to_string(), auto), (1, numbered(1), cover[0]), (2, numbered(2), cover[1])].into_iter().enumerate() {
+            let top = y + 126.0 + 32.0 * i as f32;
+            let on = if n == 0 { look::untouched(v) } else { lit == n };
+            ui.g.circle(x + 9.0, top + 12.0, 8.0, c);
+            ui.g.edge(rect(x + 0.5, top + 3.5, 17.0, 17.0), 8.5, 1.0, p.text.alpha(0.25));
+            ui.g.text_mid(&words, rect(x + 27.0, top, 142.0, 24.0), &f, p.text);
+            if !ui.toggle(id((k, "switch", n)), x + 176.0, top, on) {
+                continue;
+            }
+            // (Their own color waits: in the box, or behind the cover's.)
+            let typed = look::parse_color(e.typed.text.trim()).map(look::hex_of);
+            new = Some(match (n, on) {
+                (0, false) => String::new(),
+                (_, false) => format!("dynamic{n}{}", if own.is_empty() { typed.unwrap_or_default() } else { own.clone() }),
+                (_, true) => {
+                    // Without one, the color stays as it is now.
+                    let c = typed.unwrap_or_else(|| {
+                        let c = look::picked(v, auto, cover);
+                        look::hex_of(p.window.mix(c.alpha(1.0), c.a))
+                    });
+                    e.typed.set(&c);
+                    e.hsv = look::to_hsv(look::parse_color(&c).unwrap_or_default());
+                    c
+                }
+            });
+        }
+        let y = y + 126.0 + 96.0 + 4.0;
+        let small = Font { line: 16.0, ..Font::new(12.0, 500) }.wrap(0);
+        let about = t(if name == "Automatic" { "Automatic goes with your theme, dark or light. The dynamic ones come from the song's cover." } else { "The dynamic ones come from the song's cover." });
+        let high = ui.g.text(about, rect(self.x + 69.0, y, self.w - 69.0 - 21.0, 60.0), &small, p.faint).1;
+        self.y = y + high + 14.0;
+        let hit = new.is_some_and(|n| n != *v && { *v = n; true });
+        hit
     }
 
     pub fn words(&mut self, ui: &mut Ui, text: &str, left: f32, top: f32, c: Color) {
@@ -499,10 +559,8 @@ impl Rows {
 /// What a color is as long as none was picked.
 #[derive(Clone, Copy)]
 pub enum Normal {
-    /// One of the look's.
-    Color(Color),
-    /// The cover's first one, with the theme that's on now.
-    Cover(Color),
+    /// One of the look's, which goes along with the theme.
+    Automatic(Color),
     /// The end of a fade that lets go of it, and what that's called.
     Fades(Color, &'static str),
 }
@@ -595,12 +653,18 @@ fn settings_page(app: &mut App, ui: &mut Ui, view: Rect) {
         head.rise(ui);
         ui.g.text(t(page.1), rect(view.x + 28.0, view.y + 20.0, 500.0, 32.0), &Font { display: true, ..Font::new(22.0, 800) }, p.text);
         let about = Font { line: 17.0, ..Font::new(13.0, 500) }.wrap(0);
-        let h = ui.g.text(t(page.2), rect(view.x + 28.0, view.y + 54.0, view.w - if page.0 == "icons" { 184.0 } else { 100.0 }, 60.0), &about, p.subtle).1;
+        let h = ui.g.text(t(page.2), rect(view.x + 28.0, view.y + 54.0, view.w - 100.0, 60.0), &about, p.subtle).1;
         head.settle(ui);
-        if page.0 == "icons" {
-            crate::sidebar::logo_now(app, ui, rect(view.right() - 45.0 - 98.0, view.y + 15.0, 86.0, 54.0));
-        }
         top = view.y + 54.0 + h + 12.0;
+        // What they do is seen above the settings, and stays there while they scroll.
+        let high = previews::high(app, page.0, view.bottom() - top);
+        if high > 0.0 {
+            head.y = top;
+            head.rise(ui);
+            previews::draw(app, ui, rect(view.x + 28.0, top + 2.0, view.w - 58.0, high));
+            head.settle(ui);
+            top += high + 12.0;
+        }
     }
     let view = rect(view.x, top, view.w, view.bottom() - top);
     ui.clip(view);
@@ -621,6 +685,7 @@ fn settings_page(app: &mut App, ui: &mut Ui, view: Rect) {
     rows.since = since;
     body(app, ui, &mut rows);
     ui.unfade();
+    app.previews.follow(ui, page.0, view, &rows.parts);
     ui.sizes.insert(sid, rows.y + off - view.y + 14.0);
     ui.unclip();
     ui.scrollbar(sid, view);
@@ -628,7 +693,7 @@ fn settings_page(app: &mut App, ui: &mut Ui, view: Rect) {
 
 fn rows(page: &'static str, view: Rect, off: f32, scrolls: bool) -> Rows {
     let lead = if page == "you" { 26.0 } else { 4.0 };
-    Rows { x: view.x + 28.0, y: view.y - off + lead, w: view.w - 48.0 - if scrolls { 10.0 } else { 0.0 }, page, card: None, rows: 0, n: 0, off: false, since: (100.0, true), rising: false, top: view.y }
+    Rows { x: view.x + 28.0, y: view.y - off + lead, w: view.w - 48.0 - if scrolls { 10.0 } else { 0.0 }, page, card: None, rows: 0, n: 0, off: false, since: (100.0, true), rising: false, view, shut: false, parts: vec![] }
 }
 
 fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
@@ -647,7 +712,6 @@ fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         "config" => crate::config::page(app, ui, r),
         "taste" => taste(app, ui, r),
         "local" => files(app, ui, r),
-        "linked" => linked(app, ui, r),
         "import" => import(app, ui, r),
         "discord" => discord(app, ui, r),
         "storage" => storage(app, ui, r),
@@ -982,36 +1046,37 @@ fn equalizer(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
     r.y = y + 38.0;
     let own = app.set.eq_own.iter().position(|c| same(&c.gains));
-    if app.eq_name.is_none() && (ready.is_none() || own.is_some()) {
+    let naming = app.eq_name.is_some();
+    r.fold(ui, "own curve", naming || ready.is_none() || own.is_some(), |r, ui| {
         r.line(ui, 20.0);
-        let words = t(if own.is_some() { "Delete this curve" } else { "Save this curve…" });
-        let w = ui.small_width(words, true);
-        let b = rect(r.x + 21.0, r.y + 10.0, w, 36.0);
-        if if own.is_some() { ui.small_sure(id("delete curve"), words, t("Delete it?"), Some(&icons::REMOVE), b, false) } else { ui.small(id("save curve"), words, Some(&icons::ADD), b, false, false) } {
-            match own {
-                Some(i) => {
-                    app.set.eq_own.remove(i);
-                    app.save_settings();
+        let y = r.y + 10.0;
+        if let Some(mut e) = app.eq_name.take() {
+            let (a, b) = (ui.small_width(t("Save"), true), ui.small_width(t("Cancel"), false));
+            let (_, enter) = ui.input(id("curve name"), rect(r.x + 21.0, y, r.w - 60.0 - a - b, 36.0), &mut e, t("Name"), 13.0, None);
+            let save = ui.small(id("curve save"), t("Save"), Some(&icons::CHECK), rect(r.x + r.w - 29.0 - a - b, y, a, 36.0), true, false);
+            let cancel = ui.small(id("curve cancel"), t("Cancel"), None, rect(r.x + r.w - 21.0 - b, y, b, 36.0), false, false);
+            if (save || enter) && !e.text.trim().is_empty() {
+                app.set.eq_own.push(EqCurve { name: e.text.trim().into(), gains: app.set.eq_gains.clone() });
+                app.save_settings();
+            } else if !cancel {
+                app.eq_name = Some(e);
+            }
+        } else {
+            let words = t(if own.is_some() { "Delete this curve" } else { "Save this curve…" });
+            let w = ui.small_width(words, true);
+            let b = rect(r.x + 21.0, y, w, 36.0);
+            if if own.is_some() { ui.small_sure(id("delete curve"), words, t("Delete it?"), Some(&icons::REMOVE), b, false) } else { ui.small(id("save curve"), words, Some(&icons::ADD), b, false, false) } {
+                match own {
+                    Some(i) => {
+                        app.set.eq_own.remove(i);
+                        app.save_settings();
+                    }
+                    None => app.eq_name = Some(Edit::default()),
                 }
-                None => app.eq_name = Some(Edit::default()),
             }
         }
         r.y += 54.0;
-    } else if let Some(mut e) = app.eq_name.take() {
-        r.line(ui, 20.0);
-        let (a, b) = (ui.small_width(t("Save"), true), ui.small_width(t("Cancel"), false));
-        let y = r.y + 10.0;
-        let (_, enter) = ui.input(id("curve name"), rect(r.x + 21.0, y, r.w - 60.0 - a - b, 36.0), &mut e, t("Name"), 13.0, None);
-        let save = ui.small(id("curve save"), t("Save"), Some(&icons::CHECK), rect(r.x + r.w - 29.0 - a - b, y, a, 36.0), true, false);
-        let cancel = ui.small(id("curve cancel"), t("Cancel"), None, rect(r.x + r.w - 21.0 - b, y, b, 36.0), false, false);
-        if (save || enter) && !e.text.trim().is_empty() {
-            app.set.eq_own.push(EqCurve { name: e.text.trim().into(), gains: app.set.eq_gains.clone() });
-            app.save_settings();
-        } else if !cancel {
-            app.eq_name = Some(e);
-        }
-        r.y += 54.0;
-    }
+    });
     if sound {
         app.apply_sound();
     }
@@ -1021,6 +1086,7 @@ fn equalizer(app: &mut App, ui: &mut Ui, r: &mut Rows) {
 
 fn lyrics(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let mut s = app.set.clone();
+    r.part("side");
     r.card(ui);
     let first = r.choice(ui, &icons::SEARCH, "Look first at", "Best takes whichever is timed best. Each song can have its own, under its lyrics", &mut s.lyrics_first, &[("auto", "Best"), ("netease", "NetEase"), ("lrclib", "LRCLIB"), ("youtube", "YouTube")]);
     let again = r.switch(ui, &icons::TRANSLATE, "Translate lyrics", "Shown under each line. The words are sent to Google Translate, nothing else", &mut s.translate_lyrics);
@@ -1043,6 +1109,7 @@ fn lyrics(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.only(ui, some).pick(app, ui, &icons::GLOBE, "Where they come from", "Wrong or badly timed? Try another place's", &from, |a| lyric_view::sources(a));
     let mut look = false;
     for (title, l) in [("In the side panel", &mut s.side_lyrics), ("In cinema", &mut s.cinema_lyrics)] {
+        r.part(if title == "In cinema" { "cinema" } else { "side" });
         let y = r.label(ui, title);
         let w = ui.small_width(t("Reset"), true);
         if ui.icon_words(id((title, "reset")), &icons::UNDO, t("Reset"), rect(r.x + r.w - w + 4.0, y - 4.0, w, 28.0)) {
@@ -1457,10 +1524,13 @@ fn appearance(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let p = ui.p;
     let mut s = app.set.clone();
     let mut hit = false;
+    r.part("look");
     r.card(ui);
     hit |= r.choice(ui, &icons::TUNE, "Visualizer on Home", "Moves with what plays, in your color", &mut s.home_visual, &[("wave", "Waves"), ("bars", "Bars"), ("dots", "Dots")]);
+    r.part("mark");
     hit |= r.choice(ui, &icons::VOLUME, "Next to the playing song", "In lists and in the queue", &mut s.playing_mark, &[("wave", "Waveform"), ("bars", "Bars"), ("speaker", "Speaker")]);
     r.card(ui);
+    r.part("look");
     hit |= r.choice(ui, &icons::SUN, "Dark or light", "Cinema and the miniplayer stay dark", &mut s.light_mode, &[("dark", "Dark"), ("light", "Light"), ("windows", SAME)]);
     r.card(ui);
     let now = LANGUAGES.iter().find(|l| l.0 == s.language).map_or(t(SAME), |l| l.1);
@@ -1544,16 +1614,21 @@ fn appearance(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         app.theme_edit = Some(crate::app::ThemeEdit { main: look::to_hsv(themes[picked].1.0), second: look::to_hsv(themes[picked].1.1), ..Default::default() });
     }
     r.y += (themes.len() + 1).div_ceil(4) as f32 * 126.0 + 4.0;
-    if let Some(mut e) = app.theme_edit.take() {
-        hit |= theme_editor(app, ui, r, &mut s, &mut e, light).map_or_else(|| { app.theme_edit = Some(e); false }, |changed| changed);
+    // The last one stays until it's folded away.
+    let editing = app.theme_edit.is_some();
+    let there = ui.glide(id("theme unfolds"), if editing { 1.0 } else { 0.0 }, FOLD);
+    if let Some(mut e) = app.theme_edit.take().or_else(|| app.theme_left.take()).filter(|_| editing || there > 0.0) {
+        let out = r.unfold(ui, id("theme editor"), there, editing, |r, ui| theme_editor(app, ui, r, &mut s, &mut e, light));
+        if editing && out.is_none() { app.theme_edit = Some(e) } else { app.theme_left = Some(e) }
+        hit |= out.unwrap_or(false);
     }
-    if !s.halftone() {
+    r.end(ui);
+    r.fold(ui, "background", !s.halftone(), |r, ui| {
         r.label(ui, "Background");
         r.card(ui);
         let pc = |v: f64| format!("{v:.0}%");
-        if s.backdrop_mode != "color" {
-            hit |= r.slide(ui, &icons::PALETTE, "Tint", "How strongly the cover's own colors tint it", &mut s.backdrop_tint, (0.0, 100.0, 1.0), pc);
-        }
+        let of_cover = s.backdrop_mode != "color";
+        r.fold(ui, "tint", of_cover, |r, ui| hit |= r.slide(ui, &icons::PALETTE, "Tint", "How strongly the cover's own colors tint it", &mut s.backdrop_tint, (0.0, 100.0, 1.0), pc));
         hit |= r.slide(ui, &icons::SUN, "Brightness", "Darker is easier to read; brighter shows more of the cover", &mut s.backdrop_brightness, (0.0, 100.0, 1.0), pc);
         hit |= r.switch(ui, &icons::LAYERS, "Motion", "The background drifts slowly, like it's alive", &mut s.backdrop_motion);
         let on = s.backdrop_motion;
@@ -1562,7 +1637,9 @@ fn appearance(app: &mut App, ui: &mut Ui, r: &mut Rows) {
             (s.backdrop_tint, s.backdrop_brightness, s.backdrop_motion, s.backdrop_motion_fps) = (50.0, 50.0, false, 30.0);
             hit = true;
         }
-    }
+        r.end(ui);
+    });
+    r.part("library");
     r.label(ui, "Library");
     r.card(ui);
     hit |= r.choice(ui, &icons::SORT, "Order", "Drag playlists and albums in your Library to put them in your own order", &mut s.library_order, &[("own", "Your order"), ("az", "A to Z"), ("added", "Newest first")]);
@@ -1587,6 +1664,8 @@ fn appearance(app: &mut App, ui: &mut Ui, r: &mut Rows) {
 
 fn covers(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let mut s = app.set.clone();
+    r.part("mixes");
+    r.label(ui, "Mixes");
     r.card(ui);
     let mut hit = r.switch(ui, &icons::DOTS, "Dotted", "The picture as dots in one color. Off shows it in full", &mut s.mix_dots);
     hit |= r.switch(ui, &icons::PALETTE, "Dynamic Color", "In the background's color, changing along with it", &mut s.mix_dynamic);
@@ -1600,25 +1679,23 @@ fn covers(app: &mut App, ui: &mut Ui, r: &mut Rows) {
             hit = true;
         }
     }
+    r.part("lists");
     r.label(ui, "Playlists without a picture");
     r.card(ui);
-    // A few of them, as they'd look now.
-    let (n, gap) = (5, 12.0);
-    let side = (r.w - 42.0 - gap * (n - 1) as f32) / n as f32;
-    for (i, (style, hue)) in [(0, 212), (1, 318), (4, 38), (5, 262), (6, 158)].into_iter().enumerate() {
-        let c = rect(r.x + 21.0 + i as f32 * (side + gap), r.y + 18.0, side, side);
-        crate::screens::cover(app, ui, Some(&format!("wave:{style}:{hue}|{}", t(["Late night", "Party", "On the road", "Focus", "Favorites"][i]))), c, 12.0);
-    }
-    r.y += side + 24.0;
     hit |= r.switch(ui, &icons::DOTS, "Dotted", "Yield's covers as dots, like the mixes", &mut s.list_dots);
     hit |= r.switch(ui, &icons::PALETTE, "Dynamic Color", "In the background's color, changing along with it", &mut s.list_dynamic);
     hit |= r.switch(ui, &icons::LETTERS, "Name on the cover", "The playlist's name in big letters", &mut s.list_names);
+    r.part("genres");
     r.label(ui, "Genre cards, in Explore");
     r.card(ui);
     hit |= r.switch(ui, &icons::DOTS, "Dotted", "Drawn in dots. Off is a plain color", &mut s.genre_dots);
     hit |= r.switch(ui, &icons::PALETTE, "Dynamic Color", "In the background's color instead of each genre's own", &mut s.genre_dynamic);
     hit |= r.switch(ui, &icons::GLOBE, "Icons", "A picture of the genre, like a guitar for Blues", &mut s.genre_icons);
     hit |= r.switch(ui, &icons::LETTERS, "Names", "The genre's name in big letters", &mut s.genre_names);
+    r.part("corner");
+    r.label(ui, "In the library");
+    r.card(ui);
+    hit |= r.switch(ui, &icons::PICTURE, "Logo of the service on covers", "In the corner of playlists and albums that came from another app", &mut s.service_corner);
     if hit {
         app.set = s;
         app.save_settings();
@@ -1887,138 +1964,6 @@ fn files(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
 }
 
-/// The accounts at other services.
-fn linked(app: &mut App, ui: &mut Ui, r: &mut Rows) {
-    use crate::account;
-    use crate::services::Service;
-    let p = ui.p;
-    r.card(ui);
-    for s in account::ABLE {
-        if r.rows > 0 {
-            r.line(ui, 76.0);
-        }
-        r.rows += 1;
-        let who = app.linked.iter().find(|l| l.service == s.name()).cloned();
-        let going = app.linking.as_ref().filter(|g| g.service == s).map(|g| g.have);
-        let mid = r.y + 34.0;
-        // Its logo: in its own color once it's linked.
-        let on = ui.glide(id(("linked", s)), if who.is_some() { 1.0 } else { 0.0 }, 420.0);
-        let b = rect(r.x + 19.0, mid - 20.0, 40.0, 40.0);
-        ui.g.fill(b, 12.0, p.raised.mix(s.color(), 0.2 * on));
-        ui.g.icon(s.small(), b, 21.0, p.text.mix(s.color(), on));
-        let (words, about) = match (&going, &who) {
-            (Some(None), _) => (s.name().to_string(), t("Press Approve in your browser").to_string()),
-            (Some(Some((_, 0))), _) => (s.name().into(), t("Looking for your playlists").into()),
-            (Some(Some((n, of))), _) => (s.name().into(), tf("Bringing your playlists: {0} of {1}", &[n, of])),
-            (_, Some(l)) => (if l.name.is_empty() { s.name().into() } else { l.name.clone() }, format!("{} · {}", s.name(), if l.lists.len() == 1 { t("1 playlist").to_string() } else { tf("{0} playlists", &[&l.lists.len()]) })),
-            _ => (s.name().into(), t(if account::approves(s) { "One click on Approve in your browser" } else { "With the link to your profile" }).into()),
-        };
-        // The buttons, from the right.
-        let mut right = r.x + r.w - 21.0;
-        let put = |ui: &mut Ui, right: &mut f32, words: &str, icon: Option<&Icon>| {
-            let w = ui.small_width(words, icon.is_some());
-            *right -= w;
-            let b = rect(*right, mid - 18.0, w, 36.0);
-            *right -= 8.0;
-            b
-        };
-        if going.is_some() {
-            let b = put(ui, &mut right, t("Stop"), None);
-            if ui.small(id(("link stop", s)), t("Stop"), None, b, false, false) {
-                app.link_stop();
-            }
-        } else if let Some(l) = &who {
-            let w = put(ui, &mut right, t("Unlink"), None);
-            if ui.small_sure(id(("unlink", s)), t("Unlink"), t("Sure? Its playlists go too"), None, w, true) {
-                app.unlink(&l.who);
-            }
-            right -= 32.0;
-            if ui.icon_button(id(("link look", s)), &icons::AGAIN, rect(right, mid - 16.0, 32.0, 32.0), 13.0, t("Look for changes now"), false) {
-                app.linked_look = None;
-                app.look_at_linked();
-                app.done(&tf("Looking for changes on {0}", &[&s.name()]));
-            }
-            right -= 8.0;
-        } else {
-            let b = put(ui, &mut right, t("Link"), Some(&icons::LINK));
-            if ui.small(id(("link", s)), t("Link"), Some(&icons::LINK), b, account::approves(s), false) {
-                if account::approves(s) {
-                    app.link_ask(s);
-                } else {
-                    app.link_open = if app.link_open == Some(s) { None } else { Some(s) };
-                    app.link_edit.set("");
-                    ui.focus = app.link_open.map(|_| id("link profile"));
-                }
-            }
-        }
-        let x = r.x + 76.0;
-        ui.g.text(&words, rect(x, mid - 20.0, right - x, 20.0), &Font::new(14.5, 700), p.text);
-        ui.g.text(&about, rect(x, mid + 2.0, right - x, 18.0), &Font::new(12.5, 500), if going.is_some() { p.accent } else { p.subtle });
-        if let Some(have) = going {
-            // How far it is, along the bottom of the row.
-            let line = rect(x, mid + 26.0, r.x + r.w - 21.0 - x, 3.0);
-            ui.g.fill(line, 1.5, p.raised);
-            let part = have.filter(|h| h.1 > 0).map(|h| h.0 as f32 / h.1 as f32);
-            let at = ui.glide(id(("link part", s)), part.unwrap_or(0.0), 500.0);
-            match part {
-                Some(_) => ui.g.fill(rect(line.x, line.y, line.w * at, 3.0), 1.5, s.color()),
-                None => {
-                    let sweep = (ui.now * 0.55).fract() as f32;
-                    let (a, b) = ((sweep * 1.4 - 0.4).max(0.0), (sweep * 1.4).min(1.0));
-                    ui.g.fill(rect(line.x + line.w * a, line.y, line.w * (b - a), 3.0), 1.5, s.color());
-                }
-            }
-            ui.busy = true;
-        }
-        r.y += 68.0;
-        // The field for a profile's link unfolds under its service.
-        let open = ui.glide(id(("link field", s)), if app.link_open == Some(s) && who.is_none() && going.is_none() { 1.0 } else { 0.0 }, 340.0);
-        if open > 0.0 {
-            let h = 104.0;
-            ui.clip(rect(r.x, r.y - 4.0, r.w, h * open + 4.0));
-            ui.g.push_opacity(rect(r.x, r.y - 4.0, r.w, h + 8.0), open);
-            let got = account::profile(&app.link_edit.text).filter(|g| g.0 == s);
-            let words = app.link_edit.text.trim().to_string();
-            let mut e = std::mem::take(&mut app.link_edit);
-            let bw = ui.small_width(t("Link"), false);
-            let (_, enter) = ui.input_link(id("link profile"), rect(x, r.y, r.w - 21.0 - 76.0 - bw - 10.0, 38.0), &mut e, t("Paste the link to your profile"), 14.0, (!words.is_empty()).then_some(got.is_some()));
-            app.link_edit = e;
-            ui.off = got.is_none();
-            let go = ui.small(id("link profile go"), t("Link"), None, rect(r.x + r.w - 21.0 - bw, r.y, bw, 38.0), true, false);
-            ui.off = false;
-            let how = match s {
-                Service::Spotify => "In Spotify, open your profile, then ⋯, Share, Copy link to profile. Its page shows Yield your 10 newest public playlists.",
-                Service::YouTube => "On YouTube, open your channel and copy its address. Yield sees the first 30 public playlists there.",
-                Service::SoundCloud => "On SoundCloud, open your profile and copy its address. Yield sees the public playlists there.",
-                _ => "On Deezer, open your profile and copy its address. Yield sees all your public playlists.",
-            };
-            let f = Font { line: 17.0, ..Font::new(12.5, 500) }.wrap(0);
-            ui.g.text(t(how), rect(x + 2.0, r.y + 47.0, r.w - 100.0, 40.0), &f, p.subtle);
-            ui.g.pop_layer();
-            ui.unclip();
-            if let Some((_, url)) = got.filter(|_| go || enter) {
-                app.link_open = None;
-                ui.focus = None;
-                app.link_profile(s, url);
-            }
-            r.y += h * open;
-        }
-    }
-    r.line(ui, 76.0);
-    r.words(ui, t("Yield never sees a password, and it only reads: nothing changes in your account."), 21.0, 13.0, p.subtle);
-    r.y += 12.0;
-    r.label(ui, "In the library");
-    r.card(ui);
-    let mut on = app.set.service_corner;
-    if r.switch(ui, &icons::PICTURE, "Logo of the service on covers", "In the corner of playlists and albums that came from another app", &mut on) {
-        app.set.service_corner = on;
-        app.save_settings();
-    }
-    if r.button(ui, &icons::DOWNLOAD, "Apple Music and Amazon Music", "They don't show other apps your library, but the link of a playlist or album is enough", (None, "Import one")) {
-        app.settings_page = "import".into();
-    }
-}
-
 fn import(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let p = ui.p;
     r.card(ui);
@@ -2063,48 +2008,77 @@ fn import(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         app.set.import_check = on;
         app.save_settings();
     }
-    r.line(ui, 68.0);
     let n = app.missing.len();
-    let note = match n {
-        0 => t("None so far. Songs an import can't find show up here, so you can look for them yourself.").to_string(),
-        1 => t("1 song couldn't be found").into(),
-        _ => tf("{0} songs couldn't be found", &[&n]),
-    };
-    r.words(ui, &note, 15.0, 12.0, p.subtle);
-    r.y += 12.0;
+    if n == 0 {
+        r.line(ui, 68.0);
+        r.words(ui, t("None so far. Songs an import can't find show up here, so you can look for them yourself."), 15.0, 12.0, p.subtle);
+        r.y += 12.0;
+    } else {
+        // All of them in one go, or from any of them on.
+        let words = if n == 1 { t("1 song couldn't be found").to_string() } else { tf("{0} songs couldn't be found", &[&n]) };
+        let (go, clear) = (ui.small_width(t("Go through them"), true), 36.0);
+        let (right, mid) = r.row(ui, &icons::SEARCH, &words, "Pick the right one for each, one after the other", go + clear + 8.0);
+        if ui.small(id("missing go"), t("Go through them"), Some(&icons::PLAY), rect(right - go, mid - 18.0, go, 36.0), true, false) {
+            app.fix_missing(0);
+        }
+        if ui.icon_button(id("missing clear"), &icons::REMOVE, rect(right - go - 8.0 - clear, mid - 18.0, clear, 36.0), 14.0, t("Clear the list"), false) {
+            let all = std::mem::take(&mut app.missing);
+            store::save("missing-songs.json", &app.missing);
+            app.offer(t("The list is empty. Click to bring it back"), move |a| {
+                a.missing.splice(0..0, all);
+                store::save("missing-songs.json", &a.missing);
+            });
+        }
+        r.line(ui, 15.0);
+        r.y += 6.0;
+    }
+    ui.slide(id("missing songs"), (r.x, r.y), p.raised, false);
     for (i, m) in app.missing.clone().iter().enumerate() {
-        let b = rect(r.x + 15.0, r.y, r.w - 30.0, 52.0);
-        r.y += 52.0;
+        let b = rect(r.x + 8.0, r.y, r.w - 16.0, 54.0);
+        r.y += 54.0;
         if !ui.sees(&b) {
             continue;
         }
-        crate::screens::song_cover(app, ui, &m.track, rect(b.x, b.y + 6.0, 40.0, 40.0), 8.0);
-        ui.g.text(&m.track.title, rect(b.x + 52.0, b.y + 8.0, b.w - 170.0, 20.0), &Font::new(14.0, 700), p.text);
+        let k = id(("missing", i));
+        let got = ui.press(k, b);
+        ui.light(k, b, 12.0, ui.inside(&b));
+        crate::screens::song_cover(app, ui, &m.track, rect(b.x + 11.0, b.y + 7.0, 40.0, 40.0), 8.0);
+        ui.g.text(&m.track.title, rect(b.x + 63.0, b.y + 9.0, b.w - 180.0, 20.0), &Font::new(14.0, 700), p.text);
         let line = if m.from.is_empty() { m.track.artist.clone() } else { format!("{} · {}", m.track.artist, tf("from “{0}”", &[&m.from])) };
-        ui.g.text(&line, rect(b.x + 52.0, b.y + 28.0, b.w - 170.0, 18.0), &Font::new(12.0, 500), p.subtle);
-        let at = |n: usize| rect(b.right() - 102.0 + 34.0 * n as f32, b.y + 10.0, 32.0, 32.0);
-        if ui.icon_button(id(("missing search", i)), &icons::SEARCH, at(0), 13.0, t("Search for it yourself"), false) {
-            app.open_search();
-            app.search.edit.set(format!("{} {}", m.track.title, m.track.primary_artist()).trim());
-            app.search_changed();
-        }
-        if ui.icon_button(id(("missing again", i)), &icons::AGAIN, at(1), 13.0, t("Look again"), false) {
-            app.find_others(&m.track);
-        }
-        if ui.icon_button(id(("missing forget", i)), &icons::CLOSE, at(2), 10.0, t("Take it off the list"), false) {
+        ui.g.text(&line, rect(b.x + 63.0, b.y + 29.0, b.w - 180.0, 18.0), &Font::new(12.0, 500), p.subtle);
+        let at = |n: usize| rect(b.right() - 80.0 + 36.0 * n as f32, b.y + 11.0, 32.0, 32.0);
+        let find = ui.icon_button(id(("missing search", i)), &icons::SEARCH, at(0), 13.0, t("Find the right one"), false);
+        if ui.icon_button(id(("missing forget", i)), &icons::CLOSE, at(1), 10.0, t("Take it off the list"), false) {
             app.missing.remove(i);
             store::save("missing-songs.json", &app.missing);
             break;
         }
-    }
-    if n > 0 {
-        let words = t("Clear the list");
-        let w = ui.small_width(words, true);
-        if ui.small_sure(id("missing clear"), words, t("Clear it?"), Some(&icons::REMOVE), rect(r.x + 15.0, r.y + 6.0, w, 36.0), false) {
-            app.missing.clear();
-            store::save("missing-songs.json", &app.missing);
+        if find || got.clicked {
+            app.fix_missing(i);
         }
-        r.y += 50.0;
+    }
+    ui.slide_end();
+    if n > 0 {
+        r.y += 4.0;
+    }
+    if !app.linked.is_empty() {
+        accounts(app, ui, r);
+    }
+}
+
+/// Accounts at other services from when they could be linked: they can still be unlinked.
+fn accounts(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    r.label(ui, "Linked accounts");
+    r.card(ui);
+    for l in app.linked.clone() {
+        let many = if l.lists.len() == 1 { t("1 playlist").to_string() } else { tf("{0} playlists", &[&l.lists.len()]) };
+        let words = t("Unlink");
+        let w = ui.small_width(words, false);
+        let name = if l.name.is_empty() { &l.service } else { &l.name };
+        let (right, mid) = r.row(ui, l.service().map_or(&icons::LINK, |s| s.small()), name, &format!("{} · {many}", l.service), w);
+        if ui.small_sure(id(("unlink", &l.who)), words, t("Sure? Its playlists go too"), None, rect(right - w, mid - 18.0, w, 36.0), true) {
+            app.unlink(&l.who);
+        }
     }
 }
 

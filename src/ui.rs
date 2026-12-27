@@ -715,7 +715,9 @@ impl Ui {
     pub fn scroll(&mut self, id: Id, view: Rect, content: f32) -> f32 {
         let long = if id & 1 == 1 { view.w } else { view.h };
         let r = self.clips.last().unwrap().meet(&view);
-        self.hits.push((id, r, Hit::Scroll));
+        if !self.off {
+            self.hits.push((id, r, Hit::Scroll));
+        }
         let (dt, frame) = (self.dt, self.frame);
         let s = self.scrolls.entry(id).or_default();
         s.max = (content - long).max(0.0);
@@ -812,9 +814,14 @@ impl Ui {
     }
 
     pub fn fade_by(&mut self, id: Id, view: Rect, long: f32) {
+        self.fade_ends(id, view, (long, long));
+    }
+
+    /// The same, as long at the top as the first says and at the bottom as the second.
+    pub fn fade_ends(&mut self, id: Id, view: Rect, (top, bottom): (f32, f32)) {
         let s = self.scrolls.get(&id).copied().unwrap_or_default();
-        let far = |d: f32| long.min(view.h * 0.2) * (d / 40.0).clamp(0.0, 1.0);
-        let (above, below) = (far(s.at), far(s.max - s.at));
+        let far = |long: f32, d: f32| long.min(view.h * 0.2) * (d / 40.0).clamp(0.0, 1.0);
+        let (above, below) = (far(top, s.at), far(bottom, s.max - s.at));
         let on = above > 0.5 || below > 0.5;
         if on {
             self.g.push_fade(view, false, above, below);

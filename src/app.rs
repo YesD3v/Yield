@@ -783,6 +783,28 @@ pub struct Wrong {
     pub busy: bool,
     /// The one that's marked, until it's confirmed.
     pub pick: Option<String>,
+    /// Songs an import couldn't find, to go through one after the other; which one it is now, and how many have a match.
+    pub list: Vec<Song>,
+    pub at: usize,
+    pub fixed: usize,
+    /// What there is for them, as far as it's known: the next one is looked for while this one is looked at.
+    found: HashMap<String, Vec<Candidate>>,
+    asked: HashSet<String>,
+    /// Somebody's own words to look for instead, since when they're there, and which search the last one was.
+    pub words: Edit,
+    pub typed: Option<Instant>,
+    number: u64,
+    /// Decided: where it goes once this one is off to the side.
+    pub out: Option<Way>,
+    pub came_back: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Way {
+    /// It has a match now, or it's left as it is; on to the next one.
+    Take,
+    Skip,
+    Back,
 }
 
 /// Listening to a song before it's picked. It has a player of its own: the queue, Discord and what's counted never notice.
@@ -816,13 +838,9 @@ pub struct App {
     liked_keys: HashSet<String>,
     pub playlists: Vec<UserPlaylist>,
     pub imported: HashMap<String, Vec<Song>>,
-    /// The accounts at other services, and the one that's being linked.
+    /// The accounts at other services, and when they were last looked at.
     pub linked: Vec<crate::account::Linked>,
-    pub linking: Option<crate::account::Going>,
     pub linked_look: Option<Instant>,
-    /// The service whose field for a profile's link is open in Settings.
-    pub link_open: Option<crate::services::Service>,
-    pub link_edit: Edit,
     pub locals: Vec<Song>,
     pub listening: Vec<Listen>,
     pub stats: Stats,
@@ -888,6 +906,8 @@ pub struct App {
     pub search: Search,
     pub editor: Editor,
     pub wrong: Wrong,
+    /// What's open came over the settings.
+    back_to_settings: bool,
     pub menu: Option<Menu>,
     pub notice: Option<Notice>,
     pub pill: crate::marks::Pill,
@@ -935,6 +955,11 @@ pub struct App {
     pub drag_queue: Option<(usize, f32)>,
     /// The same for a button of the sidebar, in Settings.
     pub drag_button: Option<(usize, f32)>,
+    /// The order the sidebar's buttons would have if the one that's dragged was let go of now.
+    pub drag_order: Option<Vec<&'static str>>,
+    /// The previews above the settings, and what's on in them instead of the real song: how far it is, and whether it plays.
+    pub previews: crate::previews::Previews,
+    staged: Option<(f64, bool)>,
     pub icon_edit: Option<IconEdit>,
     pub color_edit: Option<ColorEdit>,
     pub logo_covers: crate::logo::Covers,
@@ -953,6 +978,9 @@ pub struct App {
     pub sample: Sample,
     pub review_note: String,
     pub theme_edit: Option<ThemeEdit>,
+    /// The one that was being made last, while it folds away. The same for a set of icons.
+    pub theme_left: Option<ThemeEdit>,
+    pub icon_left: Option<IconEdit>,
     /// The storage is being moved.
     pub moving: bool,
     pub releases: releases::Releases,
@@ -1039,10 +1067,7 @@ impl App {
             playlists: store::load("playlists.json"),
             imported: store::load("library-tracks.json"),
             linked: store::load("linked.json"),
-            linking: None,
             linked_look: None,
-            link_open: None,
-            link_edit: Default::default(),
             locals: vec![],
             listening: store::load("listening.json"),
             stats: store::load("listening-stats.json"),
@@ -1095,6 +1120,7 @@ impl App {
             search: Search::default(),
             editor: Editor::default(),
             wrong: Wrong::default(),
+            back_to_settings: false,
             menu: None,
             notice: None,
             pill: Default::default(),
@@ -1131,6 +1157,9 @@ impl App {
             numbers: 1,
             drag_queue: None,
             drag_button: None,
+            drag_order: None,
+            previews: Default::default(),
+            staged: None,
             icon_edit: None,
             color_edit: None,
             logo_covers: Default::default(),
@@ -1145,6 +1174,8 @@ impl App {
             sample: Sample::default(),
             review_note: String::new(),
             theme_edit: None,
+            theme_left: None,
+            icon_left: None,
             moving: false,
             releases: store::load("releases.json"),
             style_shares: HashMap::new(),
@@ -1782,9 +1813,7 @@ impl App {
                     // What was there last time, at once; and what's there now, when it comes.
                     self.open.page = Page { title: c.name.clone(), subtitle: c.owner.clone(), image: c.image_url.clone(), songs: songs.clone(), collection: Some(c.clone()), ..Default::default() };
                 }
-                if let Some(l) = self.linked_by(&id) {
-                    self.fetch(move || crate::account::page(&l, &c));
-                } else if let Some(l) = links::of(&c) {
+                if let Some(l) = links::of(&c) {
                     self.fetch(move || links::open(&l, &progress(number)));
                 }
             }
@@ -1969,21 +1998,24 @@ impl App {
     /// The artist's photo, if it's known by now; asked for once.
     pub fn face(&mut self, artist: &str) -> Option<String> {
         let name = artist.trim().to_lowercase();
-        if let Some(f) = self.faces.get(&name) {
-            return Some(f.clone());
-        }
+        let known = self.faces.get(&name).cloned();
         if !name.is_empty() && self.faces_asked.insert(name.clone()) {
-            let artist = artist.to_string();
-            // Only the very artist: somebody else's face would be worse than none.
-            spawn(move || ytm::find_artist(&artist).filter(|f| squash(&f.title) == squash(&artist)).and_then(|f| f.image), |app, found| {
-                if let Some(f) = found {
+            let (artist, had) = (artist.trim().to_string(), known.clone());
+            let find = move || {
+                // Only the very artist: somebody else's face would be worse than none.
+                let found = had.or_else(|| ytm::find_artist(&artist).filter(|f| squash(&f.title) == squash(&artist)).and_then(|f| f.image))?;
+                // Some have a picture of nothing but black there. Then it's the one on Spotify, or none ("").
+                Some(if found.is_empty() || images::is_blank(&found) { home::photo_of(&artist).unwrap_or_default() } else { found })
+            };
+            spawn(find, |app, found| {
+                if let Some(f) = found.filter(|f| app.faces.get(&name) != Some(f)) {
                     app.faces.insert(name, f);
                     store::save("artist-photos.json", &app.faces);
                     app.show_discord(); // (the picture may be the playing song's)
                 }
             });
         }
-        None
+        known.filter(|f| !f.is_empty())
     }
 
     pub fn open_tile(&mut self, tile: &Tile) {
@@ -2156,9 +2188,9 @@ impl App {
             }
             app.doubtful = doubts;
             if quietly {
-                app.offer(&if d == 1 { t("1 imported song may be the wrong one. Check it?").to_string() } else { tf("{0} imported songs may be the wrong ones. Check them?", &[&d]) }, |a| a.overlay = Overlay::Review);
+                app.offer(&if d == 1 { t("1 imported song may be the wrong one. Check it?").to_string() } else { tf("{0} imported songs may be the wrong ones. Check them?", &[&d]) }, |a| a.over(Overlay::Review));
             } else {
-                app.overlay = Overlay::Review;
+                app.over(Overlay::Review);
             }
         });
     }
@@ -2176,7 +2208,7 @@ impl App {
             store::save("missing-songs.json", &self.missing);
         }
         if self.doubtful.iter().all(|d| d.settled) {
-            self.overlay = Overlay::None;
+            self.leave();
             self.done(t("All checked"));
         }
     }
@@ -2581,7 +2613,28 @@ impl App {
     // ---------------------------------------------------------------- playing
 
     pub fn playing(&self) -> bool {
-        self.bare || self.player.playing() // (a picture for the website shows it playing)
+        self.staged.map_or(self.bare || self.player.playing(), |s| s.1) // (a picture for the website shows it playing)
+    }
+
+    /// Draws something with lyrics that were made up, `at` seconds into them, and with this song if it needs one. What's
+    /// really on doesn't notice.
+    pub fn on_stage<T>(&mut self, song: Option<Song>, lyrics: &mut Vec<lyrics::Lyrics>, (at, on): (f64, bool), f: impl FnOnce(&mut App) -> T) -> T {
+        use std::mem::replace;
+        let current = song.map(|s| replace(&mut self.current, Some(s)));
+        let was = (replace(&mut self.lyrics_pick, 0), replace(&mut self.lyrics_number, u64::MAX), replace(&mut self.lyrics_busy, false), self.lyrics_scrolled.take(), self.length);
+        std::mem::swap(&mut self.lyrics, lyrics);
+        if current.is_some() || self.length <= 0.0 {
+            self.length = 214.0;
+        }
+        self.staged = Some((at, on));
+        let out = f(self);
+        self.staged = None;
+        std::mem::swap(&mut self.lyrics, lyrics);
+        (self.lyrics_pick, self.lyrics_number, self.lyrics_busy, self.lyrics_scrolled, self.length) = was;
+        if let Some(c) = current {
+            self.current = c;
+        }
+        out
     }
 
     /// The music itself, not a picture of it.
@@ -2590,6 +2643,9 @@ impl App {
     }
 
     pub fn position(&self) -> f64 {
+        if let Some(s) = self.staged {
+            return s.0;
+        }
         if self.player.loaded() { self.player.position() } else { self.resume_at }
     }
 
@@ -3021,26 +3077,143 @@ impl App {
 
     /// Other uploads for a song that plays the wrong one.
     pub fn find_others(&mut self, s: &Song) {
-        self.wrong = Wrong { song: Some(s.clone()), busy: true, choices: vec![], pick: YT.known(s) };
-        self.overlay = Overlay::Wrong;
+        self.wrong = Wrong { song: Some(s.clone()), busy: true, pick: YT.known(s), ..Default::default() };
+        self.over(Overlay::Wrong);
+        self.look_for_others(s);
+    }
+
+    /// Goes through the songs an import couldn't find, from this one on.
+    pub fn fix_missing(&mut self, from: usize) {
+        let mut list: Vec<Song> = self.missing.iter().map(|m| m.track.clone()).collect();
+        if list.is_empty() {
+            return;
+        }
+        list.rotate_left(from % self.missing.len());
+        self.wrong = Wrong { list, ..Default::default() };
+        self.over(Overlay::Wrong);
+        self.show_missing(0);
+    }
+
+    fn show_missing(&mut self, at: usize) {
+        let Some(s) = self.wrong.list.get(at).cloned() else { return };
+        let w = &mut self.wrong;
+        w.words.set("");
+        (w.at, w.typed, w.number) = (at, None, 0);
+        w.choices = w.found.get(&s.key()).cloned().unwrap_or_default();
+        w.busy = !w.found.contains_key(&s.key());
+        // (The likeliest one is marked: most of the time that's it.)
+        w.pick = YT.known(&s).filter(|k| w.choices.iter().any(|c| c.id == *k)).or(w.choices.first().map(|c| c.id.clone()));
+        w.song = Some(s.clone());
+        let next = w.list.get(at + 1).cloned();
+        self.look_for_others(&s);
+        if let Some(n) = next {
+            self.look_for_others(&n);
+        }
+    }
+
+    fn look_for_others(&mut self, s: &Song) {
+        if !self.wrong.asked.insert(s.key()) {
+            return;
+        }
         let (s, key) = (s.clone(), s.key());
         spawn(move || YT.choices(&s), move |app, found| {
-            if app.wrong.song.as_ref().is_some_and(|w| w.key() == key) {
-                app.wrong.busy = false;
-                app.wrong.choices = found.unwrap_or_default();
+            let (found, w) = (found.unwrap_or_default(), &mut app.wrong);
+            // (Unless they're looking for something of their own by now.)
+            if w.song.as_ref().is_some_and(|s| s.key() == key) && w.number == 0 {
+                w.busy = false;
+                w.choices = found.clone();
+                if !w.list.is_empty() && w.pick.is_none() {
+                    w.pick = found.first().map(|c| c.id.clone());
+                }
+            }
+            w.found.insert(key, found);
+        });
+    }
+
+    /// The same with somebody's own words. Without any, it's what was found for the song again.
+    pub fn search_others(&mut self) {
+        self.wrong.typed = None;
+        let Some(s) = self.wrong.song.clone() else { return };
+        let words = self.wrong.words.text.trim().to_string();
+        let number = if words.is_empty() { 0 } else { self.next_number() };
+        let w = &mut self.wrong;
+        w.number = number;
+        if words.is_empty() {
+            w.choices = w.found.get(&s.key()).cloned().unwrap_or_default();
+            w.busy = !w.found.contains_key(&s.key());
+            return;
+        }
+        w.busy = true;
+        let what = Track { title: words, duration: s.duration, ..Default::default() };
+        spawn(move || YT.choices(&what), move |app, found| {
+            let w = &mut app.wrong;
+            if w.number == number {
+                w.busy = false;
+                w.choices = found.unwrap_or_default();
+                w.pick = w.choices.first().map(|c| c.id.clone());
             }
         });
+    }
+
+    /// On to the next song that couldn't be found, or back to the last one. After the last there are no more.
+    pub fn next_missing(&mut self, way: Way) {
+        self.stop_sample();
+        if let (Way::Take, Some(s), Some(v)) = (way, self.wrong.song.clone(), self.wrong.pick.clone()) {
+            YT.choose(&s.key(), &v);
+            self.found_after_all(&s);
+            self.wrong.fixed += 1;
+        }
+        let at = self.wrong.at;
+        if way == Way::Back {
+            return self.show_missing(at.saturating_sub(1));
+        }
+        if at + 1 < self.wrong.list.len() {
+            return self.show_missing(at + 1);
+        }
+        let n = self.wrong.fixed;
+        self.leave();
+        match n {
+            0 => {}
+            1 => self.done(t("1 song plays now")),
+            _ => self.done(&tf("{0} songs play now", &[&n])),
+        }
+    }
+
+    fn found_after_all(&mut self, s: &Song) {
+        let key = s.key();
+        let many = self.missing.len();
+        self.missing.retain(|m| m.track.key() != key);
+        if self.missing.len() != many {
+            store::save("missing-songs.json", &self.missing);
+        }
     }
 
     pub fn choose_other(&mut self, video: &str) {
         self.stop_sample();
         let Some(s) = self.wrong.song.take() else { return };
         YT.choose(&s.key(), video);
-        self.overlay = Overlay::None;
+        self.found_after_all(&s);
+        self.leave();
         self.done(&tf("“{0}” plays that one from now on", &[&s.title]));
         if self.current.as_ref().is_some_and(|c| c.key() == s.key()) {
             self.start(s, 0.0, false);
         }
+    }
+
+    /// Opens one of the windows for songs that may be wrong. Over the settings, it goes back there afterwards.
+    pub fn over(&mut self, what: Overlay) {
+        self.back_to_settings = self.overlay == Overlay::Settings || self.back_to_settings && self.asks_about_songs();
+        self.overlay = what;
+    }
+
+    fn asks_about_songs(&self) -> bool {
+        matches!(self.overlay, Overlay::Wrong | Overlay::Review)
+    }
+
+    /// Closes what's open.
+    pub fn leave(&mut self) {
+        let back = std::mem::take(&mut self.back_to_settings) && self.asks_about_songs();
+        self.overlay = if back { Overlay::Settings } else { Overlay::None };
     }
 
     // ---------------------------------------------------------------- what was listened to
@@ -3202,6 +3375,9 @@ impl App {
     }
 
     pub fn lyrics_shift(&self) -> f64 {
+        if self.staged.is_some() {
+            return 0.0;
+        }
         self.current.as_ref().and_then(|s| self.prefs.get(&s.key())).map_or(0.0, |p| p.lyrics_shift as f64 / 1000.0)
     }
 
@@ -3303,11 +3479,6 @@ impl App {
         }
         let main = self.mood().and_then(|m| m.main);
         look::accent_from_cover(main, light)
-    }
-
-    /// Whether the app's main color is the cover's first one anyway.
-    pub fn follows_cover(&self) -> bool {
-        self.set.halftone() && self.set.look_color_mode != "theme"
     }
 
     /// The cover's two colors, whatever theme is on. (What's drawn takes `Ui::cover`, which glides there.)

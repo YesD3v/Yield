@@ -74,6 +74,7 @@ mod welcome;
 mod services;
 mod artists;
 mod presets;
+mod previews;
 mod you;
 #[cfg_attr(not(windows), path = "linux/win.rs")]
 mod win;

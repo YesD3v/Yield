@@ -18,7 +18,13 @@ struct News {
     fixed: &'static [&'static str],
 }
 
-const ALL: [News; 4] = [
+const ALL: [News; 5] = [
+    News {
+        version: "2026.12.27",
+        added: &["Live previews for covers, icons, lyrics and more", "Automatic colors that go with your theme", "Go through songs an import couldn't find in one go"],
+        changes: &["Settings unfold smoothly", "Accounts of other services can't be linked anymore"],
+        fixed: &["“Now playing” in the queue isn't faded anymore", "Your Discord picture is round", "Artists whose picture was only black have a real one"],
+    },
     News {
         version: "2026.12.26",
         added: &["YesDev's config in the welcome tour, with a preview", "Icons, logo, sidebar and player in the tour"],

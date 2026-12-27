@@ -3,7 +3,7 @@
 
 //! What floats over the app: search, menus, the playlist editor, Settings and the pill at the top.
 
-use crate::app::{App, Item, Overlay};
+use crate::app::{App, Item, Overlay, Way};
 use crate::gfx::*;
 use crate::icons;
 use crate::lang::{t, tf};
@@ -17,7 +17,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, shade: f32) {
         if app.overlay != Overlay::None {
             ui.wall(all);
             if ui.hit(id("shade"), all).clicked {
-                app.overlay = Overlay::None;
+                app.leave();
             }
         }
         ui.g.frost(all, 0.0, shade);
@@ -600,11 +600,11 @@ fn candidates(app: &mut App, ui: &mut Ui, key: u64, view: Rect, all: &[crate::yt
 }
 
 /// The two buttons under songs to pick from: Some(true) is what's marked, Some(false) leaves things as they are.
-fn decide(ui: &mut Ui, key: &str, r: Rect, ready: bool) -> Option<bool> {
-    let (yes, no) = (ui.pill_width(t("Confirm"), false).max(120.0), ui.pill_width(t("Ignore"), false).max(100.0));
+fn decide(ui: &mut Ui, key: &str, r: Rect, ready: bool, (take, leave): (&str, &str)) -> Option<bool> {
+    let (yes, no) = (ui.pill_width(t(take), false).max(120.0), ui.pill_width(t(leave), false).max(100.0));
     let y = r.bottom() - 56.0;
     let mut out = None;
-    if ui.pill(id((key, "ignore")), t("Ignore"), None, rect(r.right() - 28.0 - yes - 10.0 - no, y, no, 38.0), false) {
+    if ui.pill(id((key, "ignore")), t(leave), None, rect(r.right() - 28.0 - yes - 10.0 - no, y, no, 38.0), false) {
         out = Some(false);
     }
     let b = rect(r.right() - 28.0 - yes, y, yes, 38.0);
@@ -617,7 +617,7 @@ fn decide(ui: &mut Ui, key: &str, r: Rect, ready: bool) -> Option<bool> {
         enter |= k.key == Key::Enter;
         k.key != Key::Enter
     });
-    if ui.pill(id((key, "confirm")), t("Confirm"), None, b, true) || enter && ready {
+    if ui.pill(id((key, "confirm")), t(take), None, b, true) || enter && ready {
         out = Some(true);
     }
     ui.off = was;
@@ -644,7 +644,7 @@ fn asked(app: &mut App, ui: &mut Ui, s: &Song, why: &str, r: Rect) {
 fn review(app: &mut App, ui: &mut Ui) {
     let all = app.doubtful.len();
     let Some(n) = app.doubtful.iter().position(|d| !d.settled) else {
-        app.overlay = Overlay::None;
+        app.leave();
         return;
     };
     let d = app.doubtful[n].clone();
@@ -659,7 +659,7 @@ fn review(app: &mut App, ui: &mut Ui) {
     card(ui, r);
     ui.g.text(t("Is this the right song?"), rect(r.x + 28.0, r.y + 22.0, w - 180.0, 32.0), &Font { display: true, ..Font::new(22.0, 700) }, p.text);
     if ui.icon_button(id("review close"), &icons::CLOSE, rect(r.right() - 48.0, r.y + 20.0, 30.0, 30.0), 11.0, "", false) {
-        app.overlay = Overlay::None;
+        app.leave();
     }
     ui.g.text(&app.review_note, rect(r.x + 28.0, r.y + 56.0, w - 56.0, 60.0), &f, p.subtle);
     // How many are done.
@@ -692,7 +692,7 @@ fn review(app: &mut App, ui: &mut Ui) {
     ui.g.pop_layer();
     ui.unclip();
     let was = std::mem::replace(&mut ui.off, app.review_out.is_some());
-    if let Some(yes) = decide(ui, "review", r, d.pick.is_some()).filter(|_| app.review_out.is_none()) {
+    if let Some(yes) = decide(ui, "review", r, d.pick.is_some(), ("Confirm", "Ignore")).filter(|_| app.review_out.is_none()) {
         app.review_out = Some(yes);
         app.stop_sample();
         ui.busy = true;
@@ -707,21 +707,51 @@ fn review(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Another upload for a song that plays the wrong one.
+/// Another upload for a song that plays the wrong one. Or for all songs an import couldn't find, one after the other: a
+/// settled one makes room for the next.
 fn wrong(app: &mut App, ui: &mut Ui) {
-    let Some(s) = app.wrong.song.clone() else { return };
+    let Some(s) = app.wrong.song.clone() else { return app.leave() };
     let p = ui.p;
+    let (many, at) = (app.wrong.list.len(), app.wrong.at);
     let w = 640.0f32.min(ui.w - 40.0);
-    let rows = if app.wrong.busy { 3 } else { app.wrong.choices.len().clamp(1, 6) };
-    let high = ui.glide(id("wrong high"), (62.0 + 76.0 + 14.0 + rows as f32 * PICK_H + 74.0).min(ui.h - 60.0), 340.0);
+    let rows = if app.wrong.busy { 4 } else { app.wrong.choices.len().clamp(3, 6) };
+    let head = if many > 1 { 76.0 } else { 62.0 };
+    let high = ui.glide(id("wrong high"), (head + 76.0 + 58.0 + rows as f32 * PICK_H + 74.0).min(ui.h - 60.0), 340.0);
     let r = rect(0.0, 0.0, ui.w, ui.h).center(w, high);
     card(ui, r);
-    ui.g.text(t("Wrong song?"), rect(r.x + 28.0, r.y + 20.0, w - 100.0, 32.0), &Font { display: true, ..Font::new(22.0, 700) }, p.text);
+    ui.g.text(t(if many > 0 { "Find the right song" } else { "Wrong song?" }), rect(r.x + 28.0, r.y + 20.0, w - 200.0, 32.0), &Font { display: true, ..Font::new(22.0, 700) }, p.text);
     if ui.icon_button(id("wrong close"), &icons::CLOSE, rect(r.right() - 48.0, r.y + 20.0, 30.0, 30.0), 11.0, "", false) {
-        app.overlay = Overlay::None;
+        return app.leave();
     }
-    asked(app, ui, &s, "", rect(r.x + 28.0, r.y + 62.0, r.w - 56.0, 76.0));
-    let list = rect(r.x + 8.0, r.y + 152.0, r.w - 16.0, (r.h - 152.0 - 74.0).max(0.0));
+    if many > 1 {
+        ui.g.text_mid(&tf("{0} of {1}", &[&(at + 1), &many]), rect(r.right() - 160.0, r.y + 20.0, 100.0, 30.0), &Font::new(13.0, 600).right(), p.subtle);
+        let bar = rect(r.x + 28.0, r.y + 60.0, w - 56.0, 3.0);
+        ui.g.fill(bar, 1.5, p.chip);
+        let part = ui.glide(id("wrong part"), at as f32 / many as f32, 420.0);
+        ui.g.fill(Rect { w: bar.w * part, ..bar }, 1.5, p.accent);
+    }
+    // Decided, it goes off to one side; then the next one comes in from the other.
+    let gone = ui.glide(id("wrong out"), if app.wrong.out.is_some() { 1.0 } else { 0.0 }, 170.0);
+    let come = ui.glide(id("wrong in"), 0.0, 380.0);
+    let side = if app.wrong.out == Some(Way::Back) || app.wrong.came_back { -1.0 } else { 1.0 };
+    let body = rect(r.x + 1.0, r.y + head, r.w - 2.0, (r.h - head - 66.0).max(1.0));
+    ui.clip(body);
+    ui.g.push_opacity(body, (1.0 - gone) * (1.0 - come));
+    ui.g.push_move(moved(side * (56.0 * come - 56.0 * gone), 0.0));
+    let was = std::mem::replace(&mut ui.off, app.wrong.out.is_some());
+    asked(app, ui, &s, "", rect(r.x + 28.0, body.y, r.w - 56.0, 76.0));
+    // Not among them: with words of one's own.
+    let mut e = std::mem::take(&mut app.wrong.words);
+    let (typed, enter) = ui.input(id("wrong words"), rect(r.x + 28.0, body.y + 86.0, r.w - 56.0, 38.0), &mut e, t("Not here? Search for it yourself"), 13.5, Some(&icons::SEARCH));
+    app.wrong.words = e;
+    if typed {
+        app.wrong.typed = Some(std::time::Instant::now());
+    }
+    if let Some(since) = app.wrong.typed {
+        let left = 0.45 - since.elapsed().as_secs_f64();
+        if enter || left <= 0.0 { app.search_others() } else { ui.later(left + 0.01) }
+    }
+    let list = rect(r.x + 8.0, body.y + 134.0, r.w - 16.0, (body.h - 134.0).max(0.0));
     let all = app.wrong.choices.clone();
     if app.wrong.busy {
         ui.spinner(list.mid().0, list.mid().1, 11.0, p.text);
@@ -729,14 +759,43 @@ fn wrong(app: &mut App, ui: &mut Ui) {
         ui.g.text_mid(t("Nothing found"), list, &Font::new(13.0, 500).center(), p.subtle);
     }
     let pick = app.wrong.pick.clone();
-    if let Some(c) = candidates(app, ui, id(s.key()), list, &all, &s, pick.as_deref()) {
-        app.wrong.pick = Some(c);
+    if !app.wrong.busy {
+        if let Some(c) = candidates(app, ui, id(s.key()), list, &all, &s, pick.as_deref()) {
+            app.wrong.pick = Some(c);
+        }
     }
-    let ready = pick.as_ref().is_some_and(|p| all.iter().any(|c| c.id == *p));
-    match (decide(ui, "wrong", r, ready), pick) {
-        (Some(true), Some(v)) => app.choose_other(&v),
-        (Some(false), _) => app.overlay = Overlay::None,
-        _ => {}
+    ui.off = was;
+    ui.g.pop_move();
+    ui.g.pop_layer();
+    ui.unclip();
+    let ready = !app.wrong.busy && pick.as_ref().is_some_and(|p| all.iter().any(|c| c.id == *p));
+    if many == 0 {
+        match (decide(ui, "wrong", r, ready, ("Confirm", "Ignore")), pick) {
+            (Some(true), Some(v)) => app.choose_other(&v),
+            (Some(false), _) => app.leave(),
+            _ => {}
+        }
+        return;
+    }
+    let was = std::mem::replace(&mut ui.off, app.wrong.out.is_some());
+    let mut way = decide(ui, "missing", r, ready, ("Use this one", "Skip")).map(|yes| if yes { Way::Take } else { Way::Skip });
+    let back = ui.pill_width(t("Back"), false).max(84.0);
+    if at > 0 && ui.pill(id("missing back"), t("Back"), None, rect(r.x + 28.0, r.bottom() - 56.0, back, 38.0), false) {
+        way = Some(Way::Back);
+    }
+    ui.off = was;
+    if let Some(way) = way.filter(|_| app.wrong.out.is_none()) {
+        app.wrong.out = Some(way);
+        app.wrong.came_back = false;
+        app.stop_sample();
+        ui.busy = true;
+    }
+    if gone > 0.995 {
+        if let Some(way) = app.wrong.out.take() {
+            ui.launch(id("wrong out"), 0.0, 0.0, 1.0);
+            ui.launch(id("wrong in"), 1.0, 0.0, 380.0);
+            app.wrong.came_back = way == Way::Back;
+            app.next_missing(way);
+        }
     }
 }
-

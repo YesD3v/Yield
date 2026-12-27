@@ -364,6 +364,18 @@ fn fetch(id: &str) -> Result<ArtistPage> {
     })
 }
 
+/// An artist's photo on Spotify, if one of that very name has come by for the mixes. (All of them together are large, so
+/// they're only looked through.)
+pub fn photo_of(name: &str) -> Option<String> {
+    photo_in(&std::fs::read_to_string(store::DATA.join("spotify-artists.json")).ok()?, name)
+}
+
+fn photo_in(all: &str, name: &str) -> Option<String> {
+    let before = format!("\"Name\":{},\"ImageUrl\":\"", serde_json::to_string(name).ok()?);
+    let from = all.find(&before)? + before.len();
+    all[from..].split('"').next().filter(|u| u.starts_with("http")).map(Into::into)
+}
+
 // ---------------------------------------------------------------- helpers
 
 /// Dice that fall the same way for the same seed.
@@ -846,6 +858,16 @@ mod tests {
 
     fn song(artist: &str, title: &str) -> Song {
         Arc::new(Track { title: title.into(), artist: artist.into(), ..Default::default() })
+    }
+
+    #[test]
+    fn a_photo_out_of_all_artists() {
+        // (Written the way they're kept, so it's found as long as that stays the same.)
+        let one = |id: &str, name: &str, image: Option<&str>| ArtistRef { id: id.into(), name: name.into(), image_url: image.map(Into::into) };
+        let page = ArtistPage { id: "0".into(), name: "Mira \"Vale\"".into(), image_url: Some("https://a/0".into()), related: vec![one("1", "June", None), one("2", "June Harbor", Some("https://a/2"))], ..Default::default() };
+        let all = serde_json::to_string(&HashMap::from([("0", page)])).unwrap();
+        let of = |name: &str| photo_in(&all, name);
+        assert_eq!((of("Mira \"Vale\"").as_deref(), of("June Harbor").as_deref(), of("June"), of("Nobody")), (Some("https://a/0"), Some("https://a/2"), None, None));
     }
 
     #[test]

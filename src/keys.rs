@@ -246,7 +246,7 @@ pub fn shortcut(app: &mut App, ui: &mut Ui, c: Chord) -> bool {
         if app.menu.is_some() {
             app.menu = None;
         } else if app.overlay != Overlay::None {
-            app.overlay = Overlay::None;
+            app.leave();
             ui.focus = None;
         } else if ui.focus.is_some() {
             ui.focus = None;

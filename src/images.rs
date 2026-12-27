@@ -127,6 +127,20 @@ pub fn bytes(url: &str) -> Option<Vec<u8>> {
     Some(b)
 }
 
+/// Whether there's nothing on a picture: it's one color all over.
+pub fn is_blank(url: &str) -> bool {
+    let p = bytes(url).and_then(|b| gfx::decode(&b, 32));
+    gfx::done_decoding();
+    p.is_some_and(|p| blank(&p))
+}
+
+fn blank(p: &Pixels) -> bool {
+    (0..3).all(|c| {
+        let all = || p.data.iter().skip(c).step_by(4);
+        all().max().zip(all().min()).is_some_and(|(a, b)| a - b < 10)
+    })
+}
+
 /// The middle color of the bottom right fifth.
 fn corner(p: &Pixels) -> [f32; 3] {
     let (w, h) = (p.w as usize, p.h as usize);
@@ -242,3 +256,15 @@ pub fn ask_mood(url: &str) {
 }
 
 pub type MoodOf = Option<Mood>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_color_is_a_blank_picture() {
+        let of = |a: [u8; 4], b: [u8; 4]| Pixels { data: [a.repeat(40), b.repeat(24)].concat(), w: 8, h: 8 };
+        assert!(blank(&of([0, 0, 0, 255], [0, 0, 0, 255])) && blank(&of([200, 30, 30, 255], [203, 28, 33, 255])));
+        assert!(!blank(&of([0, 0, 0, 255], [0, 0, 60, 255])) && !blank(&of([20, 20, 20, 255], [240, 240, 240, 255])));
+    }
+}

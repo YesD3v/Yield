@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
-//! Yield in small, the way it looks with some settings: the tour shows with it what they do. It's drawn from the parts
-//! the real one has (its buttons, its logo, its colors and sizes), and plays songs that don't exist.
+//! Yield in small, the way it looks with some settings: the tour and the settings show with it what they do. It's drawn
+//! from the parts the real one has (its buttons, its logo, its colors and sizes), and plays songs that don't exist.
 
 use crate::app::{App, Settings};
 use crate::gfx::*;
 use crate::lang::t;
-use crate::settings::glass_top;
 use crate::ui::{Ui, ease_out, id};
 use crate::{bar, icons, logo, look, presets, screens, sidebar};
 use std::f32::consts::PI;
@@ -27,6 +26,16 @@ const LONG: f32 = 3.6;
 
 /// Draws it in `r`, which has its shape, `time` seconds after it came. Every one of them needs its own `key`.
 pub fn draw(app: &mut App, ui: &mut Ui, r: Rect, s: &Settings, time: f32, key: &str) {
+    let k = r.w / SIZE.0;
+    ui.g.shadow(r, 16.0 * k, 34.0, 16.0, if ui.p.light { 0.22 } else { 0.5 });
+    window(app, ui, r, (SIZE.1, 18.0 * k, true), s, time, key);
+    let c = ui.p.text.alpha(0.13);
+    ui.g.edge(r, 18.0 * k, 1.0, c);
+}
+
+/// The same as a window that fills `r`, whatever shape that has: how many points high it's thought to be, how round it is,
+/// and whether the player is there.
+pub fn window(app: &mut App, ui: &mut Ui, r: Rect, (tall, round, player): (f32, f32, bool), s: &Settings, time: f32, key: &str) {
     let real = std::mem::replace(&mut app.set, Settings { list_dynamic: false, list_dots: s.mix_dots, ..s.clone() });
     let was = (ui.p, ui.cover, ui.three, std::mem::replace(&mut ui.mouse, (-1.0, -1.0)), std::mem::replace(&mut ui.off, true));
     let light = app.is_light();
@@ -46,25 +55,15 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect, s: &Settings, time: f32, key: &
     // (The mixes go straight to the new song's color: every one on the way there would be a picture of its own.)
     let hue = look::to_hsl(if s.look_color_mode == "theme" { accent } else { to[0] }).0.round();
 
-    let k = r.w / SIZE.0;
-    ui.g.shadow(r, 16.0 * k, 34.0, 16.0, if was.0.light { 0.22 } else { 0.5 });
+    let k = r.h / tall;
+    let (wide, tall) = (r.w / k, tall);
     ui.g.push_move(moved(r.x, r.y));
     ui.g.push_move(scaled(k, 0.0, 0.0));
-    let all = rect(0.0, 0.0, SIZE.0, SIZE.1);
-    ui.g.push_round(all, 18.0, 1.0);
+    let all = rect(0.0, 0.0, wide, tall);
+    ui.g.push_round(all, round / k, 1.0);
     if p.glass {
-        let own = (s.backdrop_mode == "color").then(|| (look::parse_color(&s.backdrop_color1), look::parse_color(&s.backdrop_color2)));
-        let glow = |(.., a, b): (&str, &str, usize, f32, f32)| (glass_top(strong(a)), look::from_hsl(b, 0.55, 0.13));
-        let (a, b) = (glow(before), glow(song));
-        let (mut top, mut low) = match own {
-            Some((Some(a), Some(b))) => (glass_top(a), b),
-            _ => (a.0.mix(b.0, u), a.1.mix(b.1, u)),
-        };
-        if light {
-            let white = Color::rgb(1.0, 1.0, 1.0);
-            (top, low) = (top.mix(white, 0.58), low.mix(white, 0.74));
-        }
-        ui.g.fill_fade(all, 0.0, (0.0, 0.0), (SIZE.0, SIZE.1), &[(0.0, top), (1.0, low)]);
+        let glow = |(.., a, b): (&str, &str, usize, f32, f32)| (a, b);
+        behind(app, ui, all, (glow(before), glow(song), u), time);
     } else {
         ui.g.fill(all, 0.0, p.window);
     }
@@ -72,7 +71,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect, s: &Settings, time: f32, key: &
     // The title bar.
     logo::draw_now(app, ui, (40.0, 23.0));
     let y = 23.0;
-    let x = SIZE.0 - 30.0;
+    let x = wide - 30.0;
     ui.g.line((x - 4.0, y - 4.0), (x + 4.0, y + 4.0), 1.3, p.subtle);
     ui.g.line((x - 4.0, y + 4.0), (x + 4.0, y - 4.0), 1.3, p.subtle);
     ui.g.edge(rect(x - 42.0, y - 4.0, 8.0, 8.0), 2.0, 1.3, p.subtle);
@@ -83,21 +82,73 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect, s: &Settings, time: f32, key: &
     let closed = ui.glide(id((key, "closed")), sidebar::Size::of(s).closed, 200.0);
     let side = closed + (sidebar::OPEN - closed) * open;
     let high = ui.glide(id((key, "high")), bar::high(s), 200.0);
-    let below = SIZE.1 - high - 16.0;
-    sidebar::still(app, ui, rect(8.0, screens::TITLE, side - 8.0, below - screens::TITLE), open);
-    page(app, ui, rect(8.0 + side, screens::TITLE, SIZE.0 - side - 16.0, below - screens::TITLE), s, hue, time);
-    let b = rect(8.0, SIZE.1 - high - 8.0, SIZE.0 - 16.0, high);
-    ui.g.fill(b.inset(1.0), 15.0, p.bar);
-    ui.pane_edge(b, 16.0);
-    let url = |s: (&str, &str, usize, f32, f32)| format!("wave:{}:{}|", s.2, s.3);
-    bar::still(app, ui, b, (song.0, song.1, &url(before), &url(song)), u, 0.24 + 0.09 * time / LONG % 0.6);
+    let below = if player { tall - high - 16.0 } else { tall - 8.0 };
+    sidebar::still(app, ui, rect(8.0, screens::TITLE, side - 8.0, below - screens::TITLE), open, key);
+    page(app, ui, rect(8.0 + side, screens::TITLE, wide - side - 16.0, below - screens::TITLE), s, hue, time);
+    if player {
+        let b = rect(8.0, tall - high - 8.0, wide - 16.0, high);
+        ui.g.fill(b.inset(1.0), 15.0, p.bar);
+        ui.pane_edge(b, 16.0);
+        playing(app, ui, b, time);
+    }
 
     ui.g.pop_layer();
-    ui.g.edge(all, 18.0, 1.0 / k, was.0.text.alpha(0.13));
     ui.g.pop_move();
     ui.g.pop_move();
     (ui.p, ui.cover, ui.three, ui.mouse, ui.off) = was;
     app.set = real;
+}
+
+/// What plays `time` seconds after it came, on a player bar in `b`.
+pub fn playing(app: &mut App, ui: &mut Ui, b: Rect, time: f32) {
+    let (n, u) = ((time / LONG) as usize, ease_out(time % LONG / 0.7));
+    let (song, before) = (SONGS[n % SONGS.len()], SONGS[if n == 0 { 0 } else { (n - 1) % SONGS.len() }]);
+    let url = |s: (&str, &str, usize, f32, f32)| format!("wave:{}:{}|", s.2, s.3);
+    bar::still(app, ui, b, (song.0, song.1, &url(before), &url(song)), u, 0.24 + 0.09 * time / LONG % 0.6);
+}
+
+/// One of the songs, as one that could be played.
+pub fn song(n: usize) -> crate::model::Song {
+    let (title, artist, style, hue, _) = SONGS[n % SONGS.len()];
+    let album = ["Tidewater", "Tidewater", "Quiet Streets", "Glasshouse"][n % SONGS.len()];
+    crate::model::Track { title: title.into(), artist: artist.into(), album: album.into(), duration: 214.0, image_url: Some(format!("wave:{style}:{hue}|")), ..Default::default() }.into()
+}
+
+/// Liquid Glass's background: the covers of two songs as a blur, `u` of the way from one to the other, tinted and lit the
+/// way that's set. (See `screens::background`, for the real one.)
+fn behind(app: &App, ui: &mut Ui, all: Rect, (from, to, u): ((f32, f32), (f32, f32), f32), time: f32) {
+    let (s, light) = (&app.set, ui.p.light);
+    let (white, black) = (Color::rgb(1.0, 1.0, 1.0), |a: f32| Color::rgb(0.0, 0.0, 0.0).alpha(a));
+    if let Some((mut a, mut b)) = app.plain_back() {
+        if light {
+            (a, b) = (a.mix(white, 0.58), b.mix(white, 0.74));
+        }
+        ui.g.fill_fade(all, 0.0, (0.0, 0.0), (all.w, all.h), &[(0.0, a), (1.0, b)]);
+        let d = (100.0 - s.backdrop_brightness as f32) / 100.0;
+        return ui.g.fill(all, 0.0, if light { Color::hex(0xFFFCFCFE).alpha(0.25 * (1.0 - d)) } else { black(0.4 * d) });
+    }
+    // It drifts, a little quicker than the real one so it can be seen, and as smoothly as that's set.
+    let (mut dx, mut dy) = (0.0, 0.0);
+    if s.backdrop_motion {
+        let fps = s.backdrop_motion_fps.clamp(5.0, 120.0) as f32;
+        let t = (time * fps).floor() / fps;
+        (dx, dy) = ((t * 0.7).sin() * 0.3 * all.w, (t * 0.53).cos() * 0.3 * all.h);
+    }
+    let mix = |f: fn(f32, f32) -> Color| f(from.0, from.1).mix(f(to.0, to.1), u);
+    let raw = [mix(|a, _| look::from_hsl(a, 0.62, 0.55)), mix(|a, b| look::from_hsl(a, 0.6, 0.45).mix(look::from_hsl(b, 0.6, 0.45), 0.5)), mix(|_, b| look::from_hsl(b, 0.6, 0.32))];
+    ui.g.fill_fade(all, 0.0, (dx, dy), (all.w + dx, all.h + dy), &[(0.0, raw[0]), (0.5, raw[1]), (1.0, raw[2])]);
+    let tint = (s.backdrop_tint / 100.0) as f32;
+    let deep = [mix(|a, _| look::from_hsl(a, 0.72, 0.4)), mix(|a, b| look::from_hsl(a, 0.7, 0.32).mix(look::from_hsl(b, 0.7, 0.3), 0.5)), mix(|_, b| look::from_hsl(b, 0.7, 0.22))];
+    ui.g.fill_fade(all, 0.0, (0.0, 0.0), (all.w, all.h), &[(0.0, deep[0].alpha(tint)), (0.5, deep[1].alpha(tint)), (1.0, deep[2].alpha(tint))]);
+    let bright = s.backdrop_brightness as f32;
+    if light {
+        return ui.g.fill(all, 0.0, Color::hex(0xFFFCFCFE).alpha((0.6 + (bright - 50.0) / 50.0 * 0.3).clamp(0.3, 0.9)));
+    }
+    let d = ((100.0 - bright) / 50.0).clamp(0.0, 1.0);
+    ui.g.fill_fade(all, 0.0, (0.0, 0.0), (0.0, all.h), &[(0.0, black(0.08 * d)), (0.5, black(0.18 * d)), (1.0, black(0.42 * d))]);
+    if bright < 50.0 {
+        ui.g.fill(all, 0.0, black((50.0 - bright) / 50.0 * 0.65));
+    }
 }
 
 /// Home, with what moves on it.
