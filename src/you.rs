@@ -188,7 +188,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         let part = (long * *plays as f32 / best * up).max(6.0);
         ui.g.fill_fade(Rect { w: part, ..line }, 3.0, (line.x, 0.0), (line.right(), 0.0), &[(0.0, p.accent.fade(0.45)), (1.0, p.accent)]);
         ui.g.text_mid(&thousands(*plays as u64), rect(line.right() + 8.0, b.y, 44.0, b.h), &Font::new(13.0, 700).right(), p.text);
-        if got.clicked {
+        if got.clicked && !app.stays_silent(s) {
             app.play_list(you.songs.iter().map(|s| s.0.clone()).collect(), Some(n), false);
         }
     }

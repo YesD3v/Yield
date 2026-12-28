@@ -237,6 +237,7 @@ enum Found {
 }
 
 fn search(app: &mut App, ui: &mut Ui) {
+    crate::ai::looked_for(true);
     let w = 640f32.min(ui.w - 48.0);
     let x = (ui.w - w) / 2.0;
     let box_i = id("search box");
@@ -294,7 +295,7 @@ fn search(app: &mut App, ui: &mut Ui) {
         if filter < 2 {
             let mut songs = app.search.songs.clone();
             let before = songs.len();
-            songs.retain(|s| !keep || !crate::ai::hides(s));
+            songs.retain(|s| !keep || !crate::ai::silent(s));
             hidden += before - songs.len();
             all.extend(app.search.mine.iter().map(|s| Found::Song(s.clone(), vec![s.clone()])));
             let mine: Vec<String> = app.search.mine.iter().map(|s| s.key()).collect();
@@ -303,7 +304,7 @@ fn search(app: &mut App, ui: &mut Ui) {
         let kinds = [TileKind::Artist, TileKind::Album, TileKind::Playlist];
         let tiles: Vec<&Tile> = app.search.tiles.iter().filter(|t| filter == 0 || filter > 1 && t.kind == kinds[filter as usize - 2]).collect();
         let before = tiles.len();
-        let tiles: Vec<Found> = tiles.into_iter().filter(|t| !keep || !crate::ai::hides_tile(t)).map(|t| Found::Tile(t.clone())).collect();
+        let tiles: Vec<Found> = tiles.into_iter().filter(|t| !keep || !crate::ai::silent_tile(t)).map(|t| Found::Tile(t.clone())).collect();
         hidden += before - tiles.len();
         all.extend(tiles);
     }
@@ -442,6 +443,10 @@ fn search(app: &mut App, ui: &mut Ui) {
         }
         ui.light(k, b, 10.0, got.hover && Some(n) != pick);
         let art = rect(b.x + 10.0, b.y + 7.0, 46.0, 46.0);
+        let gray = match hit { Found::Song(s, _) => crate::ai::silent(s), Found::Tile(tl) => crate::ai::silent_tile(tl) };
+        if gray {
+            ui.g.push_opacity(b, 0.42);
+        }
         let (title, sub, time) = match hit {
             Found::Song(s, _) => {
                 screens::song_cover(app, ui, s, art, 8.0);
@@ -457,12 +462,15 @@ fn search(app: &mut App, ui: &mut Ui) {
         };
         let room = b.w - 70.0 - 110.0;
         let ai = match hit { Found::Song(s, _) => crate::ai::tag(s), Found::Tile(tl) => crate::ai::tag_tile(tl) };
-        let used = ui.g.text(&title, rect(b.x + 70.0, b.y + 11.0, room - if ai.is_some() { 24.5 } else { 0.0 }, 21.0), &Font::new(14.5, 700).of(Text::Songs), if ai.is_some() { p.text.fade(0.5) } else { p.text }).0;
+        let used = ui.g.text(&title, rect(b.x + 70.0, b.y + 11.0, room - if ai.is_some() { 24.5 } else { 0.0 }, 21.0), &Font::new(14.5, 700).of(Text::Songs), p.text).0;
+        ui.g.text(&sub, rect(b.x + 70.0, b.y + 32.0, room, 18.0), &Font::new(12.5, 500), p.subtle);
+        ui.g.text_mid(&time, rect(b.right() - 110.0, b.y, 58.0, b.h), &Font::new(13.0, 500).right(), p.subtle);
+        if gray {
+            ui.g.pop_layer();
+        }
         if let Some(says) = ai {
             ui.ai_mark(b.x + 76.0 + used, b.y + 15.0, says);
         }
-        ui.g.text(&sub, rect(b.x + 70.0, b.y + 32.0, room, 18.0), &Font::new(12.5, 500), p.subtle);
-        ui.g.text_mid(&time, rect(b.right() - 110.0, b.y, 58.0, b.h), &Font::new(13.0, 500).right(), p.subtle);
         let mb = rect(b.right() - 40.0, b.y + 15.0, 30.0, 30.0);
         ui.g.push_move(turned(90.0, mb.mid().0, mb.mid().1));
         let more = ui.icon_button(id(("found more", n)), &icons::MORE, mb, 14.0, t("More"), false);
@@ -474,6 +482,9 @@ fn search(app: &mut App, ui: &mut Ui) {
             };
             app.show_menu(ui.mouse, items);
         } else if got.clicked || first {
+            if let Found::Song(s, _) = hit && app.stays_silent(s) {
+                continue;
+            }
             app.remember_search();
             match hit {
                 Found::Song(s, list) => {

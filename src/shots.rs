@@ -244,6 +244,27 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                 app.every_song().iter().filter(|s| s.album == with).for_each(|s| crate::ai::pretend(s));
                 app.ai_found();
             }
+            // What plays of the open page: play=all, play=shuffle, or a double-click on this one. And what's on and coming then.
+            "play" => {
+                let songs = app.open.page.songs.clone();
+                match with.parse::<usize>() {
+                    Ok(n) => app.double_click(songs, n),
+                    Err(_) => app.play_all(songs, with == "shuffle"),
+                }
+            }
+            "enqueue" => {
+                let songs = app.open.page.songs.clone();
+                app.queue(with.split(';').filter_map(|n| songs.get(n.parse::<usize>().ok()?).cloned()).collect(), true);
+            }
+            "skip" => app.skip(true),
+            "back" => app.previous(),
+            "press" => app.toggle_play(),
+            "tell" => {
+                let made = |s: &crate::model::Song| format!("{}{}", s.title.chars().take(14).collect::<String>(), if crate::ai::says(s).is_some() { " [AI]" } else { "" });
+                let coming = app.coming(usize::MAX);
+                let ai = coming.iter().filter(|c| crate::ai::says(&c.0).is_some()).count();
+                eprintln!("{with}: on: {} | next: {:?} | {} coming, {ai} of them AI | says: {}", app.current.as_ref().map_or("-".into(), made), coming.iter().take(4).map(|c| made(&c.0)).collect::<Vec<_>>(), coming.len(), app.notice.as_ref().map_or("", |n| &n.text));
+            }
             "fontdrop" => app.drop_font(with),
             "fontget" => app.download_font(with.parse().unwrap_or(0)),
             "icon" => {

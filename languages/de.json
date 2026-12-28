@@ -1831,9 +1831,7 @@
   "AI music": "KI-Musik",
   "artificial intelligence generated suno udio label tag gray hide filter block": "künstliche intelligenz generiert suno udio zeichen label grau ausblenden filter blockieren ai ki",
   "Hide AI music": "KI-Musik ausblenden",
-  "Keeps it out of Search, Explore, Home, mixes and radio": "Hält sie aus Suche, Entdecken, Start, Mixen und Radio heraus",
   "Show the AI tag": "KI-Zeichen zeigen",
-  "Songs made with AI are gray in your playlists, albums and library": "Mit KI gemachte Songs sind in deinen Playlists, Alben und der Bibliothek grau",
   "AI music stays out of Search, Explore, Home, mixes and radio, if you want": "KI-Musik bleibt aus Suche, Entdecken, Start, Mixen und Radio draußen, wenn du willst",
   "An AI tag for songs in your playlists, albums and library": "Ein KI-Zeichen für Songs in deinen Playlists, Alben und der Bibliothek",
   "Remove the AI tag": "KI-Zeichen entfernen",
@@ -1841,5 +1839,12 @@
   "On a list of artists who use AI": "Auf einer Liste von Künstlern, die KI nutzen",
   "Artists from a list too": "Auch Künstler von einer Liste",
   "People keep it by hand. It can be wrong": "Leute pflegen sie von Hand. Sie kann falsch liegen",
-  "Yield doesn't guess: it asks YouTube whether a song has its AI label. YouTube hasn't come to every song yet, so some are missing.": "Yield rät nicht: Es fragt YouTube, ob ein Song dessen KI-Zeichen hat. YouTube war noch nicht bei jedem Song, also fehlen manche."
+  "Yield doesn't guess: it asks YouTube whether a song has its AI label. YouTube hasn't come to every song yet, so some are missing.": "Yield rät nicht: Es fragt YouTube, ob ein Song dessen KI-Zeichen hat. YouTube war noch nicht bei jedem Song, also fehlen manche.",
+  "{0} songs asked about so far, {1} have the label.": "Bisher nach {0} Songs gefragt, {1} haben das Zeichen.",
+  "Yield asks slowly: it goes on in {0} min.": "Yield fragt langsam: weiter geht es in {0} Min.",
+  "AI songs are found much sooner in what you search for or open": "KI-Songs werden viel schneller erkannt, wenn du danach suchst oder etwas öffnest",
+  "Out of Search, Explore, Home, mixes and radio. In your playlists, albums and library it's gray and doesn't play": "Nicht in Suche, Entdecken, Start, Mixen und Radio. In deinen Playlists, Alben und der Bibliothek ist sie grau und spielt nicht",
+  "A small AI next to the title, like the E for explicit songs": "Ein kleines AI neben dem Titel, wie das E bei expliziten Songs",
+  "Made with AI, so it doesn't play": "Mit KI gemacht, deshalb spielt er nicht",
+  "With “Hide AI music” on, AI songs in your library are gray and don't play": "Mit „KI-Musik ausblenden“ sind KI-Songs in deiner Bibliothek grau und spielen nicht"
 }

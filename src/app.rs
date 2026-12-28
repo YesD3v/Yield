@@ -2101,7 +2101,9 @@ impl App {
 
     fn open_kind(&mut self, tile: &Tile) {
         match (tile.kind, tile.id.clone()) {
-            (TileKind::Track, _) => self.play_list(tile.tracks.clone(), Some(tile.index), true),
+            (TileKind::Track, _) => if tile.tracks.get(tile.index).cloned().is_none_or(|s| !self.stays_silent(&s)) {
+                self.play_list(tile.tracks.clone(), Some(tile.index), true)
+            },
             (TileKind::Mix, _) => self.go(View::Mix(tile.title.clone())),
             (TileKind::Album, Some(id)) => self.go(View::Album(id)),
             (TileKind::Artist, Some(id)) => self.go(View::Artist(id)),
@@ -2355,7 +2357,7 @@ impl App {
                 app.search.busy = false;
                 app.search.songs = found.unwrap_or_default();
                 // (The first ones come first: the last one asked for is.)
-                app.search.songs.iter().take(12).rev().for_each(|s| crate::ai::look(s));
+                app.search.songs.iter().take(12).rev().for_each(|s| crate::ai::look(s, true));
                 if let Some(s) = app.search.songs.first() {
                     YT.warm(s.clone());
                 }
@@ -2392,6 +2394,7 @@ impl App {
 
     /// Starts a list of songs; None lets shuffle pick the first.
     pub fn play_list(&mut self, songs: Vec<Song>, from: Option<usize>, picked: bool) {
+        let (songs, from) = self.without_ai(songs, from);
         if songs.is_empty() {
             return;
         }
@@ -2415,6 +2418,9 @@ impl App {
     /// A song in a list was double-clicked: what that does is up to Settings.
     pub fn double_click(&mut self, songs: Vec<Song>, at: usize) {
         let Some(s) = songs.get(at).cloned() else { return };
+        if self.stays_silent(&s) {
+            return;
+        }
         match self.set.double_click.as_str() {
             "only" => self.play_list(vec![s], Some(0), true),
             "next" => self.queue(vec![s], true),
@@ -2425,6 +2431,9 @@ impl App {
 
     /// One song, with what comes next as it was.
     pub fn play_list_one(&mut self, s: Song) {
+        if self.stays_silent(&s) {
+            return;
+        }
         self.start(s, 0.0, false);
     }
 
@@ -2506,6 +2515,7 @@ impl App {
     }
 
     pub fn queue(&mut self, songs: Vec<Song>, next: bool) {
+        let songs = self.without_ai(songs, None).0;
         if songs.is_empty() {
             return;
         }
@@ -2519,7 +2529,7 @@ impl App {
     fn queue_changed(&mut self) {
         // What Yield picked and plays soon is looked up, so that it can still leave.
         let soon: Vec<usize> = self.order.iter().skip((self.order_pos + 1).max(0) as usize).take(4).copied().collect();
-        soon.into_iter().filter_map(|i| self.context.get(i)).for_each(|s| crate::ai::look(s));
+        self.up_next.iter().take(4).chain(soon.into_iter().filter_map(|i| self.context.get(i))).for_each(|s| crate::ai::look(s, false));
         self.dirty_session.get_or_insert(Instant::now());
         self.prepare_next();
     }
@@ -2582,17 +2592,23 @@ impl App {
         self.queue_changed();
     }
 
-    /// Songs turned down leave the queue too, if they were picked and not chosen by you.
+    /// Songs turned down leave the queue too, if they were picked and not chosen by you. What's made with AI and hidden
+    /// leaves it in any case: it doesn't play.
     pub fn drop_from_queue(&mut self, r: &taste::Rules) {
-        let ahead = (self.order_pos + 1).max(0) as usize;
-        if ahead >= self.order.len() {
-            return;
+        use crate::ai::hides;
+        let (was, now) = (std::mem::take(&mut self.order), self.order_pos);
+        let n = was.len() + self.up_next.len();
+        self.up_next.retain(|s| !hides(s));
+        for (p, i) in was.into_iter().enumerate() {
+            let (p, s) = (p as i64, &self.context[i]);
+            let stays = p == now || !hides(s) && (p < now || i < self.picked_from && !self.is_pick(s) || !r.song(s));
+            if stays {
+                self.order.push(i);
+            } else if p < now {
+                self.order_pos -= 1;
+            }
         }
-        let rest = self.order.split_off(ahead);
-        let n = rest.len();
-        let stay: Vec<usize> = rest.into_iter().filter(|i| *i < self.picked_from && !self.is_pick(&self.context[*i]) || !r.song(&self.context[*i]) && !crate::ai::hides(&self.context[*i])).collect();
-        let fewer = stay.len() != n;
-        self.order.extend(stay);
+        let fewer = self.order.len() + self.up_next.len() != n;
         if fewer {
             self.queue_changed();
         }
@@ -2926,7 +2942,21 @@ impl App {
             return;
         }
         let s = self.context[self.order[self.order_pos as usize]].clone();
+        if self.stays_silent(&s) {
+            return self.stop_here(); // (only the one that just played was left)
+        }
         self.start(s, 0.0, false);
+    }
+
+    /// Whether something comes after the playing song.
+    pub fn has_next(&self) -> bool {
+        self.peek().is_some_and(|s| !crate::ai::hides(&s))
+    }
+
+    pub fn stop_here(&mut self) {
+        self.play_number = self.player.stop();
+        (self.resolving, self.hold, self.resume_at) = (false, false, 0.0);
+        self.actions.push(WindowAction::State);
     }
 
     /// The list is over: on with songs like the last one, once they're there.
@@ -2988,6 +3018,9 @@ impl App {
         }
         if !self.player.loaded() {
             if let Some(s) = self.current.clone() {
+                if crate::ai::hides(&s) {
+                    return self.pass_over();
+                }
                 let at = self.resume_at;
                 self.start(s, at, false);
             }
@@ -3366,6 +3399,7 @@ impl App {
         self.length = current.duration;
         self.want_this_cover(&current);
         self.current = Some(current);
+        self.drop_from_queue(&taste::rules());
         self.song_sound();
         self.load_lyrics(self.length);
     }

@@ -1831,9 +1831,7 @@
   "AI music": "Musique IA",
   "artificial intelligence generated suno udio label tag gray hide filter block": "intelligence artificielle générée suno udio étiquette gris masquer filtre bloquer ia ai",
   "Hide AI music": "Masquer la musique IA",
-  "Keeps it out of Search, Explore, Home, mixes and radio": "Absente de la recherche, d'Explorer, de l'accueil, des mix et de la radio",
   "Show the AI tag": "Afficher l'étiquette IA",
-  "Songs made with AI are gray in your playlists, albums and library": "Les titres créés avec l'IA sont grisés dans vos playlists, albums et bibliothèque",
   "AI music stays out of Search, Explore, Home, mixes and radio, if you want": "La musique IA reste hors de la recherche, d'Explorer, de l'accueil, des mix et de la radio, si vous voulez",
   "An AI tag for songs in your playlists, albums and library": "Une étiquette IA pour les titres de vos playlists, albums et bibliothèque",
   "Remove the AI tag": "Retirer l'étiquette IA",
@@ -1841,5 +1839,12 @@
   "On a list of artists who use AI": "Sur une liste d'artistes qui utilisent l'IA",
   "Artists from a list too": "Aussi les artistes d'une liste",
   "People keep it by hand. It can be wrong": "Tenue à la main. Elle peut se tromper",
-  "Yield doesn't guess: it asks YouTube whether a song has its AI label. YouTube hasn't come to every song yet, so some are missing.": "Yield ne devine pas : il demande à YouTube si un titre porte son étiquette IA. YouTube n'a pas encore traité tous les titres, il en manque donc."
+  "Yield doesn't guess: it asks YouTube whether a song has its AI label. YouTube hasn't come to every song yet, so some are missing.": "Yield ne devine pas : il demande à YouTube si un titre porte son étiquette IA. YouTube n'a pas encore traité tous les titres, il en manque donc.",
+  "{0} songs asked about so far, {1} have the label.": "{0} titres vérifiés jusqu'ici, {1} portent l'étiquette.",
+  "Yield asks slowly: it goes on in {0} min.": "Yield demande doucement : la suite dans {0} min.",
+  "AI songs are found much sooner in what you search for or open": "Les titres IA sont repérés bien plus vite dans ce que vous cherchez ou ouvrez",
+  "Out of Search, Explore, Home, mixes and radio. In your playlists, albums and library it's gray and doesn't play": "Hors de la recherche, d'Explorer, de l'accueil, des mix et de la radio. Dans vos playlists, albums et bibliothèque, elle est grisée et ne se lit pas",
+  "A small AI next to the title, like the E for explicit songs": "Un petit AI à côté du titre, comme le E des titres explicites",
+  "Made with AI, so it doesn't play": "Créé avec l'IA, donc il ne se lit pas",
+  "With “Hide AI music” on, AI songs in your library are gray and don't play": "Avec « Masquer la musique IA », les titres IA de votre bibliothèque sont grisés et ne se lisent pas"
 }

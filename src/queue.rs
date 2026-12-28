@@ -385,7 +385,7 @@ fn row(app: &mut App, ui: &mut Ui, s: &Song, k: u64, b: Rect, at: Pose, lifted: 
     } else {
         ui.light(k, b, 8.0, got.hover);
     }
-    let dim = if app.is_away(s) { at.shown.min(0.36) } else { at.shown };
+    let dim = if app.is_away(s) { at.shown.min(0.36) } else if crate::ai::silent(s) { at.shown.min(0.42) } else { at.shown };
     words(app, ui, s, b, Pose { shown: dim + (1.0 - dim) * h, ..at });
     if got.right {
         let items = app.song_menu(s, None);

@@ -1809,11 +1809,21 @@ fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     hit |= r.switch(ui, &icons::NOTE, "Explicit songs", "Off keeps them out of mixes, radio and Explore", &mut s.explicit);
     r.label(ui, "AI music");
     r.card(ui);
-    let mut ai = r.switch(ui, &icons::NOT_INTERESTED, "Hide AI music", "Keeps it out of Search, Explore, Home, mixes and radio", &mut s.ai_hide);
-    ai |= r.switch(ui, &icons::NOTE, "Show the AI tag", "Songs made with AI are gray in your playlists, albums and library", &mut s.ai_tag);
+    let mut ai = r.switch(ui, &icons::NOT_INTERESTED, "Hide AI music", "Out of Search, Explore, Home, mixes and radio. In your playlists, albums and library it's gray and doesn't play", &mut s.ai_hide);
+    ai |= r.switch(ui, &icons::NOTE, "Show the AI tag", "A small AI next to the title, like the E for explicit songs", &mut s.ai_tag);
     ai |= r.switch(ui, &icons::HELP, "Artists from a list too", "People keep it by hand. It can be wrong", &mut s.ai_list);
     r.line(ui, 16.0);
     r.words(ui, t("Yield doesn't guess: it asks YouTube whether a song has its AI label. YouTube hasn't come to every song yet, so some are missing."), 21.0, 11.0, p.subtle);
+    let (asked, made, wait) = crate::ai::so_far();
+    if asked > 0 && (s.ai_hide || s.ai_tag) {
+        r.y -= 8.0;
+        let mut words = tf("{0} songs asked about so far, {1} have the label.", &[&asked, &made]);
+        if let Some(m) = wait {
+            words += " ";
+            words += &tf("Yield asks slowly: it goes on in {0} min.", &[&m]);
+        }
+        r.words(ui, &words, 21.0, 11.0, p.subtle);
+    }
     r.y += 8.0;
     hit |= ai;
     if hit {

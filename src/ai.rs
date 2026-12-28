@@ -3,10 +3,12 @@
 
 //! Which songs are made with AI. Yield doesn't guess: a song is when YouTube labels it so ("Made with AI", since October
 //! 2026). YouTube is asked song by song, for nothing but the label, slowly and once: every answer is kept. Until it's this
-//! song's turn, it counts as one if three others of the artist have the label and not a single one is known without it.
+//! song's turn, it counts as one if three others of the artist have the label (or two on the same album) and not a single
+//! one is known without it. YouTube only says it for one song at a time, so what's asked is chosen well: first what was
+//! searched for or opened, and one song of every artist before a second one.
 //! A list people keep by hand (assets/ai-artists.json) counts only when that's wanted: it can be wrong.
 
-use crate::app::{App, post};
+use crate::app::{App, Overlay, post};
 use crate::home::Taste;
 use crate::lang::t;
 use crate::model::*;
@@ -14,7 +16,7 @@ use crate::{net, store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -26,7 +28,9 @@ const CLIENT: &str = "9.50.51";
 const AGENT: &str = "com.google.android.apps.youtube.music/9.50.51 (Linux; U; Android 16) gzip";
 const ONLY: &str = "currentVideoEndpoint.watchEndpoint.videoId,playerOverlays.playerOverlayRenderer.subtitleBadges.musicInlineBadgeRenderer(label,onTap.elementsCommand.showActionSheetCommand.sheetId)";
 /// This many questions in this time at most: whoever asks YouTube too much is turned away, and then songs don't play.
-const MOST: usize = 60;
+const MOST: usize = 90;
+/// Of those, for songs that are only in sight because they're yours: the rest is for what's looked for.
+const OWN: usize = 30;
 const IN: Duration = Duration::from_secs(30 * 60);
 /// Looked at again after so many days: YouTube still puts its labels on older songs.
 const AGAIN: u16 = 30;
@@ -67,7 +71,7 @@ struct Kept {
     made: HashMap<String, Made>,
     /// The ones without a label, and the day they were asked for. (As numbers: there are many.)
     not: HashMap<u64, u16>,
-    /// How many of those each artist and each album has.
+    /// How many of those each artist and each album has. (Artists by their name as well: not every song knows their channel.)
     none: HashMap<u64, u16>,
     /// What somebody said isn't: songs, and channels of artists.
     fine: HashSet<String>,
@@ -90,6 +94,11 @@ fn key(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
+/// Whoever made a song, by their name.
+fn by_name(t: &Track) -> u64 {
+    key(&format!("by {}", t.primary_artist().to_lowercase()))
+}
+
 fn today() -> u16 {
     (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) / 86_400) as u16
 }
@@ -103,18 +112,26 @@ struct List {
 impl Known {
     fn of(kept: Kept) -> Known {
         let mut k = Known { kept, ..Default::default() };
-        let own: List;
-        let list = if k.kept.artists.is_empty() {
-            own = serde_json::from_str(include_str!("../assets/ai-artists.json")).unwrap_or_default();
-            &own.artists
-        } else {
-            &k.kept.artists
-        };
-        k.list = list.iter().map(|s| key(s)).collect();
+        k.relist();
         for m in k.kept.made.values().cloned().collect::<Vec<_>>() {
             k.count(&m);
         }
         k
+    }
+
+    /// Reads the list, if it's wanted.
+    fn relist(&mut self) {
+        self.list.clear();
+        if LISTED.load(Ordering::Relaxed) == 1 {
+            let own: List;
+            let list = if self.kept.artists.is_empty() {
+                own = serde_json::from_str(include_str!("../assets/ai-artists.json")).unwrap_or_default();
+                &own.artists
+            } else {
+                &self.kept.artists
+            };
+            self.list = list.iter().map(|s| key(s)).collect();
+        }
     }
 
     fn count(&mut self, m: &Made) {
@@ -128,6 +145,15 @@ impl Known {
     fn songs(&self, id: &str) -> (u16, u16) {
         let k = key(id);
         (self.all.get(&k).copied().unwrap_or(0), self.kept.none.get(&k).copied().unwrap_or(0))
+    }
+
+    /// The same for whoever made a song.
+    fn who(&self, t: &Track) -> (u16, u16) {
+        let by = t.artist_id.as_deref().map_or((0, 0), |a| self.songs(a));
+        if by != (0, 0) {
+            return by;
+        }
+        (self.names.get(&t.primary_artist().to_lowercase()).copied().unwrap_or(0), self.kept.none.get(&by_name(t)).copied().unwrap_or(0))
     }
 
     /// An album is, when all that's known of it is. (Of a single there's only one song.)
@@ -163,13 +189,18 @@ impl Known {
         if video.is_some_and(|v| self.kept.not.contains_key(&key(v))) {
             return t.artist_id.as_deref().and_then(|a| self.listed(a));
         }
+        // Two on one album are enough, if they're by the same artist: others may be on it too.
+        let (artist, album) = (t.artist_id.as_deref().map(|a| self.songs(a)), t.album_id.as_deref().map(|a| self.songs(a)));
+        if matches!((artist, album), (Some((2.., 0)), Some((2.., 0)))) {
+            return Some(Says::Others);
+        }
         self.artist(t.artist_id.as_deref())
     }
 
-    /// Whether YouTube has to be asked about this one: not when it's known, nor when the artist's songs have no labels.
-    fn asks(&self, video: &str, artist: Option<&str>) -> bool {
-        let none = artist.is_some_and(|a| matches!(self.songs(a), (0, 3..)));
-        !none && !self.kept.made.contains_key(video) && self.kept.not.get(&key(video)).is_none_or(|day| today().saturating_sub(*day) >= AGAIN)
+    /// Whether YouTube has to be asked about this one: not when it's known, nor when the artist's other songs say enough.
+    fn asks(&self, video: &str, t: &Track) -> bool {
+        let enough = matches!(self.who(t), (0, 3..) | (5.., 0));
+        !enough && !self.kept.made.contains_key(video) && self.kept.not.get(&key(video)).is_none_or(|day| today().saturating_sub(*day) >= AGAIN)
     }
 }
 
@@ -182,7 +213,9 @@ static LISTED: AtomicU8 = AtomicU8::new(0);
 pub fn wants(s: &Taste) {
     HIDES.store(u8::from(s.ai_hide), Ordering::Relaxed);
     TAGS.store(u8::from(s.ai_tag), Ordering::Relaxed);
-    LISTED.store(u8::from(s.ai_list), Ordering::Relaxed);
+    if LISTED.swap(u8::from(s.ai_list), Ordering::Relaxed) != u8::from(s.ai_list) {
+        KNOWN.write().unwrap().relist();
+    }
 }
 
 static ROUND: AtomicU32 = AtomicU32::new(0);
@@ -196,7 +229,8 @@ pub fn tags() -> bool {
     TAGS.load(Ordering::Relaxed) == 1
 }
 
-fn hides_any() -> bool {
+/// Whether AI music is to be hidden: it stays out of what's found, and what's yours is gray and doesn't play.
+pub fn hides_any() -> bool {
     HIDES.load(Ordering::Relaxed) == 1
 }
 
@@ -216,23 +250,80 @@ pub fn says(t: &Track) -> Option<Says> {
     KNOWN.read().unwrap().song(t, video(t).as_deref())
 }
 
-/// The same, if songs made with AI are marked. The song is looked up for the next time if it isn't known.
-pub fn tag(t: &Track) -> Option<Says> {
-    if !tags() {
-        return None;
-    }
-    look(t);
-    says(t)
+/// What was worked out for the pictures drawn lately: what's on screen is drawn many times a second.
+#[derive(Default)]
+struct Lately {
+    round: u32,
+    since: Option<Instant>,
+    says: HashMap<u64, Option<Says>>,
 }
 
-/// Whether it stays out of Search, Explore, Home, mixes and radio.
+thread_local!(static LATELY: std::cell::RefCell<Lately> = std::cell::RefCell::default());
+
+fn lately(k: u64, work: impl FnOnce() -> Option<Says>) -> Option<Says> {
+    LATELY.with_borrow_mut(|l| {
+        if l.round != round() || l.since.is_none_or(|s| s.elapsed() > Duration::from_secs(2)) {
+            l.says.clear();
+            (l.round, l.since) = (round(), Some(Instant::now()));
+        }
+        *l.says.entry(k).or_insert_with(work)
+    })
+}
+
+/// Who says that a song on screen is made with AI. It's looked up for the next time if it isn't known.
+fn drawn(t: &Track) -> Option<Says> {
+    if !on() {
+        return None;
+    }
+    let of = |s: &Option<String>, k: u64| s.iter().flat_map(|s| s.bytes()).fold(k, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)).wrapping_add(1);
+    let mut k = of(&t.artist_id, of(&t.spotify_id, of(&t.youtube_id, u64::from(t.local_path.is_some()))));
+    for b in t.title.bytes().chain(t.artist.bytes()) {
+        k = (k ^ b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    lately(k, || {
+        look(t, LOOKED_FOR.load(Ordering::Relaxed));
+        says(t)
+    })
+}
+
+/// The same, if songs made with AI are marked.
+pub fn tag(t: &Track) -> Option<Says> {
+    if tags() { drawn(t) } else { None }
+}
+
+/// For what's drawn: it's gray, because it's made with AI and that's to be hidden.
+pub fn silent(t: &Track) -> bool {
+    hides_any() && drawn(t).is_some()
+}
+
+fn drawn_tile(i: &Tile) -> Option<Says> {
+    if i.kind == TileKind::Track {
+        return i.tracks.get(i.index).and_then(|s| drawn(s));
+    }
+    let k = i.id.iter().flat_map(|s| s.bytes()).chain(i.title.bytes()).chain(i.subtitle.bytes()).fold(i.kind as u64 + 77, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    lately(k, || tile(i))
+}
+
+pub fn silent_tile(i: &Tile) -> bool {
+    hides_any() && drawn_tile(i).is_some()
+}
+
+static LOOKED_FOR: AtomicBool = AtomicBool::new(false);
+
+/// Whether what's drawn from here on was searched for or opened, and isn't only yours.
+pub fn looked_for(is: bool) {
+    LOOKED_FOR.store(is, Ordering::Relaxed);
+}
+
+/// Whether it stays out of Search, Explore, Home, mixes and radio; where it's shown all the same it's gray, and it doesn't play.
 pub fn hides(t: &Track) -> bool {
     hides_any() && says(t).is_some()
 }
 
-/// Whether all that's known of an album is made with AI.
-pub fn album(id: &str) -> Option<Says> {
-    KNOWN.read().unwrap().album(id, false).then_some(Says::YouTube)
+/// The same for an album: nearly all of these songs of it are, or all that's known of it is.
+pub fn songs(songs: &[Song], album: Option<&str>) -> Option<Says> {
+    let made: Vec<_> = songs.iter().filter_map(|s| says(s)).collect();
+    made.first().copied().filter(|_| made.len() * 4 >= songs.len() * 3).or_else(|| album.filter(|a| KNOWN.read().unwrap().album(a, false)).map(|_| Says::YouTube))
 }
 
 /// The same for an artist, an album or a song on a tile.
@@ -258,56 +349,82 @@ pub fn hides_tile(i: &Tile) -> bool {
 }
 
 pub fn tag_tile(i: &Tile) -> Option<Says> {
-    if !tags() { None } else { tile(i) }
+    if tags() { drawn_tile(i) } else { None }
 }
 
 // ---------------------------------------------------------------- asking YouTube
 
 struct Line {
-    waiting: VecDeque<Track>,
+    /// The songs, the newest first, and whether they were looked for.
+    waiting: VecDeque<(Track, bool)>,
     /// Asked for, or on the way, since Yield was started.
     seen: HashSet<u64>,
-    /// When the last questions were.
-    asked: VecDeque<Instant>,
+    /// When the last questions were, and whether they were for something that was looked for.
+    asked: VecDeque<(Instant, bool)>,
+    /// Whose songs are being asked about right now: what comes of it may save the next question.
+    flying: Vec<u64>,
     at_it: usize,
     /// YouTube said no: not before then.
     not_before: Option<Instant>,
 }
 
-static LINE: LazyLock<Mutex<Line>> = LazyLock::new(|| Mutex::new(Line { waiting: VecDeque::new(), seen: HashSet::new(), asked: VecDeque::new(), at_it: 0, not_before: None }));
+static LINE: LazyLock<Mutex<Line>> = LazyLock::new(|| Mutex::new(Line { waiting: VecDeque::new(), seen: HashSet::new(), asked: VecDeque::new(), flying: vec![], at_it: 0, not_before: None }));
 
 impl Line {
     /// Whether anything may be asked now.
-    fn open(&mut self) -> bool {
-        while self.asked.front().is_some_and(|a| a.elapsed() > IN) {
+    fn open(&mut self, looked_for: bool) -> bool {
+        while self.asked.front().is_some_and(|a| a.0.elapsed() > IN) {
             self.asked.pop_front();
         }
-        self.asked.len() < MOST && self.not_before.is_none_or(|n| Instant::now() >= n) && net::allowed().is_ok()
+        let room = self.asked.len() < MOST && (looked_for || self.asked.iter().filter(|a| !a.1).count() < OWN);
+        room && self.not_before.is_none_or(|n| Instant::now() >= n) && net::allowed().is_ok()
+    }
+
+    /// The song that's asked about next: what was looked for before the rest, and somebody new before somebody's second one.
+    fn next(&mut self, k: &Known) -> Option<(Track, bool)> {
+        let (all, own) = (self.open(true), self.open(false));
+        let (seen, flying) = (&mut self.seen, &self.flying);
+        self.waiting.retain(|(t, looked_for)| {
+            let v = t.youtube_id.as_deref().unwrap_or("");
+            // What there's no room for is let go of, for another time.
+            let room = if *looked_for { all } else { own };
+            if !room {
+                seen.remove(&key(v));
+            }
+            room && k.asks(v, t)
+        });
+        let best = (0..self.waiting.len()).filter(|i| !flying.contains(&by_name(&self.waiting[*i].0))).min_by_key(|i| (!self.waiting[*i].1, k.who(&self.waiting[*i].0) != (0, 0), *i))?;
+        let got = self.waiting.remove(best)?;
+        self.asked.push_back((Instant::now(), got.1));
+        self.flying.push(by_name(&got.0));
+        Some(got)
     }
 }
 
 /// This song is on screen, plays or is about to: its label is asked for, if it isn't known.
-pub fn look(t: &Track) {
+pub fn look(t: &Track, looked_for: bool) {
     if !on() || t.local_path.is_some() {
         return;
     }
     let Some(v) = &t.youtube_id else {
         // (From another service: known once it was matched.)
         if let Some(v) = crate::yt::YT.known(t) {
-            look(&Track { youtube_id: Some(v), ..t.clone() });
+            look(&Track { youtube_id: Some(v), ..t.clone() }, looked_for);
         }
         return;
     };
     let mut line = LINE.lock().unwrap();
-    if line.seen.contains(&key(v)) || !line.open() {
+    if line.seen.contains(&key(v)) || !line.open(looked_for) {
         return;
     }
-    if !line.seen.insert(key(v)) || !KNOWN.read().unwrap().asks(v, t.artist_id.as_deref()) {
+    // (What the artist's other songs answer isn't asked for, but it may be later: it isn't "seen".)
+    if !KNOWN.read().unwrap().asks(v, t) {
         return;
     }
+    line.seen.insert(key(v));
     // The newest first: that's what is being looked at.
-    line.waiting.push_front(t.clone());
-    if let Some(old) = (line.waiting.len() > 80).then(|| line.waiting.pop_back()).flatten() {
+    line.waiting.push_front((t.clone(), looked_for));
+    if let Some((old, _)) = (line.waiting.len() > 120).then(|| line.waiting.pop_back()).flatten() {
         line.seen.remove(&key(old.youtube_id.as_deref().unwrap_or("")));
     }
     if line.at_it < 3 {
@@ -319,7 +436,7 @@ pub fn look(t: &Track) {
 
 /// Lets go of what's still waiting, for another time.
 fn give_up(line: &mut Line) {
-    for t in std::mem::take(&mut line.waiting) {
+    for (t, _) in std::mem::take(&mut line.waiting) {
         line.seen.remove(&key(t.youtube_id.as_deref().unwrap_or("")));
     }
     line.at_it -= 1;
@@ -331,20 +448,28 @@ fn work() {
     loop {
         let t = {
             let mut line = LINE.lock().unwrap();
-            if !line.open() {
-                break give_up(&mut line);
-            }
-            let Some(t) = line.waiting.pop_front() else {
+            let k = KNOWN.read().unwrap();
+            let Some((t, _)) = line.next(&k) else {
                 line.at_it -= 1;
                 break;
             };
-            line.asked.push_back(Instant::now());
             t
         };
         let v = t.youtube_id.clone().unwrap_or_default();
-        match ask(&v) {
-            Ok(made) => found |= learn(&t, &v, made),
+        let answer = ask(&v);
+        let landed = || {
+            let mut line = LINE.lock().unwrap();
+            if let Some(i) = line.flying.iter().position(|f| *f == by_name(&t)) {
+                line.flying.swap_remove(i);
+            }
+        };
+        match answer {
+            Ok(made) => {
+                found |= learn(&t, &v, made);
+                landed();
+            }
             Err(e) => {
+                landed();
                 let mut line = LINE.lock().unwrap();
                 if matches!(e, net::Error::Status(403 | 429)) {
                     line.not_before = Some(Instant::now() + Duration::from_secs(3600));
@@ -357,7 +482,7 @@ fn work() {
             found = false;
             post(|app| app.ai_found());
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(150));
     }
     KEEP.lock().unwrap().get_or_insert_with(Instant::now);
     post(|_| save_soon());
@@ -409,8 +534,8 @@ fn learn(t: &Track, video: &str, made: bool) -> bool {
     }
     // (Asked for again after a month, it isn't counted twice.)
     if k.kept.not.insert(key(video), today()).is_none() {
-        for a in t.artist_id.iter().chain(&t.album_id) {
-            *k.kept.none.entry(key(a)).or_default() += 1;
+        for a in t.artist_id.iter().chain(&t.album_id).map(|a| key(a)).chain([by_name(t)]) {
+            *k.kept.none.entry(a).or_default() += 1;
         }
     }
     false
@@ -424,6 +549,16 @@ pub fn pretend(t: &Track) {
     let mut k = KNOWN.write().unwrap();
     k.count(&m);
     k.kept.made.insert(v, m);
+}
+
+/// How many songs YouTube was asked about, how many of them have its label, and in how many minutes it goes on if that was
+/// enough for now.
+pub fn so_far() -> (usize, usize, Option<u64>) {
+    let mut line = LINE.lock().unwrap();
+    let room = line.open(true);
+    let wait = if room { None } else if let Some(n) = line.not_before { Some(n.saturating_duration_since(Instant::now())) } else { line.asked.front().map(|a| IN.saturating_sub(a.0.elapsed())) };
+    let k = KNOWN.read().unwrap();
+    (k.kept.made.len() + k.kept.not.len(), k.kept.made.len(), wait.filter(|_| net::allowed().is_ok()).map(|w| w.as_secs() / 60 + 1))
 }
 
 /// Somebody knows better: this one isn't made with AI.
@@ -460,13 +595,56 @@ impl App {
         if hides_any() {
             self.drop_from_picks();
             self.drop_from_queue(&crate::taste::rules());
+            // The song that has only just started gives way. (One that's been on for a while may end.)
+            if self.current.as_ref().is_some_and(|s| hides(s)) && self.playing() && self.position() < 15.0 {
+                self.pass_over();
+            }
         }
+    }
+
+    /// The playing song is made with AI: on to the next one, or it's quiet.
+    pub fn pass_over(&mut self) {
+        self.say_ai();
+        if self.has_next() { self.skip(true) } else { self.stop_here() }
+    }
+
+    /// Why a song doesn't play, and where that can be changed.
+    fn say_ai(&mut self) {
+        self.offer(&format!("{}  ·  {}", t("Made with AI, so it doesn't play"), t("Settings")), |a| {
+            a.cinema = false;
+            a.settings_page = "taste".into();
+            a.overlay = Overlay::Settings;
+        });
+    }
+
+    /// Whether a song that was clicked doesn't play, and then it's said why.
+    pub fn stays_silent(&mut self, s: &Track) -> bool {
+        let silent = hides(s);
+        if silent {
+            self.say_ai();
+        }
+        silent
+    }
+
+    /// The songs that play: made with AI, they're passed over. (And where in them `from` is now.)
+    pub fn without_ai(&mut self, songs: Vec<Song>, from: Option<usize>) -> (Vec<Song>, Option<usize>) {
+        if !hides_any() || !songs.iter().any(|s| hides(s)) {
+            return (songs, from);
+        }
+        let from = from.map(|i| songs.iter().take(i).filter(|s| !hides(s)).count());
+        let left: Vec<Song> = songs.into_iter().filter(|s| !hides(s)).collect();
+        if left.is_empty() {
+            self.say_ai();
+        }
+        let n = left.len();
+        (left, from.map(|i| if i < n { i } else { 0 }))
     }
 
     /// The settings about AI changed.
     pub fn ai_changed(&mut self) {
         wants(&self.set.taste);
         self.drop_from_picks();
+        self.drop_from_queue(&crate::taste::rules());
     }
 
     /// "Remove the AI tag", in a song's menu.
@@ -506,9 +684,10 @@ mod tests {
     #[test]
     fn who_counts() {
         let mut k = Known::of(Kept { artists: vec!["UClisted".into()], ..Default::default() });
-        // The list only counts when it's wanted.
-        assert_eq!(k.song(&song("v0", "UClisted"), Some("v0")), None);
+        // The list only counts when it's wanted, and isn't even read before.
+        assert!(k.song(&song("v0", "UClisted"), Some("v0")).is_none() && k.list.is_empty());
         LISTED.store(1, Ordering::Relaxed);
+        k.relist();
         assert_eq!(k.song(&song("v0", "UClisted"), Some("v0")), Some(Says::List));
         LISTED.store(0, Ordering::Relaxed);
         assert_eq!(k.song(&song("v0", "UChuman"), Some("v0")), None);
@@ -518,7 +697,10 @@ mod tests {
             k.kept.made.insert(v.into(), m.clone());
             k.count(&m);
             assert_eq!(k.song(&song(v, "UCband"), Some(v)), Some(Says::YouTube));
-            assert_eq!(k.song(&song("z", "UCband"), Some("z")), (n == 2).then_some(Says::Others));
+            assert_eq!(k.song(&Track { album_id: Some("MPnew".into()), ..song("z", "UCband") }, Some("z")), (n == 2).then_some(Says::Others));
+            // On the same album two are enough, but not for somebody else's song on it.
+            assert_eq!(k.song(&Track { album_id: Some("MPalbum".into()), ..song("z", "UCband") }, Some("z")), (n >= 1).then_some(Says::Others));
+            assert_eq!(k.song(&Track { album_id: Some("MPalbum".into()), ..song("z", "UChuman") }, Some("z")), None);
         }
         // YouTube has no label for this one: then it isn't, whatever the others are.
         k.kept.not.insert(key("z"), today());
@@ -545,14 +727,59 @@ mod tests {
     #[test]
     fn what_is_asked() {
         let mut k = Known::default();
-        assert!(k.asks("v", Some("UCa")));
+        let (a, b) = (song("v", "UCa"), song("w", "UCb"));
+        assert!(k.asks("v", &a));
         k.kept.not.insert(key("v"), today());
-        assert!(!k.asks("v", Some("UCa")));
+        assert!(!k.asks("v", &a));
         k.kept.not.insert(key("v"), today() - AGAIN);
-        assert!(k.asks("v", Some("UCa")));
-        // Three songs without a label: the others of that artist needn't be asked for.
+        assert!(k.asks("v", &a));
+        // Three songs without a label: the others of that artist needn't be asked for. Nor after five that all have it.
         k.kept.none.insert(key("UCa"), 3);
-        assert!(!k.asks("w", Some("UCa")) && k.asks("w", Some("UCb")) && k.asks("w", None));
+        assert!(!k.asks("w", &song("w", "UCa")) && k.asks("w", &b));
+        k.all.insert(key("UCb"), 4);
+        assert!(k.asks("w", &b));
+        k.all.insert(key("UCb"), 5);
+        assert!(!k.asks("w", &b));
+        // A song that doesn't know the artist's channel goes by the name.
+        let c = Track { artist_id: None, ..song("x", "UCc") };
+        assert!(k.asks("x", &c));
+        k.kept.none.insert(by_name(&c), 3);
+        assert!(!k.asks("x", &c));
+    }
+
+    #[test]
+    fn what_was_looked_for_comes_first() {
+        let mut k = Known::default();
+        let mut line = Line { waiting: VecDeque::new(), seen: HashSet::new(), asked: VecDeque::new(), flying: vec![], at_it: 1, not_before: None };
+        let put = |l: &mut Line, v: &str, artist: &str, looked_for: bool| {
+            l.seen.insert(key(v));
+            l.waiting.push_front((song(v, artist), looked_for));
+        };
+        for (v, a, l) in [("own1", "UCa", false), ("own2", "UCa", false), ("own3", "UCb", false), ("found1", "UCc", true), ("found2", "UCc", true), ("found3", "UCd", true)] {
+            put(&mut line, v, a, l);
+        }
+        let next = |l: &mut Line, k: &Known| l.next(k).map(|t| t.0.youtube_id.unwrap());
+        // One of each artist at a time, what was looked for before the rest.
+        assert_eq!(next(&mut line, &k).as_deref(), Some("found3"));
+        assert_eq!(next(&mut line, &k).as_deref(), Some("found2"));
+        assert_eq!(next(&mut line, &k).as_deref(), Some("own3"));
+        assert_eq!(next(&mut line, &k).as_deref(), Some("own2"));
+        assert_eq!(next(&mut line, &k), None);
+        line.flying.clear();
+        // An artist whose songs say enough isn't asked about any more.
+        k.kept.none.insert(key("UCc"), 3);
+        assert_eq!(next(&mut line, &k).as_deref(), Some("own1"));
+        assert!(line.waiting.is_empty());
+        // Your own songs never take all of it: there's room left for what's looked for.
+        line.flying.clear();
+        line.asked = (0..OWN).map(|_| (Instant::now(), false)).collect();
+        put(&mut line, "own4", "UCe", false);
+        put(&mut line, "found4", "UCf", true);
+        assert_eq!(next(&mut line, &k).as_deref(), Some("found4"));
+        assert!(next(&mut line, &k).is_none() && !line.seen.contains(&key("own4")));
+        line.asked = (0..MOST).map(|_| (Instant::now(), true)).collect();
+        put(&mut line, "found5", "UCg", true);
+        assert!(next(&mut line, &k).is_none() && !line.open(true));
     }
 
     #[test]

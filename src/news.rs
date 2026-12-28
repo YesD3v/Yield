@@ -18,7 +18,8 @@ struct News {
     fixed: &'static [&'static str],
 }
 
-const ALL: [News; 8] = [
+const ALL: [News; 9] = [
+    News { version: "2026.12.28.2", added: &[], changes: &["With “Hide AI music” on, AI songs in your library are gray and don't play"], fixed: &["AI songs are found much sooner in what you search for or open"] },
     News {
         version: "2026.12.28",
         added: &["AI music stays out of Search, Explore, Home, mixes and radio, if you want", "An AI tag for songs in your playlists, albums and library"],
