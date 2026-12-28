@@ -65,6 +65,10 @@ pub struct Taste {
     pub repeats: String,
     pub pace: String,
     pub explicit: bool,
+    /// Songs made with AI: kept out of what's picked and found, marked in the library, and the ones of artists on a list as well.
+    pub ai_hide: bool,
+    pub ai_tag: bool,
+    pub ai_list: bool,
     pub mix_length: usize,
     pub use_plays: bool,
     pub use_skips: bool,
@@ -91,6 +95,9 @@ impl Default for Taste {
             repeats: n(),
             pace: n(),
             explicit: true,
+            ai_hide: true,
+            ai_tag: true,
+            ai_list: false,
             mix_length: 30,
             use_plays: true,
             use_skips: true,
@@ -135,7 +142,7 @@ impl Taste {
         if self.depth == 50.0 || listeners <= 0 { 1.0 } else { (listeners as f64 / 2e6).powf((50.0 - self.depth) / 50.0 * 0.35).clamp(0.15, 6.0) }
     }
     pub fn allows(&self, s: &Track) -> bool {
-        (self.explicit || s.is_explicit != Some(true)) && !taste::rules().song(s)
+        (self.explicit || s.is_explicit != Some(true)) && !taste::rules().song(s) && !crate::ai::hides(s)
     }
     /// More, less or as usual of an artist, by the type of music they make; 0 if that or the artist was turned down.
     fn weight(&self, artist: &str) -> f64 {

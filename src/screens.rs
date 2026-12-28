@@ -82,6 +82,8 @@ pub struct LibItem {
     pub added: String,
     /// The service it came from.
     pub from: Option<crate::services::Service>,
+    /// An album whose songs are made with AI, nearly all of them.
+    pub ai: Option<crate::ai::Says>,
 }
 
 /// A mix's name on its cover, with the mark over it. "MIX|1" has a part on the left and one on the right.
@@ -591,6 +593,10 @@ fn tile(app: &mut App, ui: &mut Ui, tl: &Tile, key: u64, r: Rect) {
     let s = ui.glide(i ^ 2, if got.down { 1.0 } else { 0.0 }, 140.0);
     ui.g.push_move(scaled(1.0 - 0.015 * s, r.mid().0, r.mid().1));
     ui.light(i, r, 14.0, got.hover);
+    let ai = crate::ai::tag_tile(tl);
+    if ai.is_some() {
+        ui.g.push_opacity(r, 0.42 + 0.58 * h);
+    }
     if tl.kind == TileKind::Category {
         let c = rect(r.x + 8.0, r.y + 8.0, 168.0, 105.0);
         let url = app.tile_picture(tl.image.as_deref().unwrap_or("genre:"));
@@ -615,6 +621,12 @@ fn tile(app: &mut App, ui: &mut Ui, tl: &Tile, key: u64, r: Rect) {
         let align = u8::from(round);
         ui.g.text(&tl.title, rect(c.x + 2.0, c.bottom() + 10.0, 164.0, 20.0), &Font { align, ..Font::new(14.0, 700) }.of(Text::Songs), p.text);
         ui.g.text(&tl.subtitle, rect(c.x + 2.0, c.bottom() + 31.0, 164.0, 18.0), &Font { align, ..Font::new(12.0, 500) }.of(Text::Details), p.subtle);
+    }
+    if let Some(says) = ai {
+        ui.g.pop_layer();
+        let b = rect(r.x + if matches!(tl.kind, TileKind::Artist | TileKind::SpotArtist) { 78.0 } else { 16.0 }, r.y + 16.0, 28.0, 22.0);
+        ui.g.fill(b, 7.0, p.floor.alpha(0.82));
+        ui.ai_mark(b.x + 5.0, b.y + 4.75, says);
     }
     ui.g.pop_move();
     if got.clicked {
@@ -1194,6 +1206,11 @@ fn shelf_row(app: &mut App, ui: &mut Ui, s: &Song, note: &str, (shelf, n): (u64,
     let over = ui.inside(&b);
     ui.light(k, b, 12.0, over);
     let now = app.current.as_ref().is_some_and(|c| c.key() == s.key());
+    let (mark, ai) = ui.marks(s);
+    let gray = ai.is_some() && !over;
+    if gray {
+        ui.g.push_opacity(b, 0.42);
+    }
     let num = rect(b.x + 6.0, b.y, 22.0, b.h);
     if over {
         ui.g.icon(&icons::PLAY, num, 12.0, p.text);
@@ -1206,12 +1223,15 @@ fn shelf_row(app: &mut App, ui: &mut Ui, s: &Song, note: &str, (shelf, n): (u64,
     let liked = app.is_liked(s);
     let tools = if over { 62.0 } else if liked { 34.0 } else { 0.0 };
     let room = b.w - 96.0 - 16.0 - tools;
-    let mark = if s.is_explicit == Some(true) { 19.0 } else { 0.0 };
     let used = ui.g.text(&s.title, rect(b.x + 96.0, b.y + 9.0, room - mark, 20.0), &Font::new(14.0, 700).of(Text::Songs), if now { p.accent } else { p.text }).0;
     if mark > 0.0 {
-        ui.explicit_mark(b.x + 102.0 + used, b.y + 12.5);
+        ui.draw_marks(s, ai.filter(|_| !gray), b.x + 102.0 + used, b.y + 12.5);
     }
     ui.g.text(note, rect(b.x + 96.0, b.y + 29.0, room, 18.0), &Font::new(12.0, 500).of(Text::Details), p.subtle);
+    if gray {
+        ui.g.pop_layer();
+        ui.draw_marks(&Track::default(), ai, b.x + 102.0 + used + if s.is_explicit == Some(true) { 18.0 } else { 0.0 }, b.y + 12.5);
+    }
     if tools > 0.0 {
         let hb = rect(b.right() - 8.0 - if over { 58.0 } else { 30.0 }, b.y + 13.0, 30.0, 30.0);
         if heart(ui, id((shelf, n, "heart")), hb, liked, 14.0) {
@@ -1261,7 +1281,7 @@ pub fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
         &app.set.library_order,
         &app.set.pinned_library,
         &app.set.library_custom,
-        app.cut_off(),
+        (app.cut_off(), crate::ai::round()),
     )) | 2;
     if st.library.0 == key {
         return st.library.1.clone();
@@ -1270,19 +1290,19 @@ pub fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
     // Without the internet: only what plays from its first song to its last.
     let cut = app.cut_off();
     let whole = |s: &[Song]| !cut || !s.is_empty() && s.iter().all(|s| s.local_path.is_some() || offline::has(&s.key()));
-    let mut out = vec![LibItem { key: "liked".into(), title: t("Liked Songs").into(), subtitle: songs(app.liked.len()), image: None, view: View::Liked, group: 0, liked: true, added: "9".into(), from: None }];
+    let mut out = vec![LibItem { key: "liked".into(), title: t("Liked Songs").into(), subtitle: songs(app.liked.len()), image: None, view: View::Liked, group: 0, liked: true, added: "9".into(), from: None, ai: None }];
     if !whole(&app.liked) {
         out.clear();
     }
     let kept = app.offline_songs();
     if !kept.is_empty() {
-        out.push(LibItem { key: "downloads".into(), title: t("Offline songs").into(), subtitle: { let n = offline::count(); if n < kept.len() { format!("{} · {}", songs(kept.len()), tf("{0} from the cache", &[&(kept.len() - n)])) } else { format!("{} · {}", songs(n), t("offline")) } }, image: None, view: View::Downloads, group: 2, liked: false, added: "8".into(), from: None });
+        out.push(LibItem { key: "downloads".into(), title: t("Offline songs").into(), subtitle: { let n = offline::count(); if n < kept.len() { format!("{} · {}", songs(kept.len()), tf("{0} from the cache", &[&(kept.len() - n)])) } else { format!("{} · {}", songs(n), t("offline")) } }, image: None, view: View::Downloads, group: 2, liked: false, added: "8".into(), from: None, ai: None });
     }
     if !app.locals.is_empty() {
-        out.push(LibItem { key: "local".into(), title: t("Your own music").into(), subtitle: songs(app.locals.len()), image: app.locals.iter().find_map(|s| s.image_url.clone()), view: View::Local, group: 2, liked: false, added: "8".into(), from: None });
+        out.push(LibItem { key: "local".into(), title: t("Your own music").into(), subtitle: songs(app.locals.len()), image: app.locals.iter().find_map(|s| s.image_url.clone()), view: View::Local, group: 2, liked: false, added: "8".into(), from: None, ai: None });
     }
     for p in app.playlists.iter().filter(|p| whole(&p.tracks)) {
-        out.push(LibItem { key: format!("user:{}", p.id), title: p.name.clone(), subtitle: format!("{} · {}", if p.author.is_empty() || p.author == "Me" { t("Me") } else { &p.author }, songs(p.tracks.len())), image: p.cover(), view: View::Mine(p.id.clone()), group: 0, liked: false, added: p.created.clone().unwrap_or_default(), from: None });
+        out.push(LibItem { key: format!("user:{}", p.id), title: p.name.clone(), subtitle: format!("{} · {}", if p.author.is_empty() || p.author == "Me" { t("Me") } else { &p.author }, songs(p.tracks.len())), image: p.cover(), view: View::Mine(p.id.clone()), group: 0, liked: false, added: p.created.clone().unwrap_or_default(), from: None, ai: None });
     }
     for c in app.set.saved_collections.iter().filter(|c| whole(app.imported.get(&c.id).map_or(&[], |s| s))) {
         let n = app.imported.get(&c.id).map_or(0, |s| s.len());
@@ -1293,7 +1313,7 @@ pub fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
             (false, false) => c.owner.clone(),
             _ => songs(n),
         };
-        out.push(LibItem { key: format!("saved:{}", c.id), title: c.name.clone(), subtitle, image: c.image_url.clone().or_else(|| Some(crate::presets::for_id(&c.id, &c.name))), view: View::Kept(c.id.clone()), group: u8::from(c.kind.is_album()), liked: false, added: c.added.clone().unwrap_or_default(), from: Some(crate::services::Service::of(c.kind)) });
+        out.push(LibItem { key: format!("saved:{}", c.id), title: c.name.clone(), subtitle, image: c.image_url.clone().or_else(|| Some(crate::presets::for_id(&c.id, &c.name))), view: View::Kept(c.id.clone()), group: u8::from(c.kind.is_album()), liked: false, added: c.added.clone().unwrap_or_default(), from: Some(crate::services::Service::of(c.kind)), ai: None });
     }
     // Every album your songs come from: "VULTURES 1" by "¥$, Kanye West" and by "Kanye West" is one album, and two
     // that only share a name stay apart.
@@ -1328,7 +1348,9 @@ pub fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
             _ => View::Named(title.clone(), artist.clone()),
         };
         let subtitle = tf("Album · {0} · {1} saved", &[&artist, &count]);
-        (count, LibItem { key: format!("album:{}|{}", album_key(&title), album_key(&artist)), image: g.iter().find_map(|s| links::cover(s)), title, subtitle, view, group: 1, liked: false, added: String::new(), from: None })
+        let made: Vec<_> = g.iter().filter_map(|s| crate::ai::says(s)).collect();
+        let ai = made.first().copied().filter(|_| made.len() * 4 >= g.len() * 3).or_else(|| best.album_id.as_deref().and_then(crate::ai::album));
+        (count, LibItem { key: format!("album:{}|{}", album_key(&title), album_key(&artist)), image: g.iter().find_map(|s| links::cover(s)), title, subtitle, view, group: 1, liked: false, added: String::new(), from: None, ai })
     }).collect();
     albums.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase())));
     out.extend(albums.into_iter().map(|a| a.1));
@@ -1530,6 +1552,11 @@ fn library(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
         let got = ui.press(k, b);
         ui.light(k, b, 14.0, got.hover);
         let pinned = app.set.pinned_library.contains(&i.key);
+        let ai = i.ai.filter(|_| crate::ai::tags());
+        if ai.is_some() {
+            let h = ui.glide(k ^ 3, if got.hover { 1.0 } else { 0.0 }, 160.0);
+            ui.g.push_opacity(b, 0.42 + 0.58 * h);
+        }
         if list {
             library_cover(app, ui, i, rect(b.x + 8.0, b.y + 6.0, 42.0, 42.0), 8.0);
             ui.g.text(&i.title, rect(b.x + 64.0, b.y + 9.0, b.w - 110.0, 20.0), &Font::new(14.0, 700).of(Text::Songs), p.text);
@@ -1547,6 +1574,12 @@ fn library(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
             }
             ui.g.text(&i.title, rect(c.x + 2.0, c.bottom() + 10.0, 164.0, 20.0), &Font::new(14.0, 700).of(Text::Songs), p.text);
             ui.g.text(&i.subtitle, rect(c.x + 2.0, c.bottom() + 31.0, 164.0, 18.0), &Font::new(12.0, 500).of(Text::Details), p.subtle);
+        }
+        if let Some(says) = ai {
+            ui.g.pop_layer();
+            let c = if list { rect(b.right() - 78.0, b.y + 16.0, 28.0, 22.0) } else { rect(b.x + 16.0, b.y + 16.0, 28.0, 22.0) };
+            ui.g.fill(c, 7.0, p.floor.alpha(0.82));
+            ui.ai_mark(c.x + 5.0, c.y + 4.75, says);
         }
         // Dragged, it finds its own place.
         if got.down && app.drag_library.is_none() && q.is_empty() && (ui.mouse.0 - ui.down_at.0).hypot(ui.mouse.1 - ui.down_at.1) > 8.0 {
@@ -1623,8 +1656,10 @@ fn song_row(app: &mut App, ui: &mut Ui, s: &Song, n: usize, r: Rect, place: &str
     let away = app.is_away(s);
     let h = ui.glide(k, if over { 1.0 } else { 0.0 }, if over { 80.0 } else { 200.0 });
     ui.light(k, r, 12.0, over);
-    if away {
-        ui.g.push_opacity(r, 0.36); // offline mode, and it isn't on this PC
+    let (mark, ai) = ui.marks(s);
+    let gray = if away { 0.36 } else if ai.is_some() && !over { 0.42 } else { 1.0 };
+    if gray < 1.0 {
+        ui.g.push_opacity(r, gray); // offline mode, and it isn't on this PC; or it's made with AI
     }
     let now = app.current.as_ref().is_some_and(|c| Arc::ptr_eq(c, s) || c.key() == s.key());
     let ink = if now { p.accent } else { p.text };
@@ -1649,10 +1684,9 @@ fn song_row(app: &mut App, ui: &mut Ui, s: &Song, n: usize, r: Rect, place: &str
     let (tw, aw) = if album { (flex, 0.0) } else { (flex * 5.0 / 8.0, flex * 3.0 / 8.0) };
     let (tx, room) = (x + 12.0, tw - 28.0);
     let title = Font::new(14.0, 700).of(Text::Songs);
-    let mark = if s.is_explicit == Some(true) { 19.0 } else { 0.0 };
     let used = ui.g.text(&s.title, rect(tx, r.y + 6.0, room - mark, 20.0), &title, ink).0;
     if mark > 0.0 {
-        ui.explicit_mark(tx + used + 6.0, r.y + 10.0);
+        ui.draw_marks(s, ai.filter(|_| gray == 1.0), tx + used + 6.0, r.y + 10.0);
     }
     let mut ax = tx;
     if offline::has(&s.key()) {
@@ -1683,8 +1717,10 @@ fn song_row(app: &mut App, ui: &mut Ui, s: &Song, n: usize, r: Rect, place: &str
         let items = app.song_menu(s, mine.map(Into::into));
         app.show_menu(ui.mouse, items);
     }
-    if away {
+    if gray < 1.0 {
         ui.g.pop_layer();
+        // (Its mark isn't gray: it says why the rest is.)
+        ui.draw_marks(&Track::default(), ai, tx + used + 6.0 + if s.is_explicit == Some(true) { 18.0 } else { 0.0 }, r.y + 10.0);
     }
     if play {
         let all = list();

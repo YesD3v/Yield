@@ -995,12 +995,12 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
     let new = ui.glide(id("cinema title"), 0.0, 420.0);
     ui.g.push_move(moved(16.0 * new, 0.0));
     let ink = p.text.fade(1.0 - 0.8 * new);
-    let mark = s.is_explicit == Some(true);
+    let (mark, ai) = ui.marks(&s);
     let (tx, ty) = at(0.0, w + 22.0);
     let room = (w - 60.0) * k;
-    let used = ui.g.text(&s.title, rect(tx, ty, room - if mark { 26.0 } else { 0.0 }, 36.0 * k), &Font::heading(26.0 * k).of(Text::Songs), ink).0;
-    if mark {
-        ui.explicit_mark(tx + used + 9.0, ty + 17.0 * k - 4.0);
+    let used = ui.g.text(&s.title, rect(tx, ty, room - if mark > 0.0 { mark + 7.0 } else { 0.0 }, 36.0 * k), &Font::heading(26.0 * k).of(Text::Songs), ink).0;
+    if mark > 0.0 {
+        ui.draw_marks(&s, ai, tx + used + 9.0, ty + 17.0 * k - 4.0);
     }
     ui.hit(id("cinema words"), rect(tx, ty, room, 34.0 * k)); // (so they travel under the pointer, if they're long)
     crate::artists::line(app, ui, "cinema", &s, rect(tx, ty + 36.0 * k, room, 27.0 * k), 16.5 * k, 1.0 - 0.8 * new);

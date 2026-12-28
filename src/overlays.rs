@@ -281,6 +281,9 @@ fn search(app: &mut App, ui: &mut Ui) {
     let filter = app.search.filter;
     let mut all: Vec<Found> = vec![];
     let mut recent = vec![];
+    // What's made with AI isn't shown, but it's said that it's there.
+    let mut hidden = 0;
+    let keep = !app.search.ai;
     if empty {
         recent = app.set.recent_searches.clone();
         if filter < 2 {
@@ -289,13 +292,20 @@ fn search(app: &mut App, ui: &mut Ui) {
         }
     } else {
         if filter < 2 {
-            let songs = app.search.songs.clone();
+            let mut songs = app.search.songs.clone();
+            let before = songs.len();
+            songs.retain(|s| !keep || !crate::ai::hides(s));
+            hidden += before - songs.len();
             all.extend(app.search.mine.iter().map(|s| Found::Song(s.clone(), vec![s.clone()])));
             let mine: Vec<String> = app.search.mine.iter().map(|s| s.key()).collect();
             all.extend(songs.iter().filter(|s| !mine.contains(&s.key())).take(if filter == 1 { 40 } else { 8 }).map(|s| Found::Song(s.clone(), songs.clone())));
         }
         let kinds = [TileKind::Artist, TileKind::Album, TileKind::Playlist];
-        all.extend(app.search.tiles.iter().filter(|t| filter == 0 || filter > 1 && t.kind == kinds[filter as usize - 2]).map(|t| Found::Tile(t.clone())));
+        let tiles: Vec<&Tile> = app.search.tiles.iter().filter(|t| filter == 0 || filter > 1 && t.kind == kinds[filter as usize - 2]).collect();
+        let before = tiles.len();
+        let tiles: Vec<Found> = tiles.into_iter().filter(|t| !keep || !crate::ai::hides_tile(t)).map(|t| Found::Tile(t.clone())).collect();
+        hidden += before - tiles.len();
+        all.extend(tiles);
     }
     if links::parse(&app.search.edit.text).is_some() && enter {
         let text = app.search.edit.text.clone();
@@ -317,7 +327,9 @@ fn search(app: &mut App, ui: &mut Ui) {
     let label_h = if empty && !all.is_empty() { 28.0 } else { 0.0 };
     let ghosts = app.search.busy && all.is_empty();
     let none = !empty && all.is_empty() && !ghosts;
-    let content = recent_h + label_h + 16.0 + if ghosts { 240.0 } else if none { 30.0 } else { all.len() as f32 * 60.0 };
+    let hidden_h = if hidden > 0 { 44.0 } else { 0.0 };
+    let list_h = if ghosts { 240.0 } else if none { 30.0 } else { all.len() as f32 * 60.0 };
+    let content = recent_h + label_h + 16.0 + list_h + hidden_h;
     let high = (54.0 + content).min(ui.h - 34.0 - 126.0);
     let high = ui.glide(id("search h"), high, 220.0);
     let r = rect(x, 126.0, w, high);
@@ -444,7 +456,11 @@ fn search(app: &mut App, ui: &mut Ui) {
             }
         };
         let room = b.w - 70.0 - 110.0;
-        ui.g.text(&title, rect(b.x + 70.0, b.y + 11.0, room, 21.0), &Font::new(14.5, 700).of(Text::Songs), p.text);
+        let ai = match hit { Found::Song(s, _) => crate::ai::tag(s), Found::Tile(tl) => crate::ai::tag_tile(tl) };
+        let used = ui.g.text(&title, rect(b.x + 70.0, b.y + 11.0, room - if ai.is_some() { 24.5 } else { 0.0 }, 21.0), &Font::new(14.5, 700).of(Text::Songs), if ai.is_some() { p.text.fade(0.5) } else { p.text }).0;
+        if let Some(says) = ai {
+            ui.ai_mark(b.x + 76.0 + used, b.y + 15.0, says);
+        }
         ui.g.text(&sub, rect(b.x + 70.0, b.y + 32.0, room, 18.0), &Font::new(12.5, 500), p.subtle);
         ui.g.text_mid(&time, rect(b.right() - 110.0, b.y, 58.0, b.h), &Font::new(13.0, 500).right(), p.subtle);
         let mb = rect(b.right() - 40.0, b.y + 15.0, 30.0, 30.0);
@@ -469,6 +485,15 @@ fn search(app: &mut App, ui: &mut Ui) {
             }
         } else if let (Found::Song(s, _), true) = (hit, got.hover) {
             crate::yt::YT.warm(s.clone());
+        }
+    }
+    if hidden > 0 && !ghosts {
+        let b = rect(view.x + 24.0, y + list_h + if none { 6.0 } else { 4.0 }, w - 60.0, 36.0);
+        let words = if hidden == 1 { t("1 result made with AI is hidden").to_string() } else { tf("{0} results made with AI are hidden", &[&hidden]) };
+        ui.g.text(&words, rect(b.x, b.y + 9.5, b.w, 18.0), &Font::new(13.0, 500), p.subtle);
+        let at = b.x + ui.g.measure(&words, &Font::new(13.0, 500), 0.0).0 + 10.0;
+        if screens::link(ui, id("show ai"), t("Show"), rect(at, b.y + 9.5, 120.0, 18.0), 13.0) {
+            app.search.ai = true;
         }
     }
     ui.unfade();

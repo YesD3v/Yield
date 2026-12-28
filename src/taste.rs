@@ -342,6 +342,7 @@ impl Rules {
     }
     pub fn tile(&self, i: &Tile) -> bool {
         self.tiles.contains(&tile_key(i))
+            || crate::ai::hides_tile(i)
             || match i.kind {
                 TileKind::Track => i.tracks.get(i.index).is_some_and(|s| self.song(s)),
                 TileKind::Artist | TileKind::SpotArtist => self.artist(&i.title),
@@ -508,16 +509,21 @@ impl App {
     }
 
     fn drop_turned_down(&mut self) {
+        self.drop_from_picks();
+        self.drop_from_queue(&rules());
+    }
+
+    /// What was picked before somebody turned it down, or before it was known to be made with AI, goes.
+    pub fn drop_from_picks(&mut self) {
         let r = rules();
         for s in self.home.sections.iter_mut().filter(|s| s.title != "Recently played") {
             s.items.retain(|i| !r.tile(i));
             for i in s.items.iter_mut().filter(|i| i.kind == TileKind::Mix) {
-                i.tracks.retain(|s| !r.song(s));
+                i.tracks.retain(|s| !r.song(s) && !crate::ai::hides(s));
             }
         }
         self.home.sections.retain(|s| !s.items.is_empty());
         self.arrange_explore();
-        self.drop_from_queue(&r);
     }
 
     /// What share of what you play each type of music is, worked out in the background now and then.

@@ -207,10 +207,10 @@ fn player(app: &mut App, ui: &mut Ui, r: Rect) {
     let v = ui.glide(id("tray swap"), 0.0, 420.0);
     let left = c.right() + 13.0;
     let room = r.right() - left - 36.0;
-    let mark = if s.is_explicit == Some(true) { 19.0 } else { 0.0 };
+    let (mark, ai) = ui.marks(&s);
     let used = ui.g.text(&s.title, rect(left + 14.0 * v, r.y + 9.0, room - mark, 20.0), &Font::new(14.5, 700).of(Text::Songs), p.text.fade(1.0 - v)).0;
     if mark > 0.0 {
-        ui.explicit_mark(left + used + 6.0, r.y + 13.0);
+        ui.draw_marks(&s, ai, left + used + 6.0, r.y + 13.0);
     }
     ui.g.text(&s.artist, rect(left + 14.0 * v, r.y + 31.0, room, 18.0), &Font::new(12.5, 500).of(Text::Details), p.subtle.fade(1.0 - v));
     ui.hit(id("tray words"), rect(r.x, r.y, r.w - 36.0, 56.0)); // (so they travel under the pointer, if they're long)

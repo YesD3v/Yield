@@ -1462,6 +1462,38 @@ impl Ui {
         self.g.icon(&E, rect(x, y, 24.0, 24.0), 19.2, c);
     }
 
+    /// The same with "AI" in it. Under the pointer it says who says so.
+    pub fn ai_mark(&mut self, x: f32, y: f32, says: crate::ai::Says) {
+        const AI: Icon = Icon {
+            stroke: "",
+            fill: "M2.9,0 H15.1 A2.9,2.9 0 0 1 18,2.9 V9.6 A2.9,2.9 0 0 1 15.1,12.5 H2.9 A2.9,2.9 0 0 1 0,9.6 V2.9 A2.9,2.9 0 0 1 2.9,0 Z M3,9.5 L5.7,3 H7.5 L10.2,9.5 H8.55 L8.05,8.2 H5.15 L4.65,9.5 Z M5.65,6.9 H7.55 L6.6,4.45 Z M11.7,3 H13.3 V9.5 H11.7 Z",
+            mirror: false,
+            weight: 1.0,
+        };
+        let c = self.p.inactive;
+        self.g.icon(&AI, rect(x, y, 24.0, 24.0), 19.2, c);
+        let b = rect(x - 2.0, y - 3.0, 22.0, 18.5);
+        if self.inside(&b) {
+            self.tip(id(("ai mark", x.to_bits(), y.to_bits())), b, says.why());
+        }
+    }
+
+    /// Explicit, and made with AI: how much room their marks take behind a title, and the marks.
+    pub fn marks(&self, s: &crate::model::Track) -> (f32, Option<crate::ai::Says>) {
+        let ai = crate::ai::tag(s);
+        (if s.is_explicit == Some(true) { 19.0 } else { 0.0 } + if ai.is_some() { 24.5 } else { 0.0 }, ai)
+    }
+
+    pub fn draw_marks(&mut self, s: &crate::model::Track, ai: Option<crate::ai::Says>, mut x: f32, y: f32) {
+        if s.is_explicit == Some(true) {
+            self.explicit_mark(x, y);
+            x += 18.0;
+        }
+        if let Some(says) = ai {
+            self.ai_mark(x, y, says);
+        }
+    }
+
     pub fn note(&mut self, r: Rect, radius: f32, size: f32) {
         // Only light and shadow of what's under it, so it fits any page's color.
         let ink = self.p.text;

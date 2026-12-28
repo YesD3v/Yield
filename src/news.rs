@@ -18,7 +18,13 @@ struct News {
     fixed: &'static [&'static str],
 }
 
-const ALL: [News; 7] = [
+const ALL: [News; 8] = [
+    News {
+        version: "2026.12.28",
+        added: &["AI music stays out of Search, Explore, Home, mixes and radio, if you want", "An AI tag for songs in your playlists, albums and library"],
+        changes: &[],
+        fixed: &[],
+    },
     News {
         version: "2026.12.27.3",
         added: &[],

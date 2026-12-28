@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::Mutex;
 
-/// Code, name, texts.
-pub const LANGUAGES: [(&str, &str, &str); 6] = [
+/// Code, name, texts. (Static, not const: that would put all of them in the program once for each place they're used.)
+pub static LANGUAGES: [(&str, &str, &str); 6] = [
     ("en", "English", "{}"),
     ("de", "Deutsch", include_str!("../languages/de.json")),
     ("es", "Español", include_str!("../languages/es.json")),

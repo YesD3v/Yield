@@ -228,7 +228,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
         }
         let x = c.right() + 14.0 * k;
         let room = (left - 120.0 * k).min(260.0 * k);
-        let mark = if s.is_explicit == Some(true) { 19.0 } else { 0.0 };
+        let (mark, ai) = ui.marks(&s);
         // A new song's words come in from the side.
         let key = id(("bar words", s.key()));
         let fresh = ui.glide(id("bar song"), (key % 9973) as f32, 1.0) != (key % 9973) as f32;
@@ -249,7 +249,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
             app.open_album(&s);
         }
         if mark > 0.0 {
-            ui.explicit_mark(tb.x + tw + 6.0, tb.y + line / 2.0 - 6.5);
+            ui.draw_marks(&s, ai, tb.x + tw + 6.0, tb.y + line / 2.0 - 6.5);
         }
         // Everyone on it, with their photos.
         let aw = crate::artists::line(app, ui, "bar", &s, rect(x + 14.0 * v, mid + 2.0 * words, room, line), 12.0 * words, 1.0 - v);

@@ -33,6 +33,10 @@ Yield includes open-source components that stay under their own licenses, listed
 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) (Windows) and
 [THIRD-PARTY-NOTICES-LINUX.txt](THIRD-PARTY-NOTICES-LINUX.txt) (Linux).
 
+The list of artists who are said to make music with AI (`assets/ai-artists.json`) comes from [Soul Over AI](https://souloverai.com)
+and is under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Only their channels on YouTube Music were taken from it.
+Yield uses it only if you switch it on.
+
 Yield is an independent project. It is not affiliated with, endorsed by or sponsored by Spotify, YouTube,
 Google, Discord, NetEase, LRCLIB, Microsoft or any other company. Their names and trademarks belong to
 them and are used only to say what Yield works with.

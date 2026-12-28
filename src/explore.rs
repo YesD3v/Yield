@@ -233,7 +233,7 @@ impl App {
         data.albums.retain(|a| !not.style(a.style.as_deref()) && !not.tile(&a.tile(100, false)));
         data.artists.retain(|a| !not.tile(a));
         data.moods.retain(|a| !not.tile(a));
-        self.explore.hot.retain(|s| !not.song(s));
+        self.explore.hot.retain(|s| !not.song(s) && !crate::ai::hides(s));
         let mut plays: HashMap<String, f64> = HashMap::new();
         for l in self.listening.iter().take(600) {
             for a in l.artist.split(',') {

@@ -761,6 +761,8 @@ pub struct Search {
     /// Where the arrow keys went, and the picture of the best match (the background takes its colors).
     pub pick: Option<usize>,
     pub back: Option<String>,
+    /// What's made with AI is wanted this time, though it's usually hidden.
+    pub ai: bool,
 }
 
 #[derive(Default)]
@@ -1099,6 +1101,7 @@ impl App {
         crate::lang::set(&set.language);
         let player = Arc::new(Player::new(|e| post(move |app| app.on_audio(e))));
         let liked: Vec<Song> = store::load("liked.json");
+        crate::ai::wants(&set.taste);
         let mut app = App {
             images: Images::default(),
             player,
@@ -1324,6 +1327,7 @@ impl App {
     }
 
     pub fn save_settings(&mut self) {
+        crate::ai::wants(&self.set.taste);
         self.dirty_settings.get_or_insert(Instant::now());
     }
 
@@ -2330,6 +2334,7 @@ impl App {
         let q = self.search.edit.text.trim().to_lowercase();
         self.search.mine = if q.is_empty() { vec![] } else { self.every_song().into_iter().filter(|s| q.split_whitespace().all(|w| format!("{} {} {}", s.title, s.artist, s.album).to_lowercase().contains(w))).take(6).collect() };
         self.search.since = Some(Instant::now());
+        self.search.ai = false;
         if q.is_empty() {
             (self.search.songs, self.search.tiles, self.search.busy) = (vec![], vec![], false);
             self.search.asked.clear();
@@ -2349,6 +2354,8 @@ impl App {
             if app.search.number == number {
                 app.search.busy = false;
                 app.search.songs = found.unwrap_or_default();
+                // (The first ones come first: the last one asked for is.)
+                app.search.songs.iter().take(12).rev().for_each(|s| crate::ai::look(s));
                 if let Some(s) = app.search.songs.first() {
                     YT.warm(s.clone());
                 }
@@ -2510,6 +2517,9 @@ impl App {
     }
 
     fn queue_changed(&mut self) {
+        // What Yield picked and plays soon is looked up, so that it can still leave.
+        let soon: Vec<usize> = self.order.iter().skip((self.order_pos + 1).max(0) as usize).take(4).copied().collect();
+        soon.into_iter().filter_map(|i| self.context.get(i)).for_each(|s| crate::ai::look(s));
         self.dirty_session.get_or_insert(Instant::now());
         self.prepare_next();
     }
@@ -2580,7 +2590,7 @@ impl App {
         }
         let rest = self.order.split_off(ahead);
         let n = rest.len();
-        let stay: Vec<usize> = rest.into_iter().filter(|i| *i < self.picked_from && !self.is_pick(&self.context[*i]) || !r.song(&self.context[*i])).collect();
+        let stay: Vec<usize> = rest.into_iter().filter(|i| *i < self.picked_from && !self.is_pick(&self.context[*i]) || !r.song(&self.context[*i]) && !crate::ai::hides(&self.context[*i])).collect();
         let fewer = stay.len() != n;
         self.order.extend(stay);
         if fewer {
@@ -3666,6 +3676,10 @@ impl App {
             add(&icons::HELP, "Wrong song?", |a, s| a.find_others(&s));
         }
         out.extend(self.not_song(s));
+        if crate::ai::says(s).is_some() {
+            let s = s.clone();
+            out.push(Item::Do(&icons::REMOVE, t("Remove the AI tag").into(), Box::new(move |a| a.not_ai(&s))));
+        }
         if let Some(id) = songs {
             let s = s.clone();
             out.push(Item::Line);

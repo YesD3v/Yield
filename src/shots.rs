@@ -233,6 +233,17 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
             // Fonts: files to bring, one of the quick ones to be asked about, and to download.
             "font" => app.take_fonts(with.split(';').map(Into::into).collect()),
             "fontask" => app.font_ask = with.parse().ok(),
+            // ai=1;3: these songs of the page (or of what was found) are made with AI.
+            "ai" => {
+                let from = if app.search.songs.is_empty() { if app.open.page.songs.is_empty() { app.every_song() } else { app.open.page.songs.clone() } } else { app.search.songs.clone() };
+                with.split(';').filter_map(|n| from.get(n.parse::<usize>().ok()?)).for_each(|s| crate::ai::pretend(s));
+                app.ai_found();
+            }
+            // aialbum=Name: all saved songs from it.
+            "aialbum" => {
+                app.every_song().iter().filter(|s| s.album == with).for_each(|s| crate::ai::pretend(s));
+                app.ai_found();
+            }
             "fontdrop" => app.drop_font(with),
             "fontget" => app.download_font(with.parse().unwrap_or(0)),
             "icon" => {

@@ -42,7 +42,7 @@ const PAGES: [Page; 19] = [
 const GROUPS: [&str; 4] = ["Player", "Interface", "Music", "Application"];
 
 /// What the search finds: (page, name, other words for it).
-const FINDS: [(&str, &str, &str); 68] = [
+const FINDS: [(&str, &str, &str); 69] = [
     ("you", "Your listening", "stats top artists songs hours played wrapped styles favorite album"),
     ("playback", "Speed", "faster slower tempo"),
     ("playback", "Slowed, nightcore", "reverb style edit sped up"),
@@ -97,6 +97,7 @@ const FINDS: [(&str, &str, &str); 68] = [
     ("taste", "How far it looks", "algorithm similar artists reach"),
     ("taste", "Songs in a mix", "length size daily"),
     ("taste", "Explicit songs", "clean swearing"),
+    ("taste", "AI music", "artificial intelligence generated suno udio label tag gray hide filter block"),
     ("taste", "Types of music", "genre style hip-hop rock pop more less never"),
     ("taste", "Not interested", "hidden blocked artist album song reset undo"),
     ("taste", "New music from artists you follow", "releases album single notification bell alert"),
@@ -1806,11 +1807,23 @@ fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     hit |= r.slide(ui, &icons::PLAYLIST, "Songs in a mix", "", &mut n, (15.0, 100.0, 5.0), |v| tf("{0} songs", &[&(v as usize)]));
     s.mix_length = n as usize;
     hit |= r.switch(ui, &icons::NOTE, "Explicit songs", "Off keeps them out of mixes, radio and Explore", &mut s.explicit);
+    r.label(ui, "AI music");
+    r.card(ui);
+    let mut ai = r.switch(ui, &icons::NOT_INTERESTED, "Hide AI music", "Keeps it out of Search, Explore, Home, mixes and radio", &mut s.ai_hide);
+    ai |= r.switch(ui, &icons::NOTE, "Show the AI tag", "Songs made with AI are gray in your playlists, albums and library", &mut s.ai_tag);
+    ai |= r.switch(ui, &icons::HELP, "Artists from a list too", "People keep it by hand. It can be wrong", &mut s.ai_list);
+    r.line(ui, 16.0);
+    r.words(ui, t("Yield doesn't guess: it asks YouTube whether a song has its AI label. YouTube hasn't come to every song yet, so some are missing."), 21.0, 11.0, p.subtle);
+    r.y += 8.0;
+    hit |= ai;
     if hit {
         app.set.taste = s.clone();
         app.taste_changed = Some(std::time::Instant::now());
         app.save_settings();
         hit = false;
+    }
+    if ai {
+        app.ai_changed();
     }
     styles(app, ui, r);
     turned_down(app, ui, r);
