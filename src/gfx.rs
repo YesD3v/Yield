@@ -1231,8 +1231,15 @@ impl Gfx {
             return self.put(Op::Words(l, (x, y), Paint::Plain(if part <= 0.0 { dim } else { lit }), false));
         }
         let soft = (f.size * 0.55).min(l.w.max(8.0));
-        let edge = x - soft + (l.w + soft) * part;
-        if let Some(p) = self.gradient((edge, 0.0), (edge + soft, 0.0), &[(0.0, lit), (1.0, dim)]) {
+        // A word that runs right to left is sung from its right, without the space after it.
+        let right = runs_right(text);
+        let wide = if right && text.trim_end().len() != text.len() { self.measure(text.trim_end(), f, 0.0).0 } else { l.w };
+        let (edge, stops) = if right {
+            (x + wide * (1.0 - part) - soft, [(0.0, dim), (1.0, lit)])
+        } else {
+            (x - soft + (l.w + soft) * part, [(0.0, lit), (1.0, dim)])
+        };
+        if let Some(p) = self.gradient((edge, 0.0), (edge + soft, 0.0), &stops) {
             self.put(Op::Words(l, (x, y), p, false));
         }
     }

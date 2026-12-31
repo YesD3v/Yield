@@ -206,6 +206,22 @@ impl Font {
     }
 }
 
+/// Which way a letter runs: right to left, left to right, or neither when it has no way of its own (a mark, a number).
+pub fn way(c: char) -> Option<bool> {
+    match c {
+        '\u{202E}' | '\u{2067}' => Some(true),
+        '\u{202D}' | '\u{2066}' => Some(false),
+        _ if matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x1E900..=0x1E95F) => Some(true),
+        _ if c.is_alphabetic() => Some(false),
+        _ => None,
+    }
+}
+
+/// Which way a word runs, from its first letter that has a way. A word with neither runs left to right.
+pub fn runs_right(text: &str) -> bool {
+    text.chars().find_map(way).unwrap_or(false)
+}
+
 /// Pixels on their way there (blue, green, red, alpha; alpha multiplied in).
 #[derive(Default)]
 pub struct Pixels {

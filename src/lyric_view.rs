@@ -118,37 +118,111 @@ pub fn flow(ui: &mut Ui, words: &[crate::lyrics::Word], f: &Font, w: f32, center
         let wide = ui.g.measure(&w.text, f, 0.0).0;
         (wide, if bare.len() == w.text.len() { wide } else { ui.g.measure(bare, f, 0.0).0 })
     }).collect();
-    let mut out: Vec<(f32, f32)> = Vec::with_capacity(words.len());
-    let (mut x, mut y, mut first, mut row) = (0.0f32, 0.0f32, 0, 0.0f32);
+    place(words, &sizes, w, centered, high)
+}
+
+/// The way each word runs, as it's read, and the line's own way (set by its first word that has one). A word with
+/// no way of its own (numbers, marks) takes the way around it: the same on both sides where there are both,
+/// else the way before it, else after it.
+fn ways(words: &[crate::lyrics::Word]) -> (Vec<bool>, bool) {
+    let strong: Vec<Option<bool>> = words.iter().map(|w| w.text.chars().find_map(way)).collect();
+    let own = strong.iter().flatten().next().copied().unwrap_or(false);
+    let mut out = Vec::with_capacity(words.len());
+    for i in 0..words.len() {
+        out.push(match strong[i] {
+            Some(s) => s,
+            None => {
+                let before = (0..i).rev().find_map(|j| strong[j]);
+                let after = (i + 1..words.len()).find_map(|j| strong[j]);
+                match (before, after) {
+                    (Some(a), Some(b)) if a == b => a,
+                    (Some(a), _) => a,
+                    (_, Some(b)) => b,
+                    _ => own,
+                }
+            }
+        });
+    }
+    (out, own)
+}
+
+/// Placing words of `sizes` (each with the space after it, and without) in rows no wider than `w`, `high` each.
+/// Words are kept as they're read, so a line that runs right to left starts at `w`: in each row the runs of words
+/// that run the same way stand backwards, and a right-to-left run has its words backwards wherever it stands.
+fn place(words: &[crate::lyrics::Word], sizes: &[(f32, f32)], w: f32, centered: bool, high: f32) -> (Vec<(f32, f32)>, f32) {
+    let (dirs, rtl) = ways(words);
+    let bare = |i: usize| sizes[i].1;
+    let space = |i: usize| sizes[i].0 - sizes[i].1;
+    let wide = |a: usize, b: usize| sizes[a..b - 1].iter().map(|s| s.0).sum::<f32>() + sizes[b - 1].1;
+
+    // Syllables without a space between them stay together, if they fit in a row.
+    let mut atoms: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
     while i < words.len() {
-        // Syllables without a space between them stay together, if they fit in a row.
         let mut end = i + 1;
         while end < words.len() && !words[end - 1].text.ends_with(' ') && !words[end].row {
             end += 1;
         }
-        let bare = |a: usize, b: usize| sizes[a..b - 1].iter().map(|s| s.0).sum::<f32>() + sizes[b - 1].1;
-        let step = if bare(i, end) > w { 1 } else { end - i };
+        let step = if wide(i, end) > w { 1 } else { end - i };
         for a in (i..end).step_by(step) {
-            let wide = bare(a, a + step);
-            if x > 0.0 && (x + wide > w || a == i && words[i].row) {
-                if centered {
-                    out[first..].iter_mut().for_each(|p| p.0 += ((w - row) / 2.0).max(0.0));
-                }
-                (x, y, first) = (0.0, y + high, out.len());
-            }
-            row = x + wide;
-            for s in &sizes[a..a + step] {
-                out.push((x, y));
-                x += s.0;
-            }
+            atoms.push((a, a + step));
         }
         i = end;
     }
-    if centered {
-        out[first..].iter_mut().for_each(|p| p.0 += ((w - row) / 2.0).max(0.0));
+
+    // The atoms in rows, as they're read.
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut row: Vec<usize> = Vec::new();
+    let mut cursor = 0.0;
+    for (a, b) in atoms {
+        if cursor > 0.0 && (cursor + wide(a, b) > w || words[a].row) {
+            rows.push(std::mem::take(&mut row));
+            cursor = 0.0;
+        }
+        row.extend(a..b);
+        cursor += wide(a, b) + space(b - 1);
     }
-    (out, y + high)
+    if !row.is_empty() {
+        rows.push(row);
+    }
+
+    let mut out: Vec<(f32, f32)> = vec![(0.0, 0.0); words.len()];
+    for (n, row) in rows.iter().enumerate() {
+        let y = n as f32 * high;
+        let all: f32 = row.iter().map(|&i| bare(i)).sum::<f32>() + row[..row.len() - 1].iter().map(|&i| space(i)).sum::<f32>();
+        let start = if centered { ((w - all) / 2.0).max(0.0) } else if rtl { (w - all).max(0.0) } else { 0.0 };
+        // Runs running the same way, as they're read: seen, a right-to-left line has them backwards.
+        let mut runs: Vec<(bool, Vec<usize>)> = Vec::new();
+        for &i in row {
+            if runs.last().is_some_and(|(d, _)| *d == dirs[i]) {
+                runs.last_mut().unwrap().1.push(i);
+            } else {
+                runs.push((dirs[i], vec![i]));
+            }
+        }
+        if rtl {
+            runs.reverse();
+        }
+        let mut order: Vec<usize> = Vec::with_capacity(row.len());
+        for (d, idx) in &runs {
+            if *d {
+                order.extend(idx.iter().rev().copied());
+            } else {
+                order.extend(idx.iter().copied());
+            }
+        }
+        // As they're seen, left to right: the space between two words is the earlier one's, read either way.
+        let (mut x, mut seen) = (start, None::<usize>);
+        for i in order {
+            if let Some(p) = seen {
+                x += space(p.min(i));
+            }
+            out[i] = (x, y);
+            x += bare(i);
+            seen = Some(i);
+        }
+    }
+    (out, if rows.is_empty() { high } else { rows.len() as f32 * high })
 }
 
 impl LyricView {
@@ -1027,5 +1101,87 @@ pub fn about(app: &App) -> String {
     match app.lyrics.get(app.lyrics_pick) {
         Some(l) => tf("From {0}", &[&l.from]),
         None => t("Nothing is playing").into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lyrics::Word;
+
+    /// A word and its size: how wide it looks without its space, and the space after it.
+    fn word(text: &str, bare: f32, space: f32) -> (Word, (f32, f32)) {
+        (Word { text: text.into(), ..Default::default() }, (bare + space, bare))
+    }
+
+    fn laid(list: Vec<(Word, (f32, f32))>, w: f32, centered: bool) -> (Vec<(f32, f32)>, f32) {
+        let (words, sizes): (Vec<_>, Vec<_>) = list.into_iter().unzip();
+        place(&words, &sizes, w, centered, 10.0)
+    }
+
+    #[test]
+    fn which_way_letters_run() {
+        assert_eq!(way('a'), Some(false));
+        assert_eq!(way('ح'), Some(true));
+        assert_eq!(way('5'), None);
+        assert_eq!(way('\u{202E}'), Some(true));
+        assert!(!runs_right("hello"));
+        assert!(runs_right("مرحبا"));
+        assert!(!runs_right("2024"));
+    }
+
+    #[test]
+    fn left_to_right_stays_as_it_was() {
+        let (at, high) = laid(vec![word("one ", 10.0, 5.0), word("two ", 10.0, 5.0), word("three", 10.0, 0.0)], 1000.0, false);
+        assert_eq!(at, [(0.0, 0.0), (15.0, 0.0), (30.0, 0.0)]);
+        assert_eq!(high, 10.0);
+        // In the middle, and nothing at all.
+        let (at, _) = laid(vec![word("one ", 10.0, 5.0), word("two", 10.0, 0.0)], 105.0, true);
+        assert_eq!(at, [(40.0, 0.0), (55.0, 0.0)]);
+        assert_eq!(laid(vec![], 100.0, false), (vec![], 10.0));
+        // Syllables without a space stay together, and a word that begins a row does.
+        let (at, high) = laid(vec![word("hel", 10.0, 0.0), word("lo ", 10.0, 5.0), word("you", 10.0, 0.0)], 1000.0, false);
+        assert_eq!((at, high), (vec![(0.0, 0.0), (10.0, 0.0), (25.0, 0.0)], 10.0));
+        let (mut next, size) = word("next ", 10.0, 5.0);
+        next.row = true;
+        let (at, high) = laid(vec![word("one ", 10.0, 5.0), (next, size), word("three", 10.0, 0.0)], 1000.0, false);
+        assert_eq!((at, high), (vec![(0.0, 0.0), (0.0, 10.0), (15.0, 10.0)], 20.0));
+    }
+
+    #[test]
+    fn arabic_reads_from_the_right() {
+        // As read: الحنون والقلب روحي. Seen: the first word stands at the right, the row ends at the edge.
+        let list = vec![word("الحنون ", 20.0, 5.0), word("والقلب ", 30.0, 5.0), word("روحي", 10.0, 0.0)];
+        let (at, high) = laid(list.clone(), 100.0, false);
+        assert_eq!(at, [(80.0, 0.0), (45.0, 0.0), (30.0, 0.0)]);
+        assert_eq!(high, 10.0);
+        assert!(at[0].0 > at[2].0);
+        // In the middle, the row is still read the same way.
+        let (at, _) = laid(list, 100.0, true);
+        assert_eq!(at, [(65.0, 0.0), (30.0, 0.0), (15.0, 0.0)]);
+    }
+
+    #[test]
+    fn arabic_wraps_from_the_right() {
+        // Two to a row: the row that starts the line is on top, and each row begins at the right.
+        let (at, high) = laid(vec![word("واحد ", 20.0, 5.0), word("اثنان ", 20.0, 5.0), word("ثلاثة ", 20.0, 5.0), word("أربعة", 20.0, 0.0)], 50.0, false);
+        assert_eq!(at, [(30.0, 0.0), (5.0, 0.0), (30.0, 10.0), (5.0, 10.0)]);
+        assert_eq!(high, 20.0);
+    }
+
+    #[test]
+    fn words_of_the_other_way_keep_their_order() {
+        // English inside Arabic: as read, قلت hello world اليوم; seen, اليوم then hello world in their order, then قلت.
+        let (at, _) = laid(vec![word("قلت ", 20.0, 5.0), word("hello ", 10.0, 5.0), word("world ", 10.0, 5.0), word("اليوم", 20.0, 0.0)], 75.0, false);
+        assert_eq!(at, [(55.0, 0.0), (25.0, 0.0), (40.0, 0.0), (0.0, 0.0)]);
+        assert!(at[1].0 < at[2].0);
+        // Arabic inside English: as read, say مرحبا بالعالم now; the Arabic pair stands backwards between them.
+        let (at, _) = laid(vec![word("say ", 10.0, 5.0), word("مرحبا ", 20.0, 5.0), word("بالعالم ", 20.0, 5.0), word("now", 10.0, 0.0)], 1000.0, false);
+        assert_eq!(at, [(0.0, 0.0), (40.0, 0.0), (15.0, 0.0), (65.0, 0.0)]);
+        // A number has no way of its own and takes the line's. A line of numbers alone runs left to right.
+        let (at, _) = laid(vec![word("أغنية ", 20.0, 5.0), word("2024 ", 20.0, 5.0), word("حلوة", 20.0, 0.0)], 70.0, false);
+        assert_eq!(at, [(50.0, 0.0), (25.0, 0.0), (0.0, 0.0)]);
+        let (at, _) = laid(vec![word("2024 ", 20.0, 5.0), word("2025", 20.0, 0.0)], 1000.0, false);
+        assert_eq!(at, [(0.0, 0.0), (25.0, 0.0)]);
     }
 }
