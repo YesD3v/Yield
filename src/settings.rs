@@ -3,7 +3,7 @@
 
 //! Settings: the pages on the left, and a page's settings in cards.
 
-use crate::app::{App, ColorTheme, EqCurve, Item, Overlay, Settings};
+use crate::app::{App, ColorTheme, Item, Overlay, Settings};
 use crate::gfx::*;
 use crate::icons::{self, Icon};
 use crate::lang::{SAME, LANGUAGES, t, tf};
@@ -18,7 +18,7 @@ const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
 #[cfg(not(windows))]
 const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES-LINUX.txt");
 
-const PAGES: [Page; 19] = [
+const PAGES: [Page; 21] = [
     ("you", "You", "", &icons::ARTIST, 9),
     ("playback", "Playback", "How songs sound and how fast they go.", &icons::PLAY, 0),
     ("equalizer", "Equalizer", "Shape the sound, or pick a curve that's ready.", &icons::EQUALIZER, 0),
@@ -36,13 +36,15 @@ const PAGES: [Page; 19] = [
     ("local", "Your files", "Play music you already have on this PC.", &icons::FOLDER, 2),
     ("import", "Import", "Bring in a playlist, album or song: copy its share link in another app and paste it here.", &icons::LINK, 2),
     ("discord", "Discord", "Let friends see what you're listening to.", &icons::DISCORD, 2),
+    ("carry", "Your data", "Take your library, history and settings to another device, or keep them in a file.", &icons::CARRY, 3),
+    ("connection", "Connection", "How Yield reaches YouTube and everybody else.", &icons::GLOBE, 3),
     ("storage", "Storage", "What Yield keeps on this PC.", &icons::STORAGE, 3),
     ("about", "About", "Your version, updates, and what Yield is made of.", &icons::ABOUT, 3),
 ];
 const GROUPS: [&str; 4] = ["Player", "Interface", "Music", "Application"];
 
 /// What the search finds: (page, name, other words for it).
-const FINDS: [(&str, &str, &str); 69] = [
+const FINDS: [(&str, &str, &str); 80] = [
     ("you", "Your listening", "stats top artists songs hours played wrapped styles favorite album"),
     ("playback", "Speed", "faster slower tempo"),
     ("playback", "Slowed, nightcore", "reverb style edit sped up"),
@@ -54,9 +56,12 @@ const FINDS: [(&str, &str, &str); 69] = [
     ("playback", "Pause when headphones are unplugged", "disconnect resume bluetooth"),
     ("playback", "8D audio", "spatial surround headphones orbit circle"),
     ("playback", "Music quality", "opus aac data saver bitrate kbps"),
+    ("playback", "Lossless", "flac alac wav hi-res hifi quality bit perfect own files"),
     ("playback", "What a double-click does", "click play next queue"),
     ("about", "Updates", "update newer version check automatic download"),
     ("equalizer", "Equalizer", "eq bass treble bands presets boost"),
+    ("equalizer", "Bass booster", "low deep subwoofer boost more"),
+    ("playback", "Effects", "underwater next door mall rain vinyl record cassette radio lofi karaoke concert muffled"),
     ("equalizer", "Save a curve", "own preset custom equalizer"),
     ("lyrics", "Lyrics timing", "sync offset delay early late sooner later nudge"),
     ("lyrics", "Where lyrics come from", "source netease lrclib youtube music wrong switch"),
@@ -74,6 +79,10 @@ const FINDS: [(&str, &str, &str); 69] = [
     ("appearance", "Language", "english français español português deutsch italiano translate"),
     ("appearance", "Look", "halftone liquid glass theme style"),
     ("appearance", "Color theme", "dynamic album cover accent custom preset background"),
+    ("appearance", "Liquid glass settings", "frost frosted blur depth refraction edge light dark transparent corners radius"),
+    ("appearance", "Colors from the cover", "vivid bright dark colorful saturation album dynamic background accent"),
+    ("bar", "Play button circle", "pause button size ratio background white"),
+    ("storage", "Cover and page cache", "cache memory disk limit clear"),
     ("appearance", "Tint, brightness and motion", "background fps frame rate darker"),
     ("sidebar", "Sidebar buttons", "order move reorder hide remove home library explore search open close"),
     ("sidebar", "Sidebar size", "width closed collapsed narrow wide names"),
@@ -86,7 +95,7 @@ const FINDS: [(&str, &str, &str); 69] = [
     ("icons", "Buttons at the bottom right", "icons lyrics queue cinema miniplayer speed effects sound volume size color thickness player"),
     ("icons", "Yield's logo", "icon mark top left corner color gradient monochrome fade direction outline pixels dots cover"),
     ("fonts", "Your fonts", "font typeface letters own import ttf otf download google typography"),
-    ("fonts", "Every kind of text", "font size thickness bold bigger smaller text titles sidebar songs artists lyrics player covers miniplayer"),
+    ("fonts", "Fonts by type of text", "font size thickness bold bigger smaller text titles sidebar songs artists lyrics player covers miniplayer"),
     ("covers", "Mix covers", "photo full dotted dynamic color background custom own picture name text"),
     ("covers", "Playlist covers", "presets waves dotted dynamic color name text own library"),
     ("covers", "Genre cards", "dotted dynamic color background icons names text explore"),
@@ -94,14 +103,14 @@ const FINDS: [(&str, &str, &str); 69] = [
     ("config", "Configs", "import export share save load settings profile preset json backup yesdev"),
     ("taste", "Familiar or new", "algorithm recommendations discover mix known fresh taste"),
     ("taste", "Hits or deep cuts", "algorithm popular underground"),
-    ("taste", "How far it looks", "algorithm similar artists reach"),
+    ("taste", "Discovery range", "algorithm similar artists reach"),
     ("taste", "Songs in a mix", "length size daily"),
     ("taste", "Explicit songs", "clean swearing"),
     ("taste", "AI music", "artificial intelligence generated suno udio label tag gray hide filter block"),
     ("taste", "Types of music", "genre style hip-hop rock pop more less never"),
     ("taste", "Not interested", "hidden blocked artist album song reset undo"),
     ("taste", "New music from artists you follow", "releases album single notification bell alert"),
-    ("taste", "Learns from", "history skips liked playlists data"),
+    ("taste", "Recommendations are based on", "history skips liked playlists data"),
     ("taste", "Rows on Home", "hide show mixes releases recently played"),
     ("taste", "Charts", "country explore"),
     ("taste", "Keep playing", "autoplay queue ends radio"),
@@ -109,6 +118,10 @@ const FINDS: [(&str, &str, &str); 69] = [
     ("local", "Your own music", "local files folder mp3 flac add songs"),
     ("import", "Import a playlist", "spotify apple music youtube soundcloud deezer link"),
     ("discord", "Discord status", "rich presence rpc buttons album pause name"),
+    ("carry", "Send everything to another device", "move transfer sync phone pc computer wifi airdrop localsend new device share data library"),
+    ("carry", "Everything as a file", "export import backup restore json data library history playlists liked songs save"),
+    ("connection", "Proxy", "socks5 http network internet youtube blocked country through address port password"),
+    ("connection", "With a VPN", "warp cloudflare one client split tunneling sign in network blocked"),
     ("storage", "Download lyrics too", "offline words songs keep"),
     ("storage", "Downloaded songs", "offline download saved folder remove mode cache"),
     ("about", "Stats for nerds", "bitrate codec numbers debug info version license log errors"),
@@ -128,6 +141,8 @@ pub struct Rows {
     rows: usize,
     n: usize,
     off: bool,
+    /// The next one is marked: it takes more of the PC.
+    heavy: bool,
     /// For how long the page has been open, and whether it came from further up in the list.
     since: (f64, bool),
     rising: bool,
@@ -139,6 +154,15 @@ pub struct Rows {
     parts: Vec<(&'static str, f32)>,
     /// What rows that are there more than once belong to.
     within: u8,
+    /// What the page's sections are called, and where they start.
+    heads: Vec<(String, f32)>,
+}
+
+/// The sections of a page as they were the last time it was drawn, for the list next to it.
+#[derive(Default)]
+pub struct Heads {
+    page: &'static str,
+    all: Vec<(String, f32)>,
 }
 
 const VALUE: f32 = 70.0;
@@ -245,6 +269,7 @@ impl Rows {
 
     pub fn label(&mut self, ui: &mut Ui, text: &str) -> f32 {
         self.end(ui);
+        self.heads.push((t(text).to_string(), self.y));
         self.rise(ui);
         let c = ui.p.subtle;
         ui.g.text(t(text), rect(self.x + 4.0, self.y + 5.0, self.w, 18.0), &Font::new(13.0, 600), c);
@@ -268,7 +293,7 @@ impl Rows {
         self.rows = 0;
     }
 
-    fn end(&mut self, ui: &mut Ui) {
+    pub fn end(&mut self, ui: &mut Ui) {
         self.settle(ui);
         self.close(ui);
         self.rise(ui);
@@ -298,11 +323,17 @@ impl Rows {
         self.rows += 1;
         let p = ui.p;
         let o = if self.off { 0.42 } else { 1.0 };
-        let (tx, tw) = (self.x + 69.0, self.w - 90.0 - 24.0 - room);
-        let f = Font { line: 17.0, ..Font::new(12.5, 500) }.wrap(0);
+        let (tx, all) = (self.x + 69.0, self.w - 90.0 - 24.0);
+        let (f, bold) = (Font { line: 17.0, ..Font::new(12.5, 500) }.wrap(0), Font::new(14.0, 700));
+        // A control so wide that the words don't fit next to it, or only as a tall thin column, gets a line of its own under them.
+        // (Words are longer in some languages.)
+        let thin = |ui: &mut Ui| !about.is_empty() && (all - room < 90.0 || ui.g.measure(t(about), &f, all - room).1 > 4.5 * f.line);
+        let under = room >= 60.0 && (ui.g.measure(t(title), &bold, 0.0).0 > all - room || thin(ui));
+        let tw = if under { all } else { all - room };
         let ah = if about.is_empty() { 0.0 } else { 2.0 + ui.g.measure(t(about), &f, tw).1 };
-        let h = (19.0 + ah).max(38.0) + 24.0;
-        let mid = self.y + h / 2.0;
+        let words = (19.0 + ah).max(38.0) + 24.0;
+        let h = words + if under { 48.0 } else { 0.0 };
+        let mid = self.y + words / 2.0;
         let b = rect(self.x + 19.0, mid - 18.0, 36.0, 36.0);
         // (Without an icon a picture goes there, in a shape of its own.)
         if *icon != icons::NOTHING {
@@ -310,18 +341,27 @@ impl Rows {
             ui.g.icon(icon, b, 14.0, p.accent.fade(o));
         }
         let top = mid - (19.0 + ah) / 2.0;
-        ui.g.text(t(title), rect(tx, top, tw + room * f32::from(u8::from(room < 60.0)), 20.0), &Font::new(14.0, 700), p.text.fade(o));
+        let wide = ui.g.text(t(title), rect(tx, top, tw + room * f32::from(u8::from(room < 60.0)), 20.0), &bold, p.text.fade(o)).0;
+        if std::mem::take(&mut self.heavy) {
+            ui.heavy(tx + wide + 9.0, top + 9.5, o);
+        }
         if !about.is_empty() {
             ui.g.text(t(about), rect(tx, top + 21.0, tw, ah), &f, p.subtle.fade(o));
         }
         self.y += h;
-        (self.x + self.w - 21.0, mid)
+        if under { (tx + room, self.y - 32.0) } else { (self.x + self.w - 21.0, mid) }
     }
 
     /// The next row can't be used unless `on`.
     pub fn only(&mut self, ui: &mut Ui, on: bool) -> &mut Self {
         self.off = !on;
         ui.off = !on || self.shut;
+        self
+    }
+
+    /// The next setting takes more of the PC, and says so.
+    pub fn heavy(&mut self) -> &mut Self {
+        self.heavy = true;
         self
     }
 
@@ -690,8 +730,8 @@ pub fn segments(ui: &mut Ui, k: Id, x: f32, y: f32, at: &mut String, all: &[(&st
 // ---------------------------------------------------------------- the window
 
 pub fn draw(app: &mut App, ui: &mut Ui) {
-    let r = rect(40.0, 52.0, ui.w - 80.0, ui.h - 92.0);
-    let r = rect(0.0, 0.0, ui.w, ui.h).center(r.w.min(960.0), r.h.min(690.0));
+    // (Where there's room, what the settings do is seen next to them.)
+    let r = rect(0.0, 0.0, ui.w, ui.h).center((ui.w * 0.89).min(1140.0), (ui.h * 0.84).min(720.0));
     let r = crate::bar::make_room(app, ui, r);
     frame(ui, r);
     let p = ui.p;
@@ -733,6 +773,11 @@ fn settings_page(app: &mut App, ui: &mut Ui, view: Rect) {
     let page = &PAGES[at];
     let since = ui.since(id("settings page"), at as u64);
     let mut top = view.y;
+    // A column on the right for the preview and the page's sections, so the settings have all of the height.
+    let column = if view.w >= 880.0 { (view.w - 652.0).clamp(272.0, 400.0) } else { 0.0 };
+    let beside = if column > 0.0 { previews::high_beside(page.0, column) } else { 0.0 };
+    let known = app.heads.page == page.0 && app.heads.all.len() > 2;
+    let column = if beside > 0.0 || known && page.0 != "you" { column } else { 0.0 };
     if !page.2.is_empty() {
         let mut head = rows(page.0, view, 0.0, false);
         head.since = since;
@@ -743,8 +788,8 @@ fn settings_page(app: &mut App, ui: &mut Ui, view: Rect) {
         let h = ui.g.text(t(page.2), rect(view.x + 28.0, view.y + 54.0, view.w - 100.0, 60.0), &about, p.subtle).1;
         head.settle(ui);
         top = view.y + 54.0 + h + 12.0;
-        // What they do is seen above the settings, and stays there while they scroll.
-        let high = previews::high(app, page.0, view.bottom() - top);
+        // Without that room it's above them, and stays there while they scroll.
+        let high = if beside > 0.0 { 0.0 } else { previews::high(app, page.0, view.bottom() - top) };
         if high > 0.0 {
             head.y = top;
             head.rise(ui);
@@ -752,23 +797,34 @@ fn settings_page(app: &mut App, ui: &mut Ui, view: Rect) {
             head.settle(ui);
             top += high + 12.0;
         }
+        if beside > 0.0 {
+            head.y = top;
+            head.rise(ui);
+            previews::draw(app, ui, rect(view.right() - 24.0 - column, top + 4.0, column, beside.min(view.bottom() - top - 24.0)));
+            head.settle(ui);
+        }
     }
-    let view = rect(view.x, top, view.w, view.bottom() - top);
+    let whole = view;
+    // (The scroll bar is in the middle between the cards and the line along the sections.)
+    let view = rect(view.x, top, view.w - if column > 0.0 { column + 28.0 } else { 0.0 }, view.bottom() - top);
+    let narrow = |tall: bool| tall && column == 0.0;
     ui.clip(view);
     let sid = Ui::scroll_id(("settings", page.0), false);
     let tall = ui.sizes.get(&sid).copied();
     if tall.is_none() {
         // The first time, once out of sight: that says how high the cards are.
         ui.clip(rect(view.x, view.y, 0.0, 0.0));
-        let mut rows = rows(page.0, view, 0.0, true);
+        let mut rows = rows(page.0, view, 0.0, narrow(true));
         body(app, ui, &mut rows);
         ui.unclip();
         ui.sizes.insert(sid, rows.y - view.y + 14.0);
+        app.heads = Heads { page: page.0, all: rows.heads };
+        ui.busy = true;
     }
     let tall = ui.sizes[&sid];
     let off = ui.scroll(sid, view, tall);
     ui.fade(sid, view);
-    let mut rows = rows(page.0, view, off, tall > view.h);
+    let mut rows = rows(page.0, view, off, narrow(tall > view.h));
     rows.since = since;
     body(app, ui, &mut rows);
     ui.unfade();
@@ -776,18 +832,55 @@ fn settings_page(app: &mut App, ui: &mut Ui, view: Rect) {
     ui.sizes.insert(sid, rows.y + off - view.y + 14.0);
     ui.unclip();
     ui.scrollbar(sid, view);
+    app.heads = Heads { page: page.0, all: rows.heads.into_iter().map(|(name, y)| (name, y + off - view.y)).collect() };
+    if column > 0.0 {
+        let y = top + 4.0 + if beside > 0.0 { beside + 14.0 } else { 0.0 };
+        sections(app, ui, rect(whole.right() - 24.0 - column, y, column, whole.bottom() - y - 14.0), sid, (off, view.h, tall));
+    }
+}
+
+/// The page's sections next to it. The one that's being looked at is marked, and a click goes to another one.
+fn sections(app: &App, ui: &mut Ui, r: Rect, page: Id, (off, high, tall): (f32, f32, f32)) {
+    let (p, all) = (ui.p, &app.heads.all);
+    const STEP: f32 = 30.0;
+    if all.len() < 2 || r.h < STEP * 2.0 {
+        return;
+    }
+    // At the bottom of the page it's the last one, however short that is.
+    let last = all.iter().rposition(|h| h.1 <= off + 60.0).unwrap_or(0);
+    let on = if tall > high && off + high >= tall - 2.0 { all.len() - 1 } else { last };
+    let fits = ((r.h / STEP) as usize).min(all.len());
+    let from = on.saturating_sub(fits / 2).min(all.len() - fits);
+    ui.slide(id(("sections", page)), (r.x, r.y), p.raised, false);
+    // A line along them, lit where the page is.
+    ui.g.fill(rect(r.x + 5.0, r.y + 6.0, 2.0, fits as f32 * STEP - 12.0), 1.0, p.divider);
+    let at = ui.glide(id(("section at", page)), (on - from) as f32, 260.0);
+    ui.g.fill(rect(r.x + 5.0, r.y + 7.0 + at * STEP, 2.0, STEP - 14.0), 1.0, p.accent);
+    for (n, (name, y)) in all.iter().enumerate().skip(from).take(fits) {
+        let b = rect(r.x + 14.0, r.y + (n - from) as f32 * STEP, r.w - 14.0, STEP);
+        let k = id(("section", page, n));
+        let got = ui.press(k, b);
+        let h = ui.glide(k, if got.hover { 1.0 } else { 0.0 }, 160.0);
+        let lit = ui.glide(k ^ 1, if n == on { 1.0 } else { 0.0 }, 220.0);
+        ui.light(k, b, 9.0, got.hover);
+        ui.g.text_mid(name, rect(b.x + 10.0, b.y, b.w - 16.0, b.h), &Font::new(12.5, 600), p.faint.mix(p.subtle, h).mix(p.text, lit));
+        if got.clicked {
+            ui.scroll_to(page, (y - 8.0).clamp(0.0, (tall - high).max(0.0)), false);
+        }
+    }
+    ui.slide_end();
 }
 
 fn rows(page: &'static str, view: Rect, off: f32, scrolls: bool) -> Rows {
     let lead = if page == "you" { 26.0 } else { 4.0 };
-    Rows { x: view.x + 28.0, y: view.y - off + lead, w: view.w - 48.0 - if scrolls { 10.0 } else { 0.0 }, page, card: None, rows: 0, n: 0, off: false, since: (100.0, true), rising: false, view, shut: false, parts: vec![], within: 0 }
+    Rows { x: view.x + 28.0, y: view.y - off + lead, w: view.w - 48.0 - if scrolls { 10.0 } else { 0.0 }, page, card: None, rows: 0, n: 0, off: false, heavy: false, since: (100.0, true), rising: false, view, shut: false, parts: vec![], within: 0, heads: vec![] }
 }
 
 fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.rise(ui);
     match r.page {
         "you" => crate::you::draw(app, ui, r),
-        "equalizer" => equalizer(app, ui, r),
+        "equalizer" => crate::equalizer::page(app, ui, r),
         "lyrics" => lyrics(app, ui, r),
         "shortcuts" => shortcuts(app, ui, r),
         "mini" => mini(app, ui, r),
@@ -802,6 +895,8 @@ fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         "local" => files(app, ui, r),
         "import" => import(app, ui, r),
         "discord" => discord(app, ui, r),
+        "carry" => crate::carry::page(app, ui, r),
+        "connection" => crate::proxy::page(app, ui, r),
         "storage" => storage(app, ui, r),
         "about" => about(app, ui, r),
         _ => playback(app, ui, r),
@@ -918,7 +1013,7 @@ fn pages(app: &mut App, ui: &mut Ui, r: Rect) {
 
 // ---------------------------------------------------------------- Playback
 
-fn just_this(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+pub fn just_this(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.card(ui);
     let about = match &app.current {
         Some(s) if app.own_sound() => tf("What you change here stays with “{0}”", &[&s.title]),
@@ -950,10 +1045,19 @@ fn playback(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let off = t("Off");
     sound |= r.slide(ui, &icons::ECHO, "Reverb", "How much of a room is around the music", &mut s.reverb, (0.0, 100.0, 1.0), |v| if v == 0.0 { off.into() } else { format!("{v:.0}%") });
     let on = s.reverb > 0.0;
-    sound |= r.only(ui, on).choice(ui, &icons::HOME, "Which room", "", &mut s.room, &crate::sound::ROOMS);
+    sound |= r.only(ui, on).choice(ui, &icons::HOME, "Room size", "", &mut s.room, &crate::sound::ROOMS);
     sound |= r.switch(ui, &icons::HEADPHONES, "8D audio", "The music circles around your head. Made for headphones", &mut s.orbit);
     let on = s.orbit;
-    sound |= r.only(ui, on).slide(ui, &icons::AGAIN, "One turn takes", "", &mut s.orbit_seconds, (3.0, 30.0, 1.0), |v| format!("{v:.0} s"));
+    sound |= r.only(ui, on).slide(ui, &icons::AGAIN, "Rotation time", "", &mut s.orbit_seconds, (3.0, 30.0, 1.0), |v| tf("{0} s", &[&format!("{v:.0}")]));
+    let high = crate::places::high(r.w() - 28.0, 5);
+    r.line(ui, 20.0);
+    if let Some(to) = crate::places::grid(app, ui, "playback", rect(r.x() + 14.0, r.y() + 12.0, r.w() - 28.0, high), 5, &s.scene) {
+        s.scene = to.into();
+        sound = true;
+    }
+    r.go(high + 20.0);
+    let on = !s.scene.is_empty();
+    sound |= r.only(ui, on).slide(ui, &icons::ECHO, "How much of the effect", "", &mut s.scene_much, (10.0, 100.0, 5.0), |v| format!("{v:.0}%"));
     let changed = crate::sound::changed(&s);
     if r.only(ui, changed).button(ui, &icons::UNDO, "Back to normal", "Speed, pitch and effects as they came", (Some(&icons::UNDO), "Reset")) {
         crate::sound::set_style(&mut s, "normal");
@@ -963,11 +1067,11 @@ fn playback(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.card(ui);
     sound |= r.switch(ui, &icons::SAME_LEVEL, "Same loudness for every song", "Loud songs are turned down and quiet ones up, so you can leave the volume alone", &mut s.same_loudness);
     let on = s.same_loudness;
-    sound |= r.only(ui, on).choice(ui, &icons::VOLUME, "How loud", "Quiet keeps the most punch. Loud is closest to how most songs are made", &mut s.loudness_level, &[("quiet", "Quiet"), ("normal", "Normal"), ("loud", "Loud")]);
+    sound |= r.only(ui, on).choice(ui, &icons::VOLUME, "Loudness level", "Quiet keeps the most punch. Loud is closest to how most songs are made", &mut s.loudness_level, &[("quiet", "Quiet"), ("normal", "Normal"), ("loud", "Loud")]);
     r.label(ui, "Speakers and headphones");
     r.card(ui);
     let name = s.output_name.clone().filter(|_| s.output_device.is_some()).unwrap_or_else(|| t(SAME).into());
-    r.pick(app, ui, &icons::SPEAKER, "Play on", "", &name, |_| {
+    r.pick(app, ui, &icons::SPEAKER, "Output device", "", &name, |_| {
         let mut all = vec![Item::Do(&icons::SPEAKER, t(SAME).into(), Box::new(|a: &mut App| {
             (a.set.output_device, a.set.output_name) = (None, None);
             a.apply_sound();
@@ -984,13 +1088,13 @@ fn playback(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     sound |= r.switch(ui, &icons::HEADPHONES, "Pause when headphones are unplugged", "Or switched off, instead of going on through the speakers", &mut s.pause_on_unplug);
     let on = s.pause_on_unplug;
     sound |= r.only(ui, on).switch(ui, &icons::PLAY, "Go on when they're back", "", &mut s.play_on_replug);
-    r.label(ui, "Songs in a list");
+    r.label(ui, "Song lists");
     r.card(ui);
-    sound |= r.choice(ui, &icons::PLAY, "A double-click", "Play goes on through the list from there", &mut s.double_click, &[("play", "Plays it"), ("only", "Plays only it"), ("next", "Puts it next"), ("queue", "Queues it")]);
-    r.label(ui, "The window");
+    sound |= r.choice(ui, &icons::PLAY, "Double-click on a song", "Play goes on through the list from there", &mut s.double_click, &[("play", "Plays it"), ("only", "Plays only it"), ("next", "Puts it next"), ("queue", "Queues it")]);
+    r.label(ui, "Window");
     r.card(ui);
     let mut close = if s.close_to_tray { "stay" } else { "quit" }.to_string();
-    if r.choice(ui, &icons::CLOSE, "Closing it", if s.close_to_tray { crate::lang::here("Yield stays next to the clock, and the music goes on", "Its window goes, and the music goes on") } else { "Yield quits, and the music stops" }, &mut close, &[("stay", "Keeps playing"), ("quit", "Quits Yield")]) {
+    if r.choice(ui, &icons::CLOSE, "When you close the window", if s.close_to_tray { crate::lang::here("Yield stays next to the clock, and the music goes on", "Its window goes, and the music goes on") } else { "Yield quits, and the music stops" }, &mut close, &[("stay", "Keeps playing"), ("quit", "Quits Yield")]) {
         s.close_to_tray = close == "stay";
         sound = true;
     }
@@ -1007,165 +1111,16 @@ fn playback(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         s.audio_quality = quality;
         sound = true;
     }
+    let n = crate::local::lossless_files();
+    let detail = match n {
+        0 => t("Plays your own FLAC, ALAC or WAV of a song instead of the stream, and leaves it as it is. You have none yet: add some in Settings, Your files. YouTube itself has no lossless music").to_string(),
+        1 => t("Plays your own lossless file of a song instead of the stream, and leaves it as it is. You have one. YouTube itself has no lossless music").into(),
+        _ => tf("Plays your own lossless files of a song instead of the stream, and leaves them as they are. You have {0}. YouTube itself has no lossless music", &[&n]),
+    };
+    sound |= r.switch(ui, &icons::LOSSLESS, "Lossless", &detail, &mut s.lossless);
     if sound {
         s.volume = app.set.volume;
         app.set = s;
-        app.apply_sound();
-    }
-}
-
-const PRESETS: [(&str, [f64; 5]); 9] = [
-    ("Flat", [0.0; 5]),
-    ("Bass boost", [6.0, 4.0, 0.0, 0.0, 0.0]),
-    ("Treble boost", [0.0, 0.0, 0.0, 3.0, 6.0]),
-    ("Vocal", [-2.0, 0.0, 4.0, 3.0, 0.0]),
-    ("Rock", [5.0, 2.0, -2.0, 2.0, 5.0]),
-    ("Pop", [-1.0, 2.0, 4.0, 2.0, -1.0]),
-    ("Electronic", [5.0, 3.0, 0.0, 2.0, 4.0]),
-    ("Acoustic", [3.0, 1.0, 1.0, 2.0, 3.0]),
-    ("Late night", [-3.0, 0.0, 2.0, 1.0, -3.0]),
-];
-
-fn equalizer(app: &mut App, ui: &mut Ui, r: &mut Rows) {
-    just_this(app, ui, r);
-    let p = ui.p;
-    app.set.eq_gains.resize(5, 0.0);
-    let gains: [f64; 5] = std::array::from_fn(|i| app.set.eq_gains[i]);
-    let same = |c: &[f64]| c.len() == 5 && gains.iter().zip(c).all(|(a, b)| (a - b).abs() < 0.26);
-    let ready = PRESETS.iter().find(|c| same(&c.1)).map(|c| t(c.0).to_string()).or_else(|| app.set.eq_own.iter().find(|c| same(&c.gains)).map(|c| c.name.clone()));
-    r.card(ui);
-    let on = app.set.eq_enabled;
-    let about = if on { tf("{0}: drag a band up or down, double-click it to set it back to 0", &[&ready.clone().unwrap_or_else(|| t("Your own").into())]) } else { t("Off: songs sound as they were made").into() };
-    let reset = if on { ui.small_width(t("Reset"), true) + 10.0 } else { 0.0 };
-    let (right, mid) = r.row(ui, &icons::EQUALIZER, "Equalizer", &about, 40.0 + reset);
-    let mut sound = false;
-    if on && ui.small(id("eq reset"), t("Reset"), Some(&icons::UNDO), rect(right - 40.0 - reset, mid - 18.0, reset - 10.0, 36.0), false, false) {
-        app.set.eq_gains = vec![0.0; 5];
-        sound = true;
-    }
-    if ui.toggle(id("eq on"), right - 40.0, mid - 12.0, on) {
-        app.set.eq_enabled = !on;
-        sound = true;
-    }
-    r.line(ui, 20.0);
-    // The curve, with a handle on every band.
-    let a = rect(r.x + 42.0, r.y + 30.0, r.w - 84.0, 176.0);
-    let x_of = |i: usize| a.x + i as f32 / 4.0 * a.w;
-    let y_of = |db: f64| a.mid().1 - (db / 12.0) as f32 * a.h / 2.0;
-    for y in [a.y, a.bottom()] {
-        ui.g.fill(rect(a.x - 12.0, y, a.w + 24.0, 1.0), 0.0, p.divider);
-    }
-    for i in 0..5 {
-        ui.g.fill(rect(x_of(i), a.y, 1.0, a.h), 0.0, p.divider);
-    }
-    let mut x = a.x - 12.0;
-    while x < a.right() + 12.0 {
-        ui.g.fill(rect(x, a.mid().1, 3.0, 1.0), 0.0, p.divider.fade(1.6));
-        x += 6.0;
-    }
-    // A smooth line through the handles.
-    let knots: [(f32, f32); 5] = std::array::from_fn(|i| (x_of(i), y_of(gains[i])));
-    let mut points = vec![knots[0]];
-    for i in 0..4 {
-        let (p0, p1, p2, p3) = (knots[i.max(1) - 1], knots[i], knots[i + 1], knots[(i + 2).min(4)]);
-        let c1 = (p1.0 + (p2.0 - p0.0) / 6.0, p1.1 + (p2.1 - p0.1) / 6.0);
-        let c2 = (p2.0 - (p3.0 - p1.0) / 6.0, p2.1 - (p3.1 - p1.1) / 6.0);
-        for n in 1..=24 {
-            let t = n as f32 / 24.0;
-            let u = 1.0 - t;
-            let at = |a: f32, b: f32, c: f32, d: f32| u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
-            points.push((at(p1.0, c1.0, c2.0, p2.0), at(p1.1, c1.1, c2.1, p2.1)));
-        }
-    }
-    let c = if on { p.accent } else { p.faint };
-    ui.g.polyline(&points, 2.4, c, Some((y_of(0.0), c.fade(0.3))));
-    for i in 0..5 {
-        let x = x_of(i);
-        let b = rect(x - 24.0, a.y - 12.0, 48.0, a.h + 24.0);
-        let k = id(("band", i));
-        let got = ui.press(k, b);
-        let mut to = None;
-        if got.down {
-            to = Some((((a.mid().1 - ui.mouse.1) / (a.h / 2.0)) as f64 * 12.0).clamp(-12.0, 12.0).round());
-        }
-        if got.double {
-            to = Some(0.0);
-        }
-        if let Some(db) = to.filter(|db| app.set.eq_gains[i] != *db) {
-            app.set.eq_gains[i] = db;
-            app.set.eq_enabled = true;
-            sound = true;
-        }
-        let big = ui.glide(k, if got.hover || got.down { 1.0 } else { 0.0 }, 160.0);
-        let y = points[i * 24].1;
-        ui.g.circle(x, y, 8.5 + 1.5 * big, Color::hex(0xFF141414));
-        ui.g.circle(x, y, 6.0 + 1.5 * big, c);
-        ui.g.text(["60", "230", "910", "3.6k", "14k"][i], rect(x - 30.0, a.bottom() + 8.0, 60.0, 16.0), &Font::new(12.0, 600).center(), p.subtle);
-        if gains[i] != 0.0 {
-            ui.g.text(&format!("{:+.0}", gains[i]), rect(x - 30.0, y - 27.0, 60.0, 16.0), &Font::new(12.0, 600).center(), p.subtle);
-        }
-    }
-    r.y += 238.0;
-    r.line(ui, 20.0);
-    // The curves that are ready, and your own.
-    let (mut x, mut y) = (r.x + 21.0, r.y + 14.0);
-    let curves: Vec<(String, Vec<f64>)> = PRESETS.iter().map(|c| (t(c.0).to_string(), c.1.to_vec())).chain(app.set.eq_own.iter().map(|c| (c.name.clone(), c.gains.clone()))).collect();
-    ui.slide(id("presets"), (x, y), p.raised, false);
-    for (n, (name, curve)) in curves.iter().enumerate() {
-        let w = ui.g.measure(name, &Font::new(12.5, 600), 0.0).0 + 26.0;
-        if x + w > r.x + r.w - 14.0 {
-            x = r.x + 21.0;
-            y += 36.0;
-        }
-        let b = rect(x, y, w, 30.0);
-        let k = id(("preset", n));
-        let got = ui.press(k, b);
-        let lit = ui.glide(k, if same(curve) { 1.0 } else { 0.0 }, 220.0);
-        ui.g.fill(b, 12.0, p.raised.fade(1.0 - lit));
-        ui.mark(k, b, 12.0, p.accent_hover, same(curve));
-        ui.light(k, b, 12.0, got.hover && !same(curve));
-        ui.g.text_mid(name, b, &Font::new(12.5, 600).center(), p.text.mix(p.on_accent, lit));
-        if got.clicked {
-            app.set.eq_gains = curve.clone();
-            app.set.eq_enabled = true;
-            sound = true;
-        }
-        x += w + 6.0;
-    }
-    r.y = y + 38.0;
-    let own = app.set.eq_own.iter().position(|c| same(&c.gains));
-    let naming = app.eq_name.is_some();
-    r.fold(ui, "own curve", naming || ready.is_none() || own.is_some(), |r, ui| {
-        r.line(ui, 20.0);
-        let y = r.y + 10.0;
-        if let Some(mut e) = app.eq_name.take() {
-            let (a, b) = (ui.small_width(t("Save"), true), ui.small_width(t("Cancel"), false));
-            let (_, enter) = ui.input(id("curve name"), rect(r.x + 21.0, y, r.w - 60.0 - a - b, 36.0), &mut e, t("Name"), 13.0, None);
-            let save = ui.small(id("curve save"), t("Save"), Some(&icons::CHECK), rect(r.x + r.w - 29.0 - a - b, y, a, 36.0), true, false);
-            let cancel = ui.small(id("curve cancel"), t("Cancel"), None, rect(r.x + r.w - 21.0 - b, y, b, 36.0), false, false);
-            if (save || enter) && !e.text.trim().is_empty() {
-                app.set.eq_own.push(EqCurve { name: e.text.trim().into(), gains: app.set.eq_gains.clone() });
-                app.save_settings();
-            } else if !cancel {
-                app.eq_name = Some(e);
-            }
-        } else {
-            let words = t(if own.is_some() { "Delete this curve" } else { "Save this curve…" });
-            let w = ui.small_width(words, true);
-            let b = rect(r.x + 21.0, y, w, 36.0);
-            if if own.is_some() { ui.small_sure(id("delete curve"), words, t("Delete it?"), Some(&icons::REMOVE), b, false) } else { ui.small(id("save curve"), words, Some(&icons::ADD), b, false, false) } {
-                match own {
-                    Some(i) => {
-                        app.set.eq_own.remove(i);
-                        app.save_settings();
-                    }
-                    None => app.eq_name = Some(Edit::default()),
-                }
-            }
-        }
-        r.y += 54.0;
-    });
-    if sound {
         app.apply_sound();
     }
 }
@@ -1176,7 +1131,7 @@ fn lyrics(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let mut s = app.set.clone();
     r.part("side");
     r.card(ui);
-    let first = r.choice(ui, &icons::SEARCH, "Look first at", "Best takes whichever is timed best. Each song can have its own, under its lyrics", &mut s.lyrics_first, &[("auto", "Best"), ("netease", "NetEase"), ("lrclib", "LRCLIB"), ("youtube", "YouTube")]);
+    let first = r.choice(ui, &icons::SEARCH, "Preferred lyrics source", "Best takes whichever is timed best. Each song can have its own, under its lyrics", &mut s.lyrics_first, &[("auto", "Best"), ("netease", "NetEase"), ("lrclib", "LRCLIB"), ("youtube", "YouTube")]);
     let again = r.switch(ui, &icons::TRANSLATE, "Translate lyrics", "Shown under each line. The words are sent to Google Translate, nothing else", &mut s.translate_lyrics);
     let now = LANGUAGES.iter().find(|l| l.0 == s.translate_to).map_or("English", |l| l.1);
     r.pick(app, ui, &icons::GLOBE, "Translate to", "", now, |_| LANGUAGES.iter().map(|(code, name, _)| Item::Do(&icons::GLOBE, name.to_string(), Box::new(move |a: &mut App| {
@@ -1184,7 +1139,7 @@ fn lyrics(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         a.save_settings();
         a.translate();
     }))).collect());
-    r.label(ui, "The song that's playing");
+    r.label(ui, "Current song");
     r.card(ui);
     let some = app.current.is_some() && !app.lyrics.is_empty();
     r.only(ui, some);
@@ -1194,7 +1149,7 @@ fn lyrics(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.clear(ui);
     r.done(ui, ());
     let from = app.lyrics.get(app.lyrics_pick).map_or(t("None").to_string(), |l| l.from.clone());
-    r.only(ui, some).pick(app, ui, &icons::GLOBE, "Where they come from", "Wrong or badly timed? Try another place's", &from, |a| lyric_view::sources(a));
+    r.only(ui, some).pick(app, ui, &icons::GLOBE, "Lyrics source", "Wrong or badly timed? Try another place's", &from, |a| lyric_view::sources(a));
     let mut look = false;
     for (title, l) in [("In the side panel", &mut s.side_lyrics), ("In cinema", &mut s.cinema_lyrics)] {
         r.part(if title == "In cinema" { "cinema" } else { "side" });
@@ -1266,7 +1221,7 @@ fn shortcuts(app: &mut App, ui: &mut Ui, r: &mut Rows) {
             }
         }
         if !playing {
-            let (right, mid) = r.row(ui, &icons::CLOSE, "Close what's open", "", 60.0);
+            let (right, mid) = r.row(ui, &icons::CLOSE, "Close or go back", "", 60.0);
             let b = rect(right - 50.0, mid - 15.0, 50.0, 30.0);
             ui.g.fill(b, 9.0, p.raised);
             ui.g.text_mid("Esc", b, &Font::new(12.5, 600).center(), p.subtle);
@@ -1310,14 +1265,14 @@ fn mini(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.y += 118.0 + 46.0 + 32.0;
     r.label(ui, "Miniplayer");
     r.card(ui);
-    hit |= r.choice(ui, &icons::MINI, "Shows", "The buttons, or only the cover, title, artist and album", &mut s.mini_style, &[("full", "Everything"), ("small", "Just the song")]);
+    hit |= r.choice(ui, &icons::MINI, "Layout", "The buttons, or only the cover, title, artist and album", &mut s.mini_style, &[("full", "Everything"), ("small", "Just the song")]);
     hit |= r.choice(ui, &icons::PICTURE, "Background", "", &mut s.mini_back, &[("none", "Off"), ("colors", "Cover's colors"), ("cover", "Blurred cover"), ("plain", "Plain")]);
     let on = s.mini_back != "none";
     hit |= r.only(ui, on).slide(ui, &icons::PALETTE, "How solid it is", "", &mut s.mini_fill, (10.0, 100.0, 5.0), |v| format!("{v:.0}%"));
     let on = s.mini_style != "small";
     hit |= r.only(ui, on).switch(ui, &icons::MORE, "Buttons only under the pointer", "Just the cover and the song the rest of the time", &mut s.mini_quiet);
     hit |= r.slide(ui, &icons::SHOW, "Opacity", "Of all of it, while the pointer is somewhere else", &mut s.mini_opacity, (20.0, 100.0, 5.0), |v| format!("{v:.0}%"));
-    r.label(ui, "Lyrics under it");
+    r.label(ui, "Lyrics below it");
     r.card(ui);
     hit |= r.switch(ui, &icons::LYRICS, "Lyrics", "They move along with the song. Songs without timed lyrics don't show any", &mut s.mini_lyrics);
     let on = s.mini_lyrics;
@@ -1579,7 +1534,7 @@ fn theme_editor(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings, e: &
         // Beside it, where there's room; else under it.
         let wide = r.w > 670.0;
         let (wx, wy) = if wide { (x + 444.0, y) } else { (x + 216.0, y + 214.0) };
-        ui.g.text(t("Fades into"), rect(wx, wy, 200.0, 18.0), &Font::new(12.5, 500), p.subtle);
+        ui.g.text(t("Gradient end color"), rect(wx, wy, 200.0, 18.0), &Font::new(12.5, 500), p.subtle);
         wheel(ui, id("wheel second"), (wx, wy + 27.0), &mut e.second);
         if !wide {
             high += 200.0;
@@ -1608,27 +1563,47 @@ fn theme_editor(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings, e: &
     cancel.then_some(false)
 }
 
+/// What Liquid Glass is like.
+fn glass(ui: &mut Ui, r: &mut Rows, s: &mut Settings) -> bool {
+    let pc = |v: f64| format!("{v:.0}%");
+    r.label(ui, "Liquid glass");
+    r.card(ui);
+    let mut hit = r.slide(ui, &icons::DROP, "Frost", "Clear like a window, or milky like ice", &mut s.glass_frost, (0.0, 100.0, 5.0), pc);
+    hit |= r.slide(ui, &icons::LAYERS, "Depth", "How thick it is: a thick rim bends more of what's behind it", &mut s.glass_depth, (0.0, 100.0, 5.0), pc);
+    hit |= r.slide(ui, &icons::SPARK, "Edge light", "It comes in at the top and leaves at the bottom", &mut s.glass_light, (0.0, 100.0, 5.0), pc);
+    hit |= r.slide(ui, &icons::MOON, "Darkness", "Darker is easier to read, clearer shows more of the background", &mut s.glass_dark, (0.0, 100.0, 5.0), pc);
+    hit |= r.slide(ui, &icons::ROUNDED, "Corners", "", &mut s.glass_round, (6.0, 28.0, 1.0), |v| format!("{v:.0}"));
+    let came = Settings::default();
+    let of = |s: &Settings| [s.glass_frost, s.glass_depth, s.glass_light, s.glass_dark, s.glass_round];
+    let changed = of(s) != of(&came);
+    if r.only(ui, changed).button(ui, &icons::UNDO, "Reset to default", "Restores the original settings of this section", (Some(&icons::UNDO), "Reset")) {
+        [s.glass_frost, s.glass_depth, s.glass_light, s.glass_dark, s.glass_round] = of(&came);
+        hit = true;
+    }
+    hit
+}
+
+/// Which colors come from the cover, and how they come out.
+fn cover_colors(ui: &mut Ui, r: &mut Rows, s: &mut Settings) -> bool {
+    r.label(ui, "Colors from the cover");
+    r.card(ui);
+    let mut hit = r.choice(ui, &icons::PALETTE, "Preferred color", "", &mut s.cover_color, &[("most", "Main"), ("vivid", "Most vivid"), ("bright", "Brightest"), ("deep", "Darkest")]);
+    hit |= r.slide(ui, &icons::DROP, "Saturation", "0% is gray", &mut s.cover_colorful, (0.0, 200.0, 5.0), |v| format!("{v:.0}%"));
+    hit |= r.slide(ui, &icons::SUN, "Brightness", "", &mut s.cover_bright, (-100.0, 100.0, 5.0), |v| if v == 0.0 { "0".into() } else { format!("{v:+.0}") });
+    let came = Settings::default();
+    let changed = (s.cover_color.as_str(), s.cover_colorful, s.cover_bright) != (came.cover_color.as_str(), came.cover_colorful, came.cover_bright);
+    if r.only(ui, changed).button(ui, &icons::UNDO, "Reset to default", "Restores the original settings of this section", (Some(&icons::UNDO), "Reset")) {
+        (s.cover_color, s.cover_colorful, s.cover_bright) = (came.cover_color, came.cover_colorful, came.cover_bright);
+        hit = true;
+    }
+    hit
+}
+
 fn appearance(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let p = ui.p;
     let mut s = app.set.clone();
     let mut hit = false;
     r.part("look");
-    r.card(ui);
-    hit |= r.choice(ui, &icons::TUNE, "Visualizer on Home", "Moves with what plays, in your color", &mut s.home_visual, &[("wave", "Waves"), ("bars", "Bars"), ("dots", "Dots")]);
-    r.part("mark");
-    hit |= r.choice(ui, &icons::VOLUME, "Next to the playing song", "In lists and in the queue", &mut s.playing_mark, &[("wave", "Waveform"), ("bars", "Bars"), ("speaker", "Speaker")]);
-    r.card(ui);
-    r.part("look");
-    hit |= r.choice(ui, &icons::SUN, "Dark or light", "Cinema and the miniplayer stay dark", &mut s.light_mode, &[("dark", "Dark"), ("light", "Light"), ("windows", SAME)]);
-    r.card(ui);
-    let now = LANGUAGES.iter().find(|l| l.0 == s.language).map_or(t(SAME), |l| l.1);
-    r.pick(app, ui, &icons::GLOBE, "Language", "", now, |_| {
-        std::iter::once(("windows", t(SAME))).chain(LANGUAGES.iter().map(|l| (l.0, l.1))).map(|(code, name)| Item::Do(&icons::GLOBE, name.to_string(), Box::new(move |a: &mut App| {
-            a.set.language = code.to_string();
-            crate::lang::set(code);
-            a.save_settings();
-        }))).collect()
-    });
     r.end(ui);
     // The one big choice.
     let light = app.is_light();
@@ -1662,6 +1637,16 @@ fn appearance(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
     ui.slide_end();
     r.y += 221.0;
+    r.card(ui);
+    hit |= r.choice(ui, &icons::SUN, "Dark or light", "Cinema and the miniplayer stay dark", &mut s.light_mode, &[("dark", "Dark"), ("light", "Light"), ("windows", SAME)]);
+    let now = LANGUAGES.iter().find(|l| l.0 == s.language).map_or(t(SAME), |l| l.1);
+    r.pick(app, ui, &icons::GLOBE, "Language", "", now, |_| {
+        std::iter::once(("windows", t(SAME))).chain(LANGUAGES.iter().map(|l| (l.0, l.1))).map(|(code, name)| Item::Do(&icons::GLOBE, name.to_string(), Box::new(move |a: &mut App| {
+            a.set.language = code.to_string();
+            crate::lang::set(code);
+            a.save_settings();
+        }))).collect()
+    });
     r.label(ui, "Color theme");
     r.card(ui);
     let cell = (r.w - 18.0) / 4.0;
@@ -1711,6 +1696,15 @@ fn appearance(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         hit |= out.unwrap_or(false);
     }
     r.end(ui);
+    r.fold(ui, "glass", !s.halftone(), |r, ui| {
+        hit |= glass(ui, r, &mut s);
+        r.end(ui);
+    });
+    let of_cover = if s.halftone() { s.look_color_mode != "theme" } else { true };
+    r.fold(ui, "cover colors", of_cover, |r, ui| {
+        hit |= cover_colors(ui, r, &mut s);
+        r.end(ui);
+    });
     r.fold(ui, "background", !s.halftone(), |r, ui| {
         r.label(ui, "Background");
         r.card(ui);
@@ -1718,21 +1712,28 @@ fn appearance(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         let of_cover = s.backdrop_mode != "color";
         r.fold(ui, "tint", of_cover, |r, ui| hit |= r.slide(ui, &icons::PALETTE, "Tint", "How strongly the cover's own colors tint it", &mut s.backdrop_tint, (0.0, 100.0, 1.0), pc));
         hit |= r.slide(ui, &icons::SUN, "Brightness", "Darker is easier to read; brighter shows more of the cover", &mut s.backdrop_brightness, (0.0, 100.0, 1.0), pc);
-        hit |= r.switch(ui, &icons::LAYERS, "Motion", "The background drifts slowly, like it's alive", &mut s.backdrop_motion);
-        let on = s.backdrop_motion;
+        // (There's no cover behind a theme's two colors.)
+        hit |= r.only(ui, of_cover).heavy().switch(ui, &icons::LAYERS, "Motion", "The cover turns slowly in 3D behind everything", &mut s.backdrop_motion);
+        let on = s.backdrop_motion && of_cover;
         hit |= r.only(ui, on).slide(ui, &icons::SPEED, "Motion frame rate", "Lower saves power; higher is smoother", &mut s.backdrop_motion_fps, (5.0, 120.0, 5.0), |v| format!("{v:.0} FPS"));
-        if r.button(ui, &icons::UNDO, "Start over", "Put these back how they came", (Some(&icons::UNDO), "Reset")) {
+        if r.button(ui, &icons::UNDO, "Reset to default", "Restores the original settings of this section", (Some(&icons::UNDO), "Reset")) {
             (s.backdrop_tint, s.backdrop_brightness, s.backdrop_motion, s.backdrop_motion_fps) = (50.0, 50.0, false, 30.0);
             hit = true;
         }
         r.end(ui);
     });
+    r.part("look");
+    r.label(ui, "Animations");
+    r.card(ui);
+    hit |= r.choice(ui, &icons::TUNE, "Visualizer on Home", "Moves with what plays, in your color", &mut s.home_visual, &[("wave", "Waves"), ("bars", "Bars"), ("dots", "Dots")]);
+    r.part("mark");
+    hit |= r.choice(ui, &icons::VOLUME, "Playing indicator", "In lists and in the queue", &mut s.playing_mark, &[("wave", "Waveform"), ("bars", "Bars"), ("speaker", "Speaker")]);
     r.part("library");
     r.label(ui, "Library");
     r.card(ui);
     hit |= r.choice(ui, &icons::SORT, "Order", "Drag playlists and albums in your Library to put them in your own order", &mut s.library_order, &[("own", "Your order"), ("az", "A to Z"), ("added", "Newest first")]);
     let mut as_ = if s.library_list { "list" } else { "grid" }.to_string();
-    if r.choice(ui, &icons::GRID, "Show it as", "", &mut as_, &[("grid", "Grid"), ("list", "List")]) {
+    if r.choice(ui, &icons::GRID, "View", "", &mut as_, &[("grid", "Grid"), ("list", "List")]) {
         s.library_list = as_ == "list";
         hit = true;
     }
@@ -1781,7 +1782,7 @@ fn covers(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     hit |= r.switch(ui, &icons::GLOBE, "Icons", "A picture of the genre, like a guitar for Blues", &mut s.genre_icons);
     hit |= r.switch(ui, &icons::LETTERS, "Names", "The genre's name in big letters", &mut s.genre_names);
     r.part("corner");
-    r.label(ui, "In the library");
+    r.label(ui, "Library");
     r.card(ui);
     hit |= r.switch(ui, &icons::PICTURE, "Logo of the service on covers", "In the corner of playlists and albums that came from another app", &mut s.service_corner);
     if hit {
@@ -1800,9 +1801,9 @@ fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let depth = |v: f64| t(if v < 20.0 { "Hits only" } else if v < 45.0 { "Hits" } else if v <= 55.0 { "Balanced" } else if v <= 80.0 { "Deeper" } else { "Deep cuts" }).to_string();
     let mut hit = r.slide(ui, &icons::SPARK, "Familiar or new", "How much of your mixes you haven't heard yet", &mut s.fresh, (0.0, 100.0, 5.0), fresh);
     hit |= r.slide(ui, &icons::SORT, "Hits or deep cuts", "What everybody plays, or songs and artists fewer people know", &mut s.depth, (0.0, 100.0, 5.0), depth);
-    hit |= r.choice(ui, &icons::GLOBE, "How far it looks", "Close stays with artists much like yours. Far goes on to the ones like those", &mut s.reach, &[("close", "Close"), ("normal", "Normal"), ("far", "Far")]);
-    hit |= r.choice(ui, &icons::ARTIST, "Same artist in a mix", "How often one may come back", &mut s.repeats, &[("little", "Rarely"), ("normal", "Normal"), ("lots", "Often")]);
-    hit |= r.choice(ui, &icons::CLOCK, "Follows your taste", "Quickly: this week counts most. Slowly: the last few months do", &mut s.pace, &[("slow", "Slowly"), ("normal", "Normal"), ("quick", "Quickly")]);
+    hit |= r.choice(ui, &icons::GLOBE, "Discovery range", "Close stays with artists much like yours. Far goes on to the ones like those", &mut s.reach, &[("close", "Close"), ("normal", "Normal"), ("far", "Far")]);
+    hit |= r.choice(ui, &icons::ARTIST, "Artist repeats in a mix", "How often the same artist may appear", &mut s.repeats, &[("little", "Rarely"), ("normal", "Normal"), ("lots", "Often")]);
+    hit |= r.choice(ui, &icons::CLOCK, "Adapts to your taste", "Quickly: this week counts most. Slowly: the last few months do", &mut s.pace, &[("slow", "Slowly"), ("normal", "Normal"), ("quick", "Quickly")]);
     let mut n = s.mix_length as f64;
     hit |= r.slide(ui, &icons::PLAYLIST, "Songs in a mix", "", &mut n, (15.0, 100.0, 5.0), |v| tf("{0} songs", &[&(v as usize)]));
     s.mix_length = n as usize;
@@ -1811,7 +1812,7 @@ fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.card(ui);
     let mut ai = r.switch(ui, &icons::NOT_INTERESTED, "Hide AI music", "Out of Search, Explore, Home, mixes and radio. In your playlists, albums and library it's gray and doesn't play", &mut s.ai_hide);
     ai |= r.switch(ui, &icons::NOTE, "Show the AI tag", "A small AI next to the title, like the E for explicit songs", &mut s.ai_tag);
-    ai |= r.switch(ui, &icons::HELP, "Artists from a list too", "People keep it by hand. It can be wrong", &mut s.ai_list);
+    ai |= r.switch(ui, &icons::HELP, "Also use a community list", "People keep it by hand. It can be wrong", &mut s.ai_list);
     r.line(ui, 16.0);
     r.words(ui, t("Yield doesn't guess: it asks YouTube whether a song has its AI label. YouTube hasn't come to every song yet, so some are missing."), 21.0, 11.0, p.subtle);
     let (asked, made, wait) = crate::ai::so_far();
@@ -1839,7 +1840,7 @@ fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     turned_down(app, ui, r);
     new_music(app, ui, r);
     s = app.set.taste.clone();
-    r.label(ui, "Learns from");
+    r.label(ui, "Recommendations are based on");
     r.card(ui);
     hit |= r.switch(ui, &icons::PLAY, "Songs you play", "A whole song counts more than half of one", &mut s.use_plays);
     hit |= r.switch(ui, &icons::NEXT, "Songs you skip", "Skipping one early counts against its artist", &mut s.use_skips);
@@ -1853,7 +1854,7 @@ fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
             store::save("listening.json", &a.listening);
         });
     }
-    r.label(ui, "On Home");
+    r.label(ui, "Sections on Home");
     r.card(ui);
     hit |= r.choice(ui, &icons::AGAIN, "New picks", "The round arrow on Home gets new ones any time", &mut s.new_picks, &[("daily", "Every day"), ("start", "Every start"), ("asked", "When I ask")]);
     for (n, (key, name, about)) in crate::home::ROWS.iter().enumerate() {
@@ -1867,7 +1868,7 @@ fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         }
         r.y += 62.0;
     }
-    r.label(ui, "Explore, and what plays next");
+    r.label(ui, "Explore and autoplay");
     r.card(ui);
     let now = if s.charts.len() == 2 { t(explore::country_name(&s.charts)).to_string() } else { t(SAME).into() };
     r.pick(app, ui, &icons::GLOBE, "Charts", "Whose top albums and artists Explore shows", &now, |_| {
@@ -1882,7 +1883,7 @@ fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     plain |= r.switch(ui, &icons::BOLT, "Smart shuffle", "Click shuffle twice, and songs like the ones in the list are mixed in", &mut s.smart_shuffle);
     let mut every = s.smart_every.to_string();
     let on = s.smart_shuffle;
-    if r.only(ui, on).choice(ui, &icons::SORT, "How many it mixes in", "One in every few songs comes from outside the list", &mut every, &[("2", "1 in 3"), ("3", "1 in 4"), ("4", "1 in 5")]) {
+    if r.only(ui, on).choice(ui, &icons::SORT, "Songs mixed in", "One in every few songs comes from outside the list", &mut every, &[("2", "1 in 3"), ("3", "1 in 4"), ("4", "1 in 5")]) {
         s.smart_every = every.parse().unwrap_or(2);
         plain = true;
     }
@@ -2013,7 +2014,7 @@ fn new_music(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.label(ui, "New music");
     r.card(ui);
     let (mut on, mut from) = (app.set.new_music, app.set.new_music_from.clone());
-    let mut hit = r.switch(ui, &icons::BELL, "Say when there's new music", "An album, EP or single by an artist you follow. Yield looks every few hours", &mut on);
+    let mut hit = r.switch(ui, &icons::BELL, "Notify me about new music", "An album, EP or single by an artist you follow. Yield looks every few hours", &mut on);
     hit |= r.only(ui, on).choice(ui, &icons::ARTIST, "From", "", &mut from, &[("followed", "Artists I follow"), ("played", "Also who I play a lot")]);
     if hit {
         (app.set.new_music, app.set.new_music_from) = (on, from);
@@ -2022,11 +2023,11 @@ fn new_music(app: &mut App, ui: &mut Ui, r: &mut Rows) {
             app.check_releases(false);
         }
     }
-    let (a, b) = (ui.small_width(t("Look now"), true), ui.small_width(t("Show"), false));
-    let (right, mid) = r.row(ui, &icons::ALBUM, "What came out", "Everything found so far, on one page", a + b + 8.0);
+    let (a, b) = (ui.small_width(t("Check now"), true), ui.small_width(t("Show"), false));
+    let (right, mid) = r.row(ui, &icons::ALBUM, "New releases", "Everything found so far, on one page", a + b + 8.0);
     let busy = app.releases.busy;
     let ab = rect(right - a - b - 8.0, mid - 18.0, a, 36.0);
-    if ui.small(id("look now"), t("Look now"), Some(&icons::AGAIN), ab, false, false) && !busy {
+    if ui.small(id("look now"), t("Check now"), Some(&icons::AGAIN), ab, false, false) && !busy {
         app.check_releases(true);
     }
     if ui.small(id("show releases"), t("Show"), None, rect(right - b, mid - 18.0, b, 36.0), false, false) {
@@ -2111,10 +2112,10 @@ fn import(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     if (go || enter) && link.is_some() {
         app.import();
     }
-    r.label(ui, "Songs it couldn't find");
+    r.label(ui, "Songs that weren't found");
     r.card(ui);
     let mut on = app.set.import_check;
-    if r.switch(ui, &icons::CHECKS, "Check the songs after an import", "Each one is looked up on YouTube, and the ones that aren't there are listed here", &mut on) {
+    if r.switch(ui, &icons::CHECKS, "Verify songs after an import", "Each one is looked up on YouTube, and the ones that aren't there are listed here", &mut on) {
         app.set.import_check = on;
         app.save_settings();
     }
@@ -2126,9 +2127,9 @@ fn import(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     } else {
         // All of them in one go, or from any of them on.
         let words = if n == 1 { t("1 song couldn't be found").to_string() } else { tf("{0} songs couldn't be found", &[&n]) };
-        let (go, clear) = (ui.small_width(t("Go through them"), true), 36.0);
+        let (go, clear) = (ui.small_width(t("Review them"), true), 36.0);
         let (right, mid) = r.row(ui, &icons::SEARCH, &words, "Pick the right one for each, one after the other", go + clear + 8.0);
-        if ui.small(id("missing go"), t("Go through them"), Some(&icons::PLAY), rect(right - go, mid - 18.0, go, 36.0), true, false) {
+        if ui.small(id("missing go"), t("Review them"), Some(&icons::PLAY), rect(right - go, mid - 18.0, go, 36.0), true, false) {
             app.fix_missing(0);
         }
         if ui.icon_button(id("missing clear"), &icons::REMOVE, rect(right - go - 8.0 - clear, mid - 18.0, clear, 36.0), 14.0, t("Clear the list"), false) {
@@ -2283,7 +2284,7 @@ fn storage(app: &mut App, ui: &mut Ui, r: &mut Rows) {
             app.download_lyrics(); // also for the ones that are here already
         }
     }
-    if kept > 0 && r.sure(ui, &icons::REMOVE, "Remove every download", "The songs stay in your playlists, and play from the internet again", (Some(&icons::REMOVE), "Remove all"), "Remove them all?") {
+    if kept > 0 && r.sure(ui, &icons::REMOVE, "Remove all downloads", "The songs stay in your playlists, and play from the internet again", (Some(&icons::REMOVE), "Remove all"), "Remove them all?") {
         app.remove_downloads(&offline::songs());
     }
     let folder = offline::dir().to_string_lossy().replace('/', "\\");
@@ -2293,34 +2294,62 @@ fn storage(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
     let moved = crate::place::moved_to();
     let (a, b) = (if moved.is_some() { ui.small_width(t("Move back"), false) + 8.0 } else { 0.0 }, ui.small_width(t("Choose a folder…"), true));
-    let (right, mid) = r.row(ui, &icons::STORAGE, "Keep it all somewhere else", "Downloads, your files and the song cache move to a folder or drive of your choice, and Yield starts again", a + b);
+    let (right, mid) = r.row(ui, &icons::STORAGE, "Change storage location", "Downloads, your files and the song cache move to a folder or drive of your choice, and Yield starts again", a + b);
     if moved.is_some() && ui.small(id("move back"), t("Move back"), None, rect(right - b - a, mid - 18.0, a - 8.0, 36.0), false, false) {
         app.move_storage(None);
     }
     if ui.small(id("move storage"), t("Choose a folder…"), Some(&icons::FOLDER), rect(right - b, mid - 18.0, b, 36.0), false, false) {
         app.actions.push(crate::app::WindowAction::PickStorage);
     }
-    r.label(ui, "Song cache (comes and goes by itself, downloads don't count)");
+    r.label(ui, "Song cache (managed automatically, without your downloads)");
     r.card(ui);
-    const STEPS: [i64; 10] = [0, 100, 250, 500, 1024, 2048, 5120, 10240, 20480, 51200];
+    const STEPS: [i64; 14] = [0, 5, 10, 25, 50, 100, 250, 500, 1024, 2048, 5120, 10240, 20480, 51200];
     let limit = app.set.cache_limit_mb;
     let about = if limit <= 0 { t("Off: songs play from memory and nothing is written to disk").to_string() } else { tf("{0} of {1} · keeps the songs you play most and the next one up", &[&size(app.storage[2]), &size(limit as u64 * (1 << 20))]) };
-    if r.button(ui, &icons::HISTORY, "Songs played lately", &about, (Some(&icons::REMOVE), "Clear")) {
+    if r.button(ui, &icons::HISTORY, "Recently played songs", &about, (Some(&icons::REMOVE), "Clear")) {
         crate::place::clear_cache();
         app.storage_at = None;
         app.done(t("Song cache cleared"));
     }
-    let mut at = STEPS.iter().position(|s| *s >= limit).unwrap_or(9) as f64;
-    if r.slide(ui, &icons::STORAGE, "Keep up to", "More lets the songs you replay start instantly", &mut at, (0.0, 9.0, 1.0), |v| if v == 0.0 { t("Off").into() } else { size(STEPS[v as usize] as u64 * (1 << 20)) }) {
+    let mut at = STEPS.iter().position(|s| *s >= limit).unwrap_or(13) as f64;
+    if r.slide(ui, &icons::STORAGE, "Maximum size", "More lets the songs you replay start instantly", &mut at, (0.0, 13.0, 1.0), |v| if v == 0.0 { t("Off").into() } else { size(STEPS[v as usize] as u64 * (1 << 20)) }) {
         app.set.cache_limit_mb = STEPS[at as usize];
         crate::place::set_limit(app.set.cache_limit_mb);
         app.save_settings();
     }
-    if r.button(ui, &icons::PICTURE, "Covers", "Kept on disk so pages open faster", (Some(&icons::REMOVE), "Clear")) {
+
+    r.label(ui, "Cover and page cache");
+    r.card(ui);
+    // One of a few sizes. (A size of somebody's own, from the file, is the next one up.)
+    let step = |r: &mut Rows, ui: &mut Ui, icon: &Icon, name: &str, about: &str, v: &mut i64, all: &[i64], none: &str| -> bool {
+        let mut at = all.iter().position(|s| s == v).or_else(|| all.iter().position(|s| *s > *v)).unwrap_or(all.len() - 1) as f64;
+        let none = t(none);
+        let hit = r.slide(ui, icon, name, about, &mut at, (0.0, all.len() as f64 - 1.0, 1.0), |v| if all[v as usize] == 0 { none.into() } else { size(all[v as usize] as u64 * (1 << 20)) });
+        if hit {
+            *v = all[at as usize];
+        }
+        hit
+    };
+    let mut hit = step(r, ui, &icons::PICTURE, "Covers on disk", "Pages open faster with them. The ones fetched first go first", &mut app.set.covers_limit_mb, &crate::pages::COVERS, "No limit");
+    hit |= step(r, ui, &icons::LAYERS, "Covers in memory", "More scrolls through long pages without covers coming back in, and takes more memory", &mut app.set.covers_held_mb, &crate::pages::HELD, "");
+    hit |= step(r, ui, &icons::DOCS, "Pages on disk", "Albums, artists and playlists you opened show at once when you go back, also without the internet", &mut app.set.pages_limit_mb, &crate::pages::PAGES, "Off");
+    if hit {
+        app.use_limits();
+        app.save_settings();
+    }
+    if r.button(ui, &icons::REMOVE, "Clear covers and pages", "They come back as you open them", (Some(&icons::REMOVE), "Clear")) {
         let _ = std::fs::remove_dir_all(store::LOCAL.join("covers"));
+        let _ = std::fs::remove_dir_all(crate::pages::folder());
         app.images.clear();
         app.storage_at = None;
-        app.done(t("Covers cleared"));
+        app.done(t("Covers and pages cleared"));
+    }
+    let came = Settings::default();
+    let changed = (app.set.covers_limit_mb, app.set.covers_held_mb, app.set.pages_limit_mb) != (came.covers_limit_mb, came.covers_held_mb, came.pages_limit_mb);
+    if r.only(ui, changed).button(ui, &icons::UNDO, "Reset to default", "Restores the original settings of this section", (Some(&icons::UNDO), "Reset")) {
+        (app.set.covers_limit_mb, app.set.covers_held_mb, app.set.pages_limit_mb) = (came.covers_limit_mb, came.covers_held_mb, came.pages_limit_mb);
+        app.use_limits();
+        app.save_settings();
     }
 }
 

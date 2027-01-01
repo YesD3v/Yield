@@ -268,6 +268,8 @@ pub fn run(tray: bool) {
     if !only_one(has("--again") || has("--updated")) {
         return;
     }
+    crate::fell::watch();
+    crate::fell::borrow_libraries();
     crate::memory::start();
     // (Out of an AppImage it would be called "AppRun" in lists of what's running.)
     unsafe { libc::prctl(libc::PR_SET_NAME, c"yield".as_ptr()) };
@@ -281,6 +283,7 @@ pub fn run(tray: bool) {
         }
         b.build()
     };
+    crate::fell::at("the window system");
     let some = |n: &str| std::env::var_os(n).is_some_and(|v| !v.is_empty());
     let opened = if some("DISPLAY") { make(true).or_else(|_| make(false)) } else { make(false) };
     let events = match opened {
@@ -292,6 +295,7 @@ pub fn run(tray: bool) {
         }
     };
     *TO.lock().unwrap() = Some(events.create_proxy());
+    crate::fell::at("the library and the sound");
     let mut app = App::new();
     app::set_wake(|| tell(Say::Tasks));
     app.actions.push(WindowAction::Song);
@@ -299,10 +303,13 @@ pub fn run(tray: bool) {
     if has("--play-on") {
         app.toggle_play(); // it was playing when the update went in
     }
-    let card = card::Card::new(&events).inspect_err(|e| crate::store::log(&format!("graphics: no OpenGL ({e}), the processor draws"))).ok();
+    crate::fell::at("the graphics card");
+    let card = if crate::fell::safe() { Err("it's left out".to_string()) } else { card::Card::new(&events).map_err(|e| e.to_string()) };
+    let card = card.inspect_err(|e| crate::store::log(&format!("graphics: no OpenGL ({e}), the processor draws"))).ok();
     if let Some(c) = &card {
         c.use_it();
     }
+    crate::fell::at("drawing");
     let mut ui = Ui::new(Gfx::new().expect("graphics"));
     if tray {
         ui.g.put_away();
@@ -522,6 +529,9 @@ impl Yield {
         }
         (self.dirty, self.soon) = (false, None);
         let window = self.main.as_ref().unwrap().window.clone();
+        if self.ui.frame() < 3 {
+            crate::fell::at("the first picture");
+        }
         if self.main.as_ref().unwrap().surface.is_none() {
             let s = self.screen(&window, true, false).map(|s| self.ui.g.surface(s));
             self.main.as_mut().unwrap().surface = s;
@@ -546,12 +556,18 @@ impl Yield {
             }
         }
         window.pre_present_notify();
+        if self.app.started.elapsed() > Duration::from_secs(8) && self.ui.frame() > 5 {
+            crate::fell::stands();
+        } else {
+            crate::fell::at("showing pictures");
+        }
         let began = Instant::now();
         if !(ok && self.ui.g.end(surface)) {
             // The graphics card was reset: everything is made again.
             crate::store::log("graphics: lost, starting over");
             main.surface = None;
             self.stage = Stage::default();
+            self.ui.glass.forget(); // (its pictures belong to the card that's gone)
             self.app.images.clear();
             if let Ok(g) = Gfx::new() {
                 self.ui.g = g.into();
@@ -755,6 +771,15 @@ impl Yield {
                     let name = self.app.config_out.as_ref().map(|c| c.0.clone()).unwrap_or_default();
                     desktop::save(name, owner, |app, f| app.write_config(&f));
                 }
+                WindowAction::PickData => desktop::pick(desktop::Pick::Data, owner, |app, mut f| {
+                    if let Some(f) = f.pop() {
+                        app.open_data(f);
+                    }
+                }),
+                WindowAction::SaveData => {
+                    let name = self.app.config_out.as_ref().map(|c| c.0.clone()).unwrap_or_default();
+                    desktop::save(name, owner, |app, f| app.write_data(&f));
+                }
                 WindowAction::PickMix => desktop::pick(desktop::Pick::Picture, owner, |app, mut f| {
                     (app.set.mix_image, app.set.mix_own) = (f.pop(), true);
                     app.save_settings();
@@ -858,6 +883,7 @@ impl Yield {
         // Out of sight: what's only for drawing is let go of.
         self.main = None;
         self.stage = Stage::default();
+        self.ui.glass.forget();
         self.ui.mouse_move(-1.0, -1.0);
         self.ui.let_go();
         self.rest();
@@ -1490,7 +1516,11 @@ impl ApplicationHandler<Say> for Yield {
 
     fn user_event(&mut self, events: &ActiveEventLoop, s: Say) {
         match s {
-            Say::Tasks => self.dirty |= self.app.run_tasks(),
+            Say::Tasks => if self.app.run_tasks() {
+                // (A cover may have come: the miniplayer shows it too, and nothing else tells it while the music is paused.)
+                self.dirty = true;
+                self.mini.iter_mut().for_each(|m| m.dirty = true);
+            },
             Say::Show => self.show(events),
             Say::Shortcut(n) => {
                 if let Some(a) = keys::ALL.get(n) {

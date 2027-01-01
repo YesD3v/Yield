@@ -53,7 +53,7 @@ pub fn line(app: &mut App, ui: &mut Ui, place: &'static str, s: &Song, r: Rect, 
     for (n, a) in all.iter().enumerate() {
         let k = id((place, "artist", s.key(), n));
         let face = app.face(&a.name);
-        let here = face.as_ref().is_some_and(|u| app.images.get(&ui.g, u, side, ui.now).is_some());
+        let here = face.as_ref().is_some_and(|u| app.images.get(&ui.g, u, side).is_some());
         let open = ui.drift(k ^ 1, if here { 1.0 } else { 0.0 }, 460.0);
         if n > 0 {
             // Between two names without a photo there's a dot; a photo takes its place.

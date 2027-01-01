@@ -449,7 +449,7 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
             _ => "window",
         });
         if n == 0 {
-            r.label(ui, "Every kind of text");
+            r.label(ui, "Fonts by type of text");
             r.card(ui);
         }
         hit |= r.font(app, ui, kind, icon, name, about, &mut s);
@@ -462,7 +462,7 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
 
     r.card(ui);
     let changed = s.text_looks != TextLooks::default();
-    if r.only(ui, changed).sure(ui, &icons::UNDO, "Start over", "All text goes back to how it came. Your fonts stay", (Some(&icons::UNDO), "Reset"), "Sure?") {
+    if r.only(ui, changed).sure(ui, &icons::UNDO, "Reset to default", "All text goes back to how it came. Your fonts stay", (Some(&icons::UNDO), "Reset"), "Sure?") {
         s.text_looks = TextLooks::default();
         hit = true;
     }
@@ -545,6 +545,11 @@ fn quick(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &Settings) {
     const HIGH: f32 = 104.0;
     let cell = (r.w() - 18.0) / 4.0;
     let (x, y) = (r.x(), r.y());
+    let small = Font::new(12.0, 500);
+    // How large each file is, where there's room for it. (In some languages most of the words are too long for that: then none has it.)
+    let about = |q: &Quick| format!("{} · {}", t(q.about), q.size());
+    let fits: Vec<bool> = QUICK.iter().map(|q| ui.g.measure(&about(q), &small, 0.0).0 <= cell - 40.0).collect();
+    let sizes = fits.iter().filter(|f| **f).count() > QUICK.len() * 3 / 4;
     ui.slide(id("quick fonts"), (x, y), p.raised, false);
     for (n, q) in QUICK.iter().enumerate() {
         let b = rect(x + 9.0 + (n % 4) as f32 * cell, y + (n / 4) as f32 * HIGH, cell, HIGH);
@@ -559,8 +564,8 @@ fn quick(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &Settings) {
         let ink = p.sheet.alpha(1.0).mix(p.text.alpha(1.0), 0.72 + 0.28 * lit);
         let wide = (cell - 18.0 - 14.0) / 118.0;
         lettering(ui, q, c.mid(), wide.min(1.0), ink);
-        let words = if here { t("In your fonts").to_string() } else { format!("{} · {}", t(q.about), q.size()) };
-        ui.g.text(&words, rect(b.x + 11.0, b.y + 76.0, cell - 40.0, 18.0), &Font::new(12.0, 500), p.subtle);
+        let words = if here { t("In your fonts").to_string() } else if sizes && fits[n] { about(q) } else { t(q.about).to_string() };
+        ui.g.text(&words, rect(b.x + 11.0, b.y + 76.0, cell - 40.0, 18.0), &small, p.subtle);
         let mark = rect(b.right() - 30.0, b.y + 76.0, 18.0, 18.0);
         if coming {
             ui.spinner(mark.mid().0, mark.mid().1, 6.0, p.text);

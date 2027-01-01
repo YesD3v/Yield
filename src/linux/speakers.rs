@@ -305,6 +305,8 @@ pub struct Output {
     pub delay: f64,
     pub running: bool,
     pub set_volume: f32,
+    /// What waits and is louder than full scale: until which sample, and how loud.
+    pub peaks: std::collections::VecDeque<(u64, f32)>,
     /// How loud the last sample was made, and how loud the next ones should be.
     gain: (f32, f32),
     /// Samples handed over since it was last emptied.
@@ -358,6 +360,7 @@ impl Output {
             delay: 0.0,
             running: false,
             set_volume: -1.0,
+            peaks: Default::default(),
             gain: (0.0, 0.0),
             given: 0,
             tail: (0.0, None),

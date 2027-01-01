@@ -328,7 +328,7 @@ pub fn still(app: &mut App, ui: &mut Ui, r: Rect, open: f32, name: &str) {
 
 // ---------------------------------------------------------------- its page in Settings
 
-/// Everything on that page that "Start over" puts back.
+/// Everything on that page that "Reset to default" puts back.
 fn looks(s: &Settings) -> impl PartialEq + '_ {
     let logo = (&s.logo, s.logo_size, s.logo_detail, &s.logo_fill, &s.logo_color, &s.logo_colors, &s.logo_fade_from, &s.logo_fade_to, s.logo_fade_rest, &s.logo_fade_way, s.logo_fade_middle);
     ((&s.icon_set, &s.sidebar_icons, &s.player_icons, &s.control_icons), logo)
@@ -345,11 +345,11 @@ fn sizes(ui: &mut Ui, r: &mut Rows, look: &mut IconLook, about: &str, set: &str)
 fn paints(app: &mut App, ui: &mut Ui, r: &mut Rows, look: &mut IconLook, name: &str) -> bool {
     let (p, cover) = (ui.p, ui.cover);
     let mut hit = r.choice(ui, &icons::PALETTE, name, "A fade goes from the first one to the last", &mut look.fill, &logo::FILLS[..2]);
-    hit |= r.color(app, ui, &icons::PALETTE, "Their color", "", &mut look.color, Normal::Automatic(p.subtle), &cover);
+    hit |= r.color(app, ui, &icons::PALETTE, "Icon color", "", &mut look.color, Normal::Automatic(p.subtle), &cover);
     let first = look::picked(&look.color, p.subtle, &cover);
-    r.fold(ui, name, look.fill == "fade", |r, ui| hit |= r.color(app, ui, &icons::PALETTE, "Fades into", "", &mut look.fade_to, Normal::Fades(first.fade(FAINT), "Almost nothing"), &cover));
-    hit |= r.color(app, ui, &icons::CHECK, "The one that's open", "", &mut look.on, Normal::Automatic(p.accent), &cover);
-    hit | r.color(app, ui, &icons::LAYERS, "Behind the one that's open", "", &mut look.back, Normal::Automatic(p.selected), &icon_sets::behind(&cover))
+    r.fold(ui, name, look.fill == "fade", |r, ui| hit |= r.color(app, ui, &icons::PALETTE, "Gradient end color", "", &mut look.fade_to, Normal::Fades(first.fade(FAINT), "Almost nothing"), &cover));
+    hit |= r.color(app, ui, &icons::CHECK, "Active item", "", &mut look.on, Normal::Automatic(p.accent), &cover);
+    hit | r.color(app, ui, &icons::LAYERS, "Active item background", "", &mut look.back, Normal::Automatic(p.selected), &icon_sets::behind(&cover))
 }
 
 /// The icons in one place as they look now, side by side: the ones next to the player on a bit of its bar.
@@ -400,7 +400,7 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
     let least = Size::least(s.sidebar_icons.large()) as f64;
     let mut wide = s.sidebar_width.clamp(least, WIDEST);
-    if r.slide(ui, &icons::FULL_SCREEN, "Width when it's closed", "", &mut wide, (least, WIDEST, 1.0), |v| format!("{v:.0}")) {
+    if r.slide(ui, &icons::FULL_SCREEN, "Width when collapsed", "", &mut wide, (least, WIDEST, 1.0), |v| format!("{v:.0}")) {
         s.sidebar_width = wide;
         hit = true;
     }
@@ -408,7 +408,7 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.card(ui);
     let came = Settings::default();
     let changed = order(&s) != MOVABLE || !s.sidebar_hidden.is_empty() || s.sidebar_width != came.sidebar_width;
-    if r.only(ui, changed).sure(ui, &icons::UNDO, "Start over", "Everything here goes back to how it came", (Some(&icons::UNDO), "Reset"), "Sure?") {
+    if r.only(ui, changed).sure(ui, &icons::UNDO, "Reset to default", "Everything here goes back to how it came", (Some(&icons::UNDO), "Reset"), "Sure?") {
         (s.sidebar_order, s.sidebar_hidden, s.sidebar_width) = (came.sidebar_order, came.sidebar_hidden, came.sidebar_width);
         hit = true;
     }
@@ -470,7 +470,7 @@ pub fn icons_page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.card(ui);
     let came = Settings::default();
     let changed = looks(&s) != looks(&came);
-    if r.only(ui, changed).sure(ui, &icons::UNDO, "Start over", "Everything here goes back to how it came. Your own icon sets stay", (Some(&icons::UNDO), "Reset"), "Sure?") {
+    if r.only(ui, changed).sure(ui, &icons::UNDO, "Reset to default", "Everything here goes back to how it came. Your own icon sets stay", (Some(&icons::UNDO), "Reset"), "Sure?") {
         let d = came;
         s = Settings {
             icon_set: d.icon_set, sidebar_icons: d.sidebar_icons, player_icons: d.player_icons, control_icons: d.control_icons,
@@ -574,6 +574,10 @@ pub fn ground(app: &mut App, ui: &mut Ui, r: Rect) {
             (from, to) = (from.mix(white, 0.58), to.mix(white, 0.74));
         }
         ui.g.fill_fade(r, 0.0, (r.x, r.y), (r.right(), r.bottom()), &[(0.0, from), (1.0, to)]);
+        if !p.light {
+            // (As dark as the window's own background gets under a pane.)
+            ui.g.fill(r, 0.0, Color::rgb(0.0, 0.0, 0.0).alpha(0.34 + 0.3 * (1.0 - app.set.backdrop_brightness as f32 / 100.0)));
+        }
     } else {
         ui.g.fill(r, 0.0, p.window);
     }
@@ -671,18 +675,18 @@ fn logo_colors(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings) -> bo
     let main = Normal::Automatic(one);
     let mut hit = r.choice(ui, &icons::PALETTE, "Logo color", "", &mut s.logo_fill, &logo::FILLS);
     let fill = match s.logo_fill.as_str() { "fade" => 1, "colorful" => 2, _ => 0 };
-    r.fold(ui, "logo flat", fill == 0, |r, ui| hit |= r.color(app, ui, &icons::PALETTE, "Its color", "", &mut s.logo_color, main, &cover));
+    r.fold(ui, "logo flat", fill == 0, |r, ui| hit |= r.color(app, ui, &icons::PALETTE, "Color", "", &mut s.logo_color, main, &cover));
     r.fold(ui, "logo fade", fill == 1, |r, ui| {
-        hit |= r.color(app, ui, &icons::PALETTE, "Starts with", "", &mut s.logo_fade_from, main, &cover);
-        hit |= r.color(app, ui, &icons::PALETTE, "Fades into", "Nothing lets what's behind it show through", &mut s.logo_fade_to, Normal::Fades(one.alpha(0.0), "Nothing"), &cover);
+        hit |= r.color(app, ui, &icons::PALETTE, "Gradient start color", "", &mut s.logo_fade_from, main, &cover);
+        hit |= r.color(app, ui, &icons::PALETTE, "Gradient end color", "Nothing lets what's behind it show through", &mut s.logo_fade_to, Normal::Fades(one.alpha(0.0), "Nothing"), &cover);
         let ways = logo::WAYS;
         let now = ways.iter().find(|w| w.0 == s.logo_fade_way).map_or(t(ways[0].1), |w| t(w.1));
         r.pick(app, ui, &icons::SORT, "Direction", "", now, |_| ways.into_iter().map(|(key, name)| Item::Do(&icons::SORT, t(name).into(), Box::new(move |a: &mut App| {
             a.set.logo_fade_way = key.into();
             a.save_settings();
         }))).collect());
-        hit |= r.slide(ui, &icons::EQUALIZER, "Middle of the fade", "Early or late on the way", &mut s.logo_fade_middle, (5.0, 95.0, 5.0), |v| format!("{v:.0}%"));
-        r.fold(ui, "logo rest", look::untouched(&s.logo_fade_to), |r, ui| hit |= r.slide(ui, &icons::SHOW, "Left at the end", "How much of it can still be seen there", &mut s.logo_fade_rest, (0.0, 70.0, 5.0), |v| format!("{v:.0}%")));
+        hit |= r.slide(ui, &icons::EQUALIZER, "Gradient midpoint", "Moves the middle of the gradient", &mut s.logo_fade_middle, (5.0, 95.0, 5.0), |v| format!("{v:.0}%"));
+        r.fold(ui, "logo rest", look::untouched(&s.logo_fade_to), |r, ui| hit |= r.slide(ui, &icons::SHOW, "Opacity at the end", "How visible the end of the gradient is", &mut s.logo_fade_rest, (0.0, 70.0, 5.0), |v| format!("{v:.0}%")));
     });
     r.fold(ui, "logo colorful", fill == 2, |r, ui| {
         s.logo_colors.resize(3, String::new());
@@ -813,7 +817,7 @@ fn editor(app: &mut App, ui: &mut Ui, r: &mut Rows, s: &mut Settings, mut e: ico
     if s.own_icons.iter().any(|i| i.colorful && !i.full) {
         r.line(ui, 16.0);
         let mut colors = !plain;
-        if r.switch(ui, &icons::PALETTE, "Keep their colors", "Icons of yours that have colors. Off, they're in one color like the others", &mut colors) {
+        if r.switch(ui, &icons::PALETTE, "Keep original colors", "Icons of yours that have colors. Off, they're in one color like the others", &mut colors) {
             s.own_icon_sets[at].plain = !colors;
             hit = true;
         }

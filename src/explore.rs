@@ -161,7 +161,7 @@ impl ChartAlbum {
         let subtitle = match self.released.filter(|_| date) {
             Some(d) => {
                 let (_, m, d) = store::civil(d);
-                format!("{} · {} {d}", self.artist, t(MONTHS[m as usize - 1].get(..3).unwrap_or("")))
+                format!("{} · {}", self.artist, tf("{0} {1}", &[&t(MONTHS[m as usize - 1].get(..3).unwrap_or("")), &d]))
             }
             None => self.artist.clone(),
         };

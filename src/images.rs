@@ -12,9 +12,14 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Condvar, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const BUDGET: usize = 28 << 20;
+/// (See `Settings::covers_held_mb`.)
+static BUDGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(28 << 20);
+
+pub fn hold(mb: i64) {
+    BUDGET.store((mb.clamp(4, 512) as usize) << 20, std::sync::atomic::Ordering::Relaxed);
+}
 
 enum Job {
     Cover(String, u32),
@@ -93,6 +98,11 @@ fn make(url: &str, size: u32) -> Option<Pixels> {
     if let Some(what) = url.strip_prefix("wave:") {
         return crate::presets::make(what, size);
     }
+    // What a background is made of: another one of these, tiny and blurred, or soft and without a border.
+    if let Some((soft, from)) = [("blur:", false), ("soft:", true)].into_iter().find_map(|(p, soft)| Some((soft, url.strip_prefix(p)?))) {
+        let blur = crate::space::lively(&look::mood(make(from, 64)?).blur).0;
+        return Some(if soft { crate::space::soften(&blur) } else { blur });
+    }
     if let Some((id, _)) = url.strip_prefix("list:").and_then(|r| r.split_once('|')) {
         return Some(covers::list(id, false, size));
     }
@@ -161,10 +171,35 @@ struct Entry {
     /// The color in its bottom right corner.
     corner: Option<[f32; 3]>,
     waiting: Option<Pixels>,
-    used: u64,
-    since: f64,
+    /// When it was last on the screen: in which frame, and when that was.
+    used: (u64, Instant),
+    /// When it got there. (Not by a window's own clock: each has another one, and they share the pictures. The miniplayer
+    /// showed nothing where the large window had loaded a cover before.)
+    since: Instant,
+    /// It's on its way, or here.
     asked: bool,
+    /// How often it couldn't be fetched, and when that was last.
+    failed: Option<(u32, Instant)>,
 }
+
+impl Entry {
+    /// Nobody shows it any more. (Frames of all windows count: while the large one moves, the small ones draw a few times
+    /// a second only. So it's a while, too.)
+    fn gone(&self, frame: u64) -> bool {
+        self.used.0 + 30 < frame && self.used.1.elapsed() > Duration::from_millis(600)
+    }
+
+    /// How long until it's asked for: not at all, or later and later if it couldn't be fetched. (None: it's given up.)
+    fn wait(&self) -> Option<Duration> {
+        match self.failed {
+            None => Some(Duration::ZERO),
+            Some((times, at)) => (times <= TRIES).then(|| Duration::from_secs(1 << times).saturating_sub(at.elapsed())),
+        }
+    }
+}
+
+/// How often a picture that couldn't be fetched is asked for again.
+const TRIES: u32 = 5;
 
 #[derive(Default)]
 pub struct Images {
@@ -173,11 +208,13 @@ pub struct Images {
     device: usize,
     pub bytes: usize,
     pub pending: usize,
+    /// The next time one that's on the screen is asked for again.
+    again: Option<Duration>,
 }
 
 impl Images {
     /// The picture at this address, about `size` points big, and how far it has faded in. None while it's coming.
-    pub fn get(&mut self, g: &Gfx, url: &str, size: f32, now: f64) -> Option<(Image, f32)> {
+    pub fn get(&mut self, g: &Gfx, url: &str, size: f32) -> Option<(Image, f32)> {
         if self.device != g.device_key() {
             // A graphics device of its own: the pictures made for the last one can't be shown on it.
             self.device = g.device_key();
@@ -187,13 +224,19 @@ impl Images {
         // A few sizes only, so one picture isn't kept five times.
         let want = (size * g.scale) as u32;
         let size = [64, 112, 224, 360, 600, 1200, 2600].into_iter().find(|s| *s >= want * 9 / 10).unwrap_or(2600);
-        let frame = self.frame;
-        let e = self.all.entry((url.to_string(), size)).or_insert(Entry { image: None, corner: None, waiting: None, used: frame, since: 0.0, asked: false });
-        e.used = frame;
+        let (frame, now) = (self.frame, Instant::now());
+        let e = self.all.entry((url.to_string(), size)).or_insert(Entry { image: None, corner: None, waiting: None, used: (frame, now), since: now, asked: false, failed: None });
+        e.used = (frame, now);
         if !e.asked {
-            e.asked = true;
-            self.pending += 1;
-            ask(Job::Cover(url.into(), size));
+            match e.wait() {
+                Some(wait) if wait.is_zero() => {
+                    e.asked = true;
+                    self.pending += 1;
+                    ask(Job::Cover(url.into(), size));
+                }
+                Some(wait) => self.again = Some(self.again.map_or(wait, |a| a.min(wait))),
+                None => {}
+            }
         }
         if let Some(p) = e.waiting.take() {
             e.image = g.upload(&p);
@@ -201,7 +244,7 @@ impl Images {
             e.since = now;
             self.bytes += p.data.len();
         }
-        let shown = ((now - e.since) / 0.22).clamp(0.0, 1.0) as f32;
+        let shown = ((now - e.since).as_secs_f32() / 0.22).min(1.0);
         e.image.clone().map(|i| (i, shown))
     }
 
@@ -216,10 +259,23 @@ impl Images {
         match self.all.get_mut(&key) {
             // What it was for is off the screen by now. It would wait in memory for somebody to come back; it's just as
             // well read again then.
-            Some(e) if e.used + 30 < now => { self.all.remove(&key); }
-            Some(e) => e.waiting = p,
+            Some(e) if e.gone(now) => { self.all.remove(&key); }
+            Some(e) => {
+                (e.asked, e.failed) = if p.is_some() { (true, None) } else { (false, Some((e.failed.map_or(1, |f| f.0 + 1), Instant::now()))) };
+                e.waiting = p;
+            }
             None => {}
         }
+    }
+
+    /// The internet is back: what couldn't be fetched is asked for again right away.
+    pub fn missed(&mut self) {
+        self.all.retain(|_, e| e.failed.is_none());
+    }
+
+    /// In how many seconds a picture on the screen is asked for again that couldn't be fetched. (Then a frame is needed.)
+    pub fn wait(&mut self) -> Option<f64> {
+        self.again.take().map(|a| a.as_secs_f64() + 0.02)
     }
 
     /// Once a frame: lets go of what wasn't seen for a while, when there's too much.
@@ -229,14 +285,15 @@ impl Images {
             return;
         }
         let now = self.frame;
-        self.all.retain(|_, e| e.waiting.is_none() || e.used + 30 > now);
-        if self.bytes < BUDGET {
+        self.all.retain(|_, e| e.waiting.is_none() || !e.gone(now));
+        let budget = BUDGET.load(std::sync::atomic::Ordering::Relaxed);
+        if self.bytes < budget {
             return;
         }
-        let mut old: Vec<_> = self.all.iter().filter(|(_, e)| e.image.is_some() && e.used + 30 < self.frame).map(|(k, e)| (e.used, k.clone())).collect();
+        let mut old: Vec<_> = self.all.iter().filter(|(_, e)| e.image.is_some() && e.gone(now)).map(|(k, e)| (e.used.0, k.clone())).collect();
         old.sort();
         for (_, k) in old {
-            if self.bytes < BUDGET * 3 / 4 {
+            if self.bytes < budget * 3 / 4 {
                 break;
             }
             if let Some(i) = self.all.remove(&k).and_then(|e| e.image) {
@@ -260,6 +317,43 @@ pub type MoodOf = Option<Mood>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(frame: u64, ago: u64, failed: Option<(u32, u64)>) -> Entry {
+        let before = |ms: u64| Instant::now().checked_sub(Duration::from_millis(ms)).unwrap();
+        Entry { image: None, corner: None, waiting: None, used: (frame, before(ago)), since: before(ago), asked: true, failed: failed.map(|(n, ago)| (n, before(ago))) }
+    }
+
+    /// The tray's menu draws ten times a second. With the large window next to it on a fast screen, its covers were thrown
+    /// away before it could show them.
+    #[test]
+    fn a_slow_window_keeps_its_covers() {
+        assert!(!entry(100, 110, None).gone(140));
+        // Off the screen for a second; and a page that stands still draws no frames at all.
+        assert!(entry(100, 1000, None).gone(160));
+        assert!(!entry(100, 60_000, None).gone(103));
+    }
+
+    #[test]
+    fn what_failed_is_asked_for_again() {
+        assert_eq!(entry(0, 0, None).wait(), Some(Duration::ZERO));
+        assert!(entry(0, 0, Some((1, 0))).wait().is_some_and(|w| w > Duration::from_millis(1900)));
+        assert_eq!(entry(0, 0, Some((1, 2001))).wait(), Some(Duration::ZERO));
+        assert!(entry(0, 0, Some((4, 2001))).wait().is_some_and(|w| w > Duration::from_secs(13)));
+        assert_eq!(entry(0, 0, Some((TRIES + 1, 999))).wait(), None);
+        let mut all = Images::default();
+        all.all.insert(("a".into(), 64), entry(0, 0, None));
+        all.arrived("a".into(), 64, None);
+        all.arrived("a".into(), 64, None);
+        let e = &all.all[&("a".to_string(), 64)];
+        assert_eq!((e.asked, e.failed.map(|f| f.0)), (false, Some(2)));
+        // It came after all.
+        all.arrived("a".into(), 64, Some(Pixels { data: vec![0; 4], w: 1, h: 1 }));
+        let e = &all.all[&("a".to_string(), 64)];
+        assert!(e.asked && e.failed.is_none() && e.waiting.is_some());
+        all.arrived("a".into(), 64, None);
+        all.missed();
+        assert!(all.all.is_empty());
+    }
 
     #[test]
     fn one_color_is_a_blank_picture() {

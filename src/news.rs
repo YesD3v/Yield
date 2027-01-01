@@ -18,7 +18,16 @@ struct News {
     fixed: &'static [&'static str],
 }
 
-const ALL: [News; 9] = [
+const ALL: [News; 10] = [
+    News {
+        version: "2026.12.31",
+        added: &[
+            "An equalizer with ten bands, up to 20 dB, and the music moving behind them", "A bass booster, and ten effects like Underwater and Next door",
+            "Liquid Glass with thick, lit rims, and settings for frost, depth and light", "Choose which colors come from the cover", "The cover can turn in 3D behind Liquid Glass and behind Cinema", "Your own proxy, for YouTube or for everything, in Settings and in the tour", "Lossless: your own FLAC, ALAC or WAV plays instead of the stream", "Take everything to another device over the Wi-Fi, or keep it in a file", "Yield speaks Russian now",
+        ],
+        changes: &["Previews next to the settings, and a list to jump between a page's sections", "Settings have clearer names, in a smaller window", "Shuffle, repeat and refresh move along their own lines", "Yield rests while other windows cover it", "Alt+Tab works in full screen: Yield stays behind the other window"],
+        fixed: &["Far fewer questions to YouTube, and songs go on by themselves after it refused", "Songs no longer stand still at 0:00 on some speakers and headphones", "Home fills up without songs from Spotify, too", "Arabic and Hebrew lyrics are in the right order", "Covers show up right away in the miniplayer and in the tray's menu", "Lyrics over a video are white in Halftone, too", "Playlists shared from Deezer's app open again", "Search says when YouTube limits you, instead of “Nothing found”", "In Cinema the song only moves once it's certain that it has no lyrics"],
+    },
     News { version: "2026.12.28.2", added: &[], changes: &["With “Hide AI music” on, AI songs in your library are gray and don't play"], fixed: &["AI songs are found much sooner in what you search for or open"] },
     News {
         version: "2026.12.28",

@@ -5,7 +5,7 @@
 //! it on top, and the buttons and times come in when there's room; or just the song, small. Under it, the lyrics, on a
 //! background of their own. Everything that's set glides from what it was to what it is. (Its window is in win.rs.)
 
-use crate::app::{App, Overlay, Repeat, WindowAction};
+use crate::app::{App, Overlay, WindowAction};
 use crate::gfx::*;
 use crate::icons;
 use crate::lang::t;
@@ -240,6 +240,9 @@ pub fn draw(app: &mut App, ui: &mut Ui, m: &mut Mini) {
         }
     }
     app.images.tidy();
+    if let Some(s) = app.images.wait() {
+        ui.later(s);
+    }
 }
 
 /// A key to press, in the round: it goes down now and then, to say what to do.
@@ -284,7 +287,7 @@ fn sing(app: &mut App, ui: &mut Ui, m: &mut Mini, r: Rect, size: f32, shown: f32
         m.words.clear();
         for l in app.lines() {
             // Timed word by word, every word has its own place, and lights up on its own.
-            let (at, high) = if l.word_timed && !l.is_break && !l.words.is_empty() { crate::lyric_view::flow(ui, &l.words, &Font { align: 0, wrap: false, ..f }, inner.w, f.align == 1) } else { (vec![], ui.g.measure(if l.is_break || l.text.is_empty() { " " } else { &l.text }, &f, inner.w).1) };
+            let (at, high) = if l.word_timed && !l.is_break && !l.words.is_empty() { crate::lyric_view::flow(ui, &l.words, &Font { align: 0, wrap: false, ..f }, inner.w, if align == 0 && rtl(&l.text) == Some(true) { 2 } else { align }) } else { (vec![], ui.g.measure(if l.is_break || l.text.is_empty() { " " } else { &l.text }, &f, inner.w).1) };
             m.words.push(at);
             y += high + size * 0.18;
             rows.push(y);
@@ -327,7 +330,7 @@ fn sing(app: &mut App, ui: &mut Ui, m: &mut Mini, r: Rect, size: f32, shown: f32
                 let part = if now == Some(i) { ((at - w.start) / (w.end - w.start).max(0.05)).clamp(0.0, 1.0) as f32 } else { 1.0 };
                 let (x, y) = (inner.x + wx, y + wy);
                 if bare > 0.01 {
-                    under(ui, &w.text, rect(x, y, inner.w, tall), &one, bare * dim.mix(bright, lit).a);
+                    under(ui, w.text.trim_end(), rect(x, y, inner.w, tall), &one, bare * dim.mix(bright, lit).a);
                 }
                 ui.g.text_swept(&w.text, x, y, &one, dim, dim.mix(bright, lit), part);
             }
@@ -519,9 +522,9 @@ fn buttons(app: &mut App, ui: &mut Ui, r: Rect) {
     if ui.icon_button_in(id("mini on"), &icons::NEXT, at(x + 49.0, 36.0), 16.0, t("Next"), soft, 18.0) {
         app.skip(true);
     }
-    let icon = if app.repeat == Repeat::One { &icons::REPEAT_ONE } else { &icons::REPEAT };
-    let c = if app.repeat == Repeat::Off { look::Palette::default_soft() } else { p.accent };
-    if ui.icon_button_in(id("mini repeat"), icon, at(r.right() - 12.0, 36.0), 14.0, t("Repeat"), c, 18.0) {
+    let (b, how) = (at(r.right() - 12.0, 36.0), app.repeat as u8);
+    let c = if how == 0 { look::Palette::default_soft() } else { p.accent };
+    if ui.button_with(id("mini repeat"), b, t("Repeat"), 18.0, |ui, _| crate::turns::repeat(ui, id("mini repeat sign"), b, (14.0, 1.0), how, c)) {
         app.cycle_repeat();
     }
 }

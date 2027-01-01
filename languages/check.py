@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: LicenseRef-Yield-1.0
 """Compares the language files with what the code says: python languages/check.py [--unused]
 
-Every text in the code that looks like one for people has to be in all five files, with the same {0} {1} in it. What only
+Every text in the code that looks like one for people has to be in all six files, with the same {0} {1} in it. (Russian
+writes the forms a word takes after a number: {0:песня|песни|песен}.) What only
 looks like one (an address, a color, something for the log) is in NOT_SAID below.
 """
 import glob, json, os, re, sys
@@ -38,7 +39,7 @@ def unescape(s):
 
 
 # Before a string that isn't for people.
-SILENT = re.compile(r'(log\(&?|format!\(|log\(&format!\(|expect\(|panic!\(|assert!\(.*|println!\(|w!\(|h!\(|s!\(|include_str!\(|join\(&?|header\(|rename_all = |name\(|starts_with\(|ends_with\(|contains\(|strip_prefix\(|strip_suffix\(|find\(|split\(|Err\(|Error::Other\(|Error::Down\(|between\(.*|pointer\(|save\(|load\(|env::var(_os)?\(|env!\(|\[|== |=> |split_once\()$')
+SILENT = re.compile(r'(log\(&?|format!\(|log\(&format!\(|expect\(|panic!\(|assert!\(.*|println!\(|w!\(|h!\(|s!\(|include_str!\(|join\(&?|header\(|rename_all = |skip_serializing_if = |name\(|starts_with\(|ends_with\(|contains\(|strip_prefix\(|strip_suffix\(|find\(|split\(|Err\(|Error::Other\(|Error::Down\(|between\(.*|pointer\(|save\(|load\(|env::var(_os)?\(|env!\(|\[|== |=> |split_once\()$')
 NOT_SAID = set(filter(None, open(os.path.join(here, 'not-said.txt'), encoding='utf-8').read().split('\n'))) if os.path.exists(os.path.join(here, 'not-said.txt')) else set()
 
 
@@ -63,11 +64,11 @@ def said():
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     texts, wrong = said(), 0
-    parts = lambda s: sorted(re.findall(r'\{(\d+)', s))
+    parts = lambda s: sorted(set(re.findall(r'\{(\d+)\}', s)))
     for f in sorted(glob.glob(here + '/*.json')):
         have = json.load(open(f, encoding='utf-8'))
         missing = [k for k in texts if k not in have]
-        misfit = [k for k, v in have.items() if parts(k) != parts(v)]
+        misfit = [k for k, v in have.items() if parts(k) != parts(v) or any(f.count('|') != 2 or n not in parts(k) for n, f in re.findall(r'\{(\d+):([^}]*)\}', v))]
         unused = [k for k in have if k not in texts]
         print(f'{os.path.basename(f)}: {len(have)} texts, {len(missing)} missing, {len(misfit)} with other parts, {len(unused)} perhaps unused')
         if not wrong:

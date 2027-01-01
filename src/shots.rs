@@ -76,6 +76,21 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                 app.search.edit.set(with);
                 app.search_changed();
             }
+            // Everything on its way to another device: "carry=asked", or any other of its steps.
+            "carry" => app.carry_pretend(with),
+            // Or for real: "data=send", "data=until,found", "data=save,C:/all.json"...
+            "data" => match with.strip_prefix("until,") {
+                Some(at) => {
+                    let since = Instant::now();
+                    while app.carry_at() != at && since.elapsed().as_secs() < 25 {
+                        last = frames(&mut app, &mut ui, &mut stage, Duration::from_millis(60)).or(last);
+                    }
+                    println!("at {}", app.carry_at());
+                }
+                None => app.carry_press(with),
+            },
+            // Nobody answered for a part of it: "unanswered=3" is playlists.
+            "unanswered" => app.search.silent[with.parse::<usize>().unwrap_or(3).min(3)] = Some(crate::net::Silent::Limited),
             "settings" => {
                 app.overlay = Overlay::Settings;
                 app.settings_page = if with.is_empty() { "you".into() } else { with.into() };
@@ -173,6 +188,17 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                 app.lyrics_pick = 0;
             }
             // Second voices, two in one line.
+            // Read from right to left, some with foreign words in them; "ltr": none of that.
+            "arabic" => {
+                let all = ["يا قمر الليل، غني لي (مرة أخرى)", "نمشي معا على شاطئ البحر حتى يطلع الصباح", "say it again يا صديقي", "Good morning my friend", "في 2026 نرقص مع Yield طول الليل!"];
+                app.lyrics = vec![crate::lyrics::Lyrics { from: "a test".into(), kind: 0, lines: crate::lyrics::ready(all.iter().enumerate().map(|(i, l)| {
+                    let from = app.position() - 1.1 + 4.0 * i as f64;
+                    let words: Vec<_> = l.split(' ').enumerate().map(|(k, w)| crate::lyrics::Word { text: format!("{w} "), start: from + 0.45 * k as f64, end: from + 0.45 * (k + 1) as f64, row: false }).collect();
+                    crate::lyrics::Line { time: Some(from), text: l.to_string(), word_timed: true, end: from + 0.45 * words.len() as f64, words, translation: if with == "notes" { "What it means, in English".into() } else { String::new() }, ..Default::default() }
+                }).collect()) }];
+                (app.lyrics_busy, app.lyrics_sure, app.lyrics_pick) = (false, true, 0);
+                app.lyrics_number += 1;
+            }
             "voices" => {
                 let at = app.position();
                 let line = |t: f64, words: &str| crate::lyrics::Line { time: Some(t), end: t + 4.0, text: words.into(), words: vec![crate::lyrics::Word { text: words.into(), start: t, end: t + 4.0, row: false }], ..Default::default() };
@@ -211,7 +237,7 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
             }
             "orbit" => app.set.orbit = true,
             "closed" => (app.set.show_queue, app.set.show_lyrics) = (false, false),
-            "words" => (app.lyrics, app.lyrics_busy) = (vec![], with == "late"),
+            "words" => (app.lyrics, app.lyrics_busy, app.lyrics_sure) = (vec![], with == "late", with != "late"),
             "mix" => app.go(View::Mix(with.into())),
             "stats" => app.set.show_stats = true,
             "menu" => {
@@ -308,6 +334,34 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                     last = frames(&mut app, &mut ui, &mut stage, Duration::from_millis(60)).or(last);
                 }
             }
+            // Pictures of one place, one after the other, side by side: "film=x,y,w,h,count,ms,file.png".
+            "film" => {
+                let v: Vec<&str> = with.splitn(7, ',').collect();
+                let n: Vec<f32> = v[..6].iter().map(|n| n.parse().unwrap_or(0.0)).collect();
+                let (x, y, fw, fh) = ((n[0] * scale) as usize, (n[1] * scale) as usize, (n[2] * scale) as usize, (n[3] * scale) as usize);
+                let count = n[4] as usize;
+                let mut sheet = gfx::Pixels { data: vec![0; fw * count * fh * 4], w: (fw * count) as u32, h: fh as u32 };
+                let since = Instant::now();
+                for i in 0..count {
+                    while since.elapsed().as_secs_f32() * 1000.0 < i as f32 * n[5] {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    app.run_tasks();
+                    app.tick();
+                    ui.begin(w as f32 / scale, h as f32 / scale);
+                    let p = render(&mut app, &mut ui, &mut stage, w, h, scale);
+                    for row in 0..fh {
+                        let from = ((y + row) * w as usize + x) * 4;
+                        let to = (row * fw * count + i * fw) * 4;
+                        sheet.data[to..to + fw * 4].copy_from_slice(&p.data[from..from + fw * 4]);
+                    }
+                }
+                gfx::save_png(&sheet, v[6]).expect("a film");
+                continue;
+            }
+            "shuffle" => { app.toggle_shuffle(); continue; }
+            "repeat" => { app.cycle_repeat(); continue; }
+            "fetching" => { app.home_busy = with == "on"; continue; }
             // How long a picture takes to draw, over this many seconds (reading it back is in there too).
             "cost" => {
                 let (since, mut n) = (Instant::now(), 0);

@@ -256,15 +256,24 @@ struct Lately {
     round: u32,
     since: Option<Instant>,
     says: HashMap<u64, Option<Says>>,
+    /// How many there were the last time, and how long it's good for: longer and longer while the same things are on screen.
+    /// (Working all of it out touches 1.6 MB here and there, which would be back in memory for good.)
+    were: usize,
+    good_for: Duration,
 }
 
 thread_local!(static LATELY: std::cell::RefCell<Lately> = std::cell::RefCell::default());
 
 fn lately(k: u64, work: impl FnOnce() -> Option<Says>) -> Option<Says> {
     LATELY.with_borrow_mut(|l| {
-        if l.round != round() || l.since.is_none_or(|s| s.elapsed() > Duration::from_secs(2)) {
+        let same = l.round == round();
+        if !same || l.since.is_none_or(|s| s.elapsed() > l.good_for) {
+            l.good_for = if same && l.says.len() == l.were { (l.good_for * 2).min(Duration::from_secs(64)) } else { Duration::from_secs(2) };
+            (l.round, l.since, l.were) = (round(), Some(Instant::now()), l.says.len());
             l.says.clear();
-            (l.round, l.since) = (round(), Some(Instant::now()));
+        } else if l.good_for > Duration::from_secs(2) && l.says.len() >= l.were && !l.says.contains_key(&k) {
+            // Something else came on the screen: what isn't known of it is asked for soon.
+            (l.good_for, l.were) = (Duration::from_secs(2), 0);
         }
         *l.says.entry(k).or_insert_with(work)
     })

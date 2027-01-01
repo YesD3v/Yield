@@ -6,10 +6,14 @@
 
 use crate::gfx::*;
 use crate::icons::{self, Icon};
+use crate::lang::t;
 use crate::look::{Palette, palette};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
+
+/// How wide the mark of a lossless song is.
+pub const LOSSLESS: f32 = 18.0;
 
 pub type Id = u64;
 
@@ -167,6 +171,8 @@ impl Edit {
 pub struct Ui {
     pub g: Card,
     pub p: Palette,
+    /// How Liquid Glass is set, and what's behind it.
+    pub glass: crate::glass::Glass,
     /// The dark palette, for what stays dark in the light theme.
     /// What small things that float are made of: the look's own color, dark or light enough to read on.
     pub tint: Color,
@@ -237,6 +243,7 @@ impl Ui {
         Ui {
             g: g.into(),
             p,
+            glass: Default::default(),
             tint: Color::hex(0xFF1A1A1E),
             dark: p,
             cover: [p.accent; 2],
@@ -699,9 +706,15 @@ impl Ui {
         let y = if r.bottom() + bh + 10.0 < self.h { r.bottom() + 7.0 } else { r.y - bh - 7.0 };
         let b = rect(x, y, bw, bh);
         let p = self.p;
-        let back = if p.light { Color::hex(0xFFFDFDFE) } else { Color::hex(0xFF1E1E24) };
-        self.g.fill(b, 9.0, back.fade(shown));
-        self.g.edge(b, 9.0, 1.0, p.divider.fade(shown));
+        // Made of the look's own color, with a line like the quiet buttons'.
+        self.g.shadow(b, 9.0, 12.0, 3.0, if p.light { 0.12 } else { 0.3 } * shown);
+        self.g.fill(b, 9.0, self.tint.alpha(1.0).fade(shown));
+        if p.glass {
+            self.g.fill(b, 9.0, p.chip.fade(shown));
+            crate::glass::bead(self, b, 9.0, shown);
+        } else {
+            self.g.edge(b, 9.0, 1.0, p.accent.fade(0.32 * shown));
+        }
         self.g.text(&text, rect(x + 10.0, y + 6.0, w + 2.0, h), &f, p.text.fade(shown));
     }
 
@@ -967,6 +980,10 @@ impl Ui {
             let (top, low) = if p.light { (0.78, 0.5) } else { (0.23, 0.11) };
             self.g.fill_fade(r, radius, (0.0, r.y), (0.0, r.bottom()), &[(0.0, white.alpha(top * v)), (1.0, white.alpha(low * v))]);
             self.g.fill(r, radius, p.hover.fade(0.8 * h * v));
+            if self.glass.set.is_some() {
+                crate::glass::bead(self, r, radius, v);
+                return p.text.fade(v);
+            }
             let edge = if p.light { [(0.0, 0.95), (0.4, 0.6), (1.0, 0.45)] } else { [(0.0, 0.42), (0.4, 0.16), (1.0, 0.1)] };
             self.g.edge_fade(r, radius, &edge.map(|(at, a)| (at, white.alpha(a * v))));
             return p.text.fade(v);
@@ -975,6 +992,18 @@ impl Ui {
         self.g.fill(r, radius, p.accent.fade(h * v));
         self.g.edge(r, radius, 1.0, p.accent.fade(0.3 * (1.0 - h) * v));
         p.accent.mix(p.on_accent, h).fade(v)
+    }
+
+    /// Next to a setting's name: it takes more of the PC. `y` is the line's middle.
+    pub fn heavy(&mut self, x: f32, y: f32, o: f32) {
+        let (f, words) = (Font::new(11.0, 700), t("Heavy"));
+        let r = rect(x, y - 9.0, self.g.measure(words, &f, 0.0).0 + 15.0, 18.0);
+        let c = self.p.warn;
+        self.g.fill(r, 6.0, c.alpha(0.15 * o));
+        self.g.text_mid(words, rect(r.x + 7.5, r.y, r.w, r.h), &f, c.fade(o));
+        if self.inside(&r) {
+            self.tip(id("heavy"), r, t("Needs more of your processor and graphics card"));
+        }
     }
 
     /// A few words about something, on a small plate of what quiet buttons are made of. Returns how wide it is.
@@ -1033,6 +1062,9 @@ impl Ui {
     }
 
     pub fn pane_edge(&mut self, r: Rect, radius: f32) {
+        if self.p.glass && self.glass.set.is_some() {
+            return crate::glass::bead(self, r, radius, 1.0);
+        }
         let e = self.p.edge();
         if !e.is_empty() {
             self.g.edge_fade(r, radius, &e);
@@ -1445,7 +1477,12 @@ impl Ui {
         if self.p.glass {
             self.g.frost(r, radius, shown);
         }
-        self.g.fill(r, radius, tint.fade(shown));
+        // (As dark as the other panes, and as milky.)
+        let set = self.glass.set.filter(|_| self.p.glass);
+        self.g.fill(r, radius, tint.fade(shown * set.map_or(1.0, |s| 0.55 + 0.9 * s.dark)));
+        if let Some(s) = set {
+            self.g.fill(r, radius, Color::rgb(1.0, 1.0, 1.0).alpha((s.frost - 0.35) * 0.14).fade(shown));
+        }
         self.pane_edge(r, radius);
     }
 
@@ -1475,6 +1512,34 @@ impl Ui {
         let b = rect(x - 2.0, y - 3.0, 22.0, 18.5);
         if self.inside(&b) {
             self.tip(id(("ai mark", x.to_bits(), y.to_bits())), b, says.why());
+        }
+    }
+
+    /// Next to a song that plays from a lossless file. Under the pointer it says what's in it, and whether something changes it.
+    /// Light goes across it when such a song begins (`song`: which one), and when it's pointed at.
+    pub fn lossless_mark(&mut self, x: f32, y: f32, song: &str, what: &str, changed: bool) {
+        let b = rect(x, y - 2.5, LOSSLESS, LOSSLESS);
+        let c = self.p.accent;
+        self.g.icon(&icons::LOSSLESS, b, LOSSLESS * 0.8, c);
+        let (light, over) = (id("lossless light"), self.inside(&b.inset(-3.0)));
+        let which = (id(song) % 9973) as f32;
+        let new = self.glide(id("lossless song"), which, 1.0) != which;
+        let came = self.glide(id("lossless over"), if over { 1.0 } else { 0.0 }, 1.0) < 1.0 && over;
+        if new || came {
+            self.launch(light, 1.0, 0.0, 900.0);
+        }
+        let v = self.glide(light, 0.0, 900.0);
+        if v > 0.002 {
+            let band = rect(b.x - 12.0 + (b.w + 14.0) * (1.0 - v), b.y, 12.0, b.h);
+            self.g.push_fade(band, true, 6.0, 6.0);
+            self.g.icon(&icons::LOSSLESS, b, LOSSLESS * 0.8, if self.p.light { c.mix(Color::rgb(1.0, 1.0, 1.0), 0.75) } else { Color::rgb(1.0, 1.0, 1.0) });
+            self.g.pop_layer();
+        }
+        let around = b.inset(-3.0);
+        if self.inside(&around) {
+            let what = format!("{} · {what}", crate::lang::t("Lossless"));
+            let tip = crate::lang::tf(if changed { "{0}. Your effects or equalizer change how it sounds" } else { "{0}. It plays exactly as it was recorded" }, &[&what]);
+            self.tip(id(("lossless mark", x.to_bits())), around, &tip);
         }
     }
 

@@ -500,7 +500,9 @@ pub enum Pick {
     Icon,
     Font,
     Config,
-    /// Where a config goes.
+    /// A file with everything in it.
+    Data,
+    /// Where a config goes, or everything.
     Save,
 }
 
@@ -569,8 +571,11 @@ fn by_portal(what: Pick, name: &str, owner: Option<u32>) -> zbus::Result<Vec<Str
         Pick::Config => {
             how.insert("filters", kinds(t("Configs"), &["*.json"]));
         }
+        Pick::Data => {
+            how.insert("filters", kinds(t("Yield's data"), &["*.json"]));
+        }
         Pick::Save => {
-            how.insert("filters", kinds(t("Configs"), &["*.json"]));
+            how.insert("filters", kinds("JSON", &["*.json"]));
             how.insert("current_name", Value::from(name.to_string()));
         }
     }
@@ -593,6 +598,7 @@ fn title(what: Pick) -> &'static str {
         Pick::Picture | Pick::Icon => t("Pick a picture"),
         Pick::Font => t("Pick fonts"),
         Pick::Config => t("Import a config"),
+        Pick::Data => t("Open a saved file"),
         Pick::Save => t("Export"),
     }
 }
@@ -603,7 +609,7 @@ fn by_program(what: Pick, name: &str) -> zbus::Result<Vec<String>> {
         Pick::Picture => PICTURES.join(" "),
         Pick::Icon => ICONS.join(" "),
         Pick::Font => FONTS.join(" "),
-        Pick::Config | Pick::Save => "*.json".into(),
+        Pick::Config | Pick::Data | Pick::Save => "*.json".into(),
         _ => MUSIC.join(" "),
     };
     let mut z = Command::new("zenity");
@@ -611,7 +617,7 @@ fn by_program(what: Pick, name: &str) -> zbus::Result<Vec<String>> {
     match what {
         Pick::Folder => { z.arg("--directory"); }
         Pick::Music | Pick::Font => { z.args(["--multiple", "--file-filter", &kinds]); }
-        Pick::Picture | Pick::Icon | Pick::Config => { z.args(["--file-filter", &kinds]); }
+        Pick::Picture | Pick::Icon | Pick::Config | Pick::Data => { z.args(["--file-filter", &kinds]); }
         Pick::Save => { z.args(["--save", "--confirm-overwrite", "--filename", name]); }
     }
     let mut k = Command::new("kdialog");
@@ -619,7 +625,7 @@ fn by_program(what: Pick, name: &str) -> zbus::Result<Vec<String>> {
     match what {
         Pick::Folder => { k.args(["--getexistingdirectory", "."]); }
         Pick::Music | Pick::Font => { k.args(["--multiple", "--separate-output", "--getopenfilename", ".", &kinds]); }
-        Pick::Picture | Pick::Icon | Pick::Config => { k.args(["--getopenfilename", ".", &kinds]); }
+        Pick::Picture | Pick::Icon | Pick::Config | Pick::Data => { k.args(["--getopenfilename", ".", &kinds]); }
         Pick::Save => { k.args(["--getsavefilename", name, &kinds]); }
     }
     for mut c in [z, k] {

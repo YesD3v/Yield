@@ -28,7 +28,7 @@ unsafe-libopus = { version = "0.2", optional = true }
 skia = ["dep:skia-safe", "dep:rustybuzz", "dep:unicode-bidi", "dep:unicode-linebreak", "dep:image", "dep:unsafe-libopus"]
 
 [target.'cfg(windows)'.dependencies]
-ureq = { version = "3", default-features = false, features = ["native-tls", "json", "gzip"] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "json", "gzip", "socks-proxy"] }
 windows-numerics = "0.101"
 
 [target.'cfg(windows)'.dependencies.windows]
@@ -50,7 +50,7 @@ version = "0.101"
 features = ["Win32_System_IO"]
 
 [target.'cfg(not(windows))'.dependencies]
-ureq = { version = "3", default-features = false, features = ["rustls", "json", "gzip"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "json", "gzip", "socks-proxy"] }
 skia-safe = { version = "0.159", default-features = false, features = ["binary-cache", "gl", "pdf", "jpeg"] }
 rustybuzz = "0.20"
 unicode-bidi = "0.3"
@@ -67,6 +67,8 @@ openh264 = { version = "0.9", default-features = false, features = ["source"] }
 libloading = "0.8"
 libc = "0.2"
 unsafe-libopus = "0.2"
+# For moving data between devices. (It's in here anyway: rustls uses it. Windows has its own.)
+ring = "0.17"
 
 [profile.dev]
 opt-level = 1

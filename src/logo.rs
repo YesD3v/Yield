@@ -164,14 +164,14 @@ fn song(app: &mut App, ui: &mut Ui, r: Rect) {
     const LONG: f64 = 0.5;
     let Some(s) = app.current.clone() else { return };
     let Some(url) = crate::links::cover(&s) else { return app.want_cover(&s) };
-    let new = app.images.get(&ui.g, &url, r.w, ui.now).is_some();
+    let new = app.images.get(&ui.g, &url, r.w).is_some();
     let c = &mut app.logo_covers;
     if new && c.now.as_ref() != Some(&url) {
         *c = Covers { before: c.now.take(), now: Some(url), since: ui.now };
     }
     let part = crate::ui::ease_out(((ui.now - c.since) / LONG).clamp(0.0, 1.0) as f32);
     for (url, o) in [(c.before.clone().filter(|_| part < 1.0), 1.0), (c.now.clone(), part)] {
-        if let Some((img, _)) = url.and_then(|u| app.images.get(&ui.g, &u, r.w, ui.now)) {
+        if let Some((img, _)) = url.and_then(|u| app.images.get(&ui.g, &u, r.w)) {
             ui.g.image(&img, r, 0.0, o);
         }
     }

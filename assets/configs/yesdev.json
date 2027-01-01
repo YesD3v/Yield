@@ -12,6 +12,7 @@
     "BarFills": false,
     "BarLine": 6.0,
     "BarSize": 115.0,
+    "Bass": 0.0,
     "CinemaBarHides": true,
     "CinemaBarSeconds": 1.0,
     "CinemaCover": 90.0,
@@ -22,11 +23,15 @@
     },
     "CinemaVideo": true,
     "CinemaVideoBlur": 15.0,
+    "CinemaMotion": false,
     "CloseToTray": false,
     "ControlIcons": {
       "Size": 100.0,
       "Weight": 150.0
     },
+    "CoverBright": 0.0,
+    "CoverColor": "most",
+    "CoverColorful": 100.0,
     "DoubleClick": "play",
     "EqEnabled": true,
     "EqGains": [
@@ -40,6 +45,11 @@
     "GenreDynamic": false,
     "GenreIcons": true,
     "GenreNames": true,
+    "GlassDark": 50.0,
+    "GlassDepth": 60.0,
+    "GlassFrost": 35.0,
+    "GlassLight": 60.0,
+    "GlassRound": 18.0,
     "HomeVisual": "wave",
     "IconSet": "solid",
     "LibraryList": false,
@@ -94,6 +104,7 @@
     "OrbitSeconds": 3.0,
     "PauseOnUnplug": true,
     "PitchFollows": false,
+    "PlayCircle": 100.0,
     "PlayOnReplug": false,
     "PlayerIcons": {
       "Back": "dynamic1#FFA8A9",
@@ -109,6 +120,8 @@
     "RightPanelWidth": 466.0,
     "Room": "hall",
     "SameLoudness": false,
+    "Scene": "",
+    "SceneMuch": 80.0,
     "Semitones": 0.0,
     "ServiceCorner": true,
     "Shortcuts": {

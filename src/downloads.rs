@@ -240,11 +240,19 @@ impl App {
                     app.show_downloading();
                 });
             };
+            // After a lot of songs it goes on slowly, and while YouTube refuses not at all: asking faster is what makes it refuse.
+            let calm = || {
+                while !stop.load(Ordering::Relaxed) && !net::gone() && !crate::yt::YT.pace(&song).is_zero() {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            };
+            calm();
             let mut got = offline::download(&song, &stop, &part);
             if let Err(e) = &got {
                 if !stop.load(Ordering::Relaxed) && !net::is_offline() {
                     store::log(&format!("download: {}: {e}, trying again", song.title));
                     (0..40).take_while(|_| !stop.load(Ordering::Relaxed)).for_each(|_| std::thread::sleep(Duration::from_millis(100)));
+                    calm();
                     got = offline::download(&song, &stop, &part);
                 }
             }

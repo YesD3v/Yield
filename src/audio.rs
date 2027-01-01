@@ -48,6 +48,8 @@ struct Deck {
     reopen: bool,
     pause_on_unplug: bool,
     play_on_replug: bool,
+    /// Nobody sees anything of it: the sound is handed over in larger pieces, so the processor can sleep in between.
+    calm: bool,
     /// Paused because this output went away.
     gone: Option<String>,
     // What's heard: this moment of the song, at this time.
@@ -185,6 +187,10 @@ impl Player {
         self.with(|d| d.play_on_replug = on);
     }
 
+    pub fn set_calm(&self, on: bool) {
+        self.with(|d| d.calm = on);
+    }
+
     pub fn set_pause_on_unplug(&self, on: bool) {
         self.with(|d| d.pause_on_unplug = on);
     }
@@ -284,6 +290,7 @@ fn speakers(deck: &Shared, tell: &(dyn Fn(Event) + Send + Sync)) {
     let (mut stretch, mut chain) = (Stretch::new(44100), Chain::new(44100));
     let mut song = 0;
     let mut checked = Instant::now();
+    let (mut fails, mut failed) = (0u32, Instant::now());
     loop {
         // Asleep while there's nothing to play.
         {
@@ -350,9 +357,31 @@ fn speakers(deck: &Shared, tell: &(dyn Fn(Event) + Send + Sync)) {
         }
         let o = out.as_mut().unwrap();
         if let Err(e) = feed(deck, o, &mut stretch, &mut chain, tell) {
-            crate::store::log(&format!("audio: the output went away: {e}"));
+            // (Speakers that open and fail right away are tried a few times, slower and slower, and then it's said.)
+            fails = if failed.elapsed() < Duration::from_secs(5) { fails + 1 } else { 1 };
+            failed = Instant::now();
+            if fails == 1 {
+                crate::store::log(&format!("audio: the output went away: {e}"));
+            }
             let went = o.id.clone();
             out = None;
+            if fails > 6 {
+                crate::store::log(&format!("audio: gave up on this output after {fails} tries: {e}"));
+                fails = 0;
+                let mut d = deck.0.lock().unwrap();
+                let at = now_heard(&d);
+                if d.seek.is_none() && !d.eof {
+                    d.seek = Some(at);
+                }
+                (d.heard, d.heard_at, d.playing) = (at, None, false);
+                drop(d);
+                deck.1.notify_all();
+                tell(Event::NoOutput);
+                continue;
+            }
+            if fails > 1 {
+                std::thread::sleep(Duration::from_millis(100 << fails));
+            }
             let mut d = deck.0.lock().unwrap();
             // What was queued there was never heard.
             let at = now_heard(&d);
@@ -384,16 +413,24 @@ fn feed(deck: &Shared, o: &mut Output, stretch: &mut Stretch, chain: &mut Chain,
     if d.flush {
         o.stop();
         o.reset();
+        o.peaks.clear();
         o.running = false;
         stretch.reset();
         d.flush = false;
         d.heard_at = None;
     }
-    if d.volume != o.set_volume {
-        o.volume(d.volume)?;
-        o.set_volume = d.volume;
-    }
     let waiting = o.waiting()?;
+    // What waits was made for the volume from back then: with a boost it may be louder than full scale, and the system turns it
+    // down. Turned up quickly, it's let up only as far as that allows, for the fraction of a second until it's played.
+    let heard = d.written.saturating_sub(waiting as u64);
+    while o.peaks.front().is_some_and(|p| p.0 <= heard) {
+        o.peaks.pop_front();
+    }
+    let volume = d.volume.min(o.peaks.iter().map(|p| 1.0 / p.1).fold(1.0, f32::min).max(o.set_volume.min(d.volume)));
+    if volume != o.set_volume {
+        o.volume(volume)?;
+        o.set_volume = volume;
+    }
     let room = o.room(waiting);
     let mut made = 0;
     if room > 0 && d.seek.is_none() {
@@ -412,11 +449,15 @@ fn feed(deck: &Shared, o: &mut Output, stretch: &mut Stretch, chain: &mut Chain,
         made = n / 2;
         d.front += taken as f64 / o.rate as f64;
         if made > 0 {
-            chain.run(&mut block[..n], &fx, d.lufs);
+            chain.run(&mut block[..n], &fx, d.lufs, d.volume);
             for f in block[..n].chunks_exact(2) {
                 let at = d.written as usize & (d.tap.len() - 1);
                 d.tap[at] = (f[0] + f[1]) * 0.5;
                 d.written += 1;
+            }
+            let peak = block[..n].iter().fold(0f32, |m, x| m.max(x.abs()));
+            if peak > 1.0 {
+                o.peaks.push_back((d.written, peak));
             }
             o.write(&block[..n])?;
         }
@@ -433,7 +474,7 @@ fn feed(deck: &Shared, o: &mut Output, stretch: &mut Stretch, chain: &mut Chain,
         d.heard = if d.heard_at.is_none() || (raw - guess).abs() > 0.25 { raw.max(if d.heard_at.is_none() { d.heard.min(d.limit) } else { 0.0 }) } else { guess + (raw - guess) * 0.08 };
         d.heard_at = Some(Instant::now());
     }
-    let number = d.number;
+    let (number, calm) = (d.number, d.calm);
     if d.eof && d.ring.is_empty() && made == 0 && waiting == 0 {
         (d.heard, d.heard_at, d.playing, d.loaded) = (d.seconds, None, false, false);
         drop(d);
@@ -444,6 +485,15 @@ fn feed(deck: &Shared, o: &mut Output, stretch: &mut Stretch, chain: &mut Chain,
     if !o.running {
         o.start()?;
         o.running = true;
+    }
+    // Half of what fits is plenty to fill it up again in time. (Whatever is changed meanwhile wakes it.)
+    let long = queued as f64 / o.rate as f64;
+    if calm && long > 0.15 {
+        let d = deck.0.lock().unwrap();
+        if d.calm && !d.flush && d.playing {
+            drop(deck.1.wait_timeout(d, Duration::from_secs_f64(long - 0.10)).unwrap());
+        }
+        return Ok(());
     }
     o.wait();
     Ok(())

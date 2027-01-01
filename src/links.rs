@@ -73,8 +73,25 @@ impl Link {
     }
 }
 
+/// Where a share link leads: `at` is the address it ends up at, `page` what's there.
+fn landed(at: &str, page: &str) -> Option<Link> {
+    let real = |l: &Link| !matches!(l, Link::Short(_));
+    if let Some(l) = parse(at).filter(real) {
+        return Some(l);
+    }
+    // (It's an artist or so. What else is on that page isn't what was shared.)
+    if ["https://www.deezer.com/", "https://soundcloud.com/"].iter().any(|h| at.starts_with(h)) {
+        return None;
+    }
+    // Spotify's stays where it is, and its page says where to go.
+    page.match_indices("https://").map(|(i, _)| page[i..].split(['"', '\'', '<', '&', '\\', ' ']).next().unwrap_or(""))
+        .filter(|u| ["https://open.spotify.com/", "https://www.deezer.com/", "https://soundcloud.com/"].iter().any(|h| u.starts_with(h))).find_map(parse)
+}
+
 pub fn parse(text: &str) -> Option<Link> {
-    let text = text.trim();
+    // (Some apps share a sentence with the link in it.)
+    let text = text.find("https://").map_or(text, |i| &text[i..]).trim();
+    let text = if text.starts_with("https://") { text.split_whitespace().next().unwrap_or("") } else { text };
     if let Some(rest) = text.strip_prefix("spotify:") {
         let (kind, id) = rest.split_once(':')?;
         return matches!(kind, "playlist" | "album" | "track").then(|| Link::Spotify { kind: kind.into(), id: id.into() });
@@ -168,12 +185,11 @@ pub fn open(link: &Link, progress: &dyn Fn(usize, usize)) -> Result<Page> {
         Link::Amazon { kind, url } => amazon(kind, url),
         Link::SoundCloud { kind, url } => soundcloud(kind, url),
         Link::Short(url) => {
-            let html = net::get_text(url, &[])?;
-            let at = ["https://open.spotify.com/", "https://www.deezer.com/", "https://soundcloud.com/"].iter().find_map(|p| html.find(p));
-            let full = at.map(|i| html[i..].split(['"', '\'', '<', '&', '\\']).next().unwrap_or(""));
-            match full.and_then(parse) {
-                Some(l) if !matches!(l, Link::Short(_)) => open(&l, progress),
-                _ => net::other("that share link doesn't lead to a playlist, album or song"),
+            let (at, status, page) = net::follow(url)?;
+            match landed(&at, &page) {
+                Some(l) => open(&l, progress),
+                None if status != 404 && status >= 400 => Err(net::Error::Status(status)),
+                None => net::other("that share link doesn't lead to a playlist, album or song"),
             }
         }
     }
@@ -609,6 +625,23 @@ pub fn of(c: &Collection) -> Option<Link> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_links_lead_where_they_end_up() {
+        let deezer = |kind: &str, id: &str| Some(Link::Deezer { kind: kind.into(), id: id.into() });
+        // The page of a playlist names the one who made it first: that isn't what was shared.
+        let page = r#"<a href="https://www.deezer.com/en/profile/987654321">x</a><link href="https://www.deezer.com/en/playlist/7">"#;
+        assert_eq!(landed("https://www.deezer.com/en/playlist/1234567890?host=66&utm_source=user_sharing", page), deezer("playlist", "1234567890"));
+        assert_eq!(landed("https://www.deezer.com/en/album/15260777?host=1", ""), deezer("album", "15260777"));
+        // An artist isn't one of the albums on that page, and a link that's gone isn't anything.
+        assert_eq!(landed("https://www.deezer.com/en/artist/687?host=1", r#""https://www.deezer.com/en/album/1""#), None);
+        assert_eq!(landed("https://www.deezer.com/deezer-links-404", r#""https://www.deezer.com/search/""#), None);
+        // Spotify's says it on the page.
+        let page = r#"<a href="https://open.spotify.com/">y</a><a href="https://open.spotify.com/playlist/0aB1cD2eF3gH4iJ5kL6mN7?si=s1">x</a>"#;
+        assert_eq!(landed("https://spotify.app.link/aB3dE5fG7hJ?_p=c2", page), Some(Link::Spotify { kind: "playlist".into(), id: "0aB1cD2eF3gH4iJ5kL6mN7".into() }));
+        assert!(matches!(landed("https://soundcloud.com/podlodka/podlodka-166?ref=clipboard", ""), Some(Link::SoundCloud { .. })));
+        assert_eq!(parse("Listen to this playlist on Deezer: https://link.deezer.com/s/33nn9 \n"), Some(Link::Short("https://link.deezer.com/s/33nn9".into())));
+    }
 
     #[test]
     fn apple_and_soundcloud_links() {

@@ -60,18 +60,31 @@ struct Turn {
 /// How high the preview above a page is, with `room` for it and the settings. 0 for a page without one.
 pub fn high(app: &App, page: &str, room: f32) -> f32 {
     let (part, most) = match page {
-        "appearance" | "config" => (0.37, 216.0),
-        "sidebar" => (0.42, 250.0),
-        "icons" => (0.28, 152.0),
-        "fonts" => (0.36, 208.0),
-        "covers" => (0.27, 152.0),
-        "lyrics" | "mini" => (0.34, 200.0),
-        "discord" => (0.31, 176.0),
+        "appearance" | "config" | "fonts" => (0.27, 160.0),
+        "sidebar" => (0.32, 200.0),
+        "icons" => (0.24, 132.0),
+        "covers" => (0.22, 118.0),
+        "lyrics" | "mini" => (0.28, 164.0),
+        "discord" => (0.28, 160.0),
         // (With a song on, the player itself is there to be seen: see `bar::show`.)
         "bar" if !bar::on_show(app) => (0.22, 116.0),
         _ => return 0.0,
     };
     (room * part).min(most).round()
+}
+
+/// The same next to the settings, in a column this wide. 0 for a page that has none, or whose preview has to be wide.
+pub fn high_beside(page: &str, wide: f32) -> f32 {
+    match page {
+        "appearance" | "config" | "fonts" => wide * 0.86,
+        "covers" => wide * 0.9,
+        "sidebar" => wide * 1.02,
+        "icons" => 288.0,
+        "lyrics" => wide * 1.12,
+        "mini" => wide * 0.92,
+        "discord" => wide * 0.38,
+        _ => 0.0,
+    }.round()
 }
 
 impl Previews {
@@ -126,7 +139,7 @@ impl Previews {
                     let hex = |c: [f32; 3]| look::hex_of(look::from_hsv(c));
                     use_theme(&mut set, Some(&ColorTheme { main: hex(e.main), second: hex(e.second), ..Default::default() }));
                 }
-                let tall = whole(ui, &set, "look");
+                let tall = whole(ui, r, &set, "look");
                 picture::window(app, ui, r, (tall, ROUND, true), &set, self.time, "preview look");
             }
             ("config", _) => self.config(app, ui, r),
@@ -142,8 +155,9 @@ impl Previews {
 const ROUND: f32 = 16.0;
 
 /// How many points high Yield is thought to be in it, so that all of its sidebar's buttons and the player are there.
-fn whole(ui: &mut Ui, s: &Settings, name: &str) -> f32 {
-    let tall = screens::TITLE + sidebar::least_high(s) + bar::high(s) + 16.0;
+/// (In a high shape there's more of it, so it's as wide as a window has to be.)
+fn whole(ui: &mut Ui, r: Rect, s: &Settings, name: &str) -> f32 {
+    let tall = (screens::TITLE + sidebar::least_high(s) + bar::high(s) + 16.0).max(880.0 * r.h / r.w);
     ui.glide(id(("preview whole", name)), tall, 260.0)
 }
 
@@ -186,7 +200,12 @@ fn white(a: f32) -> Color {
 
 /// Draws `f` as if there were `high` points for it, or more. It gets how much room there is then.
 fn fitted(ui: &mut Ui, r: Rect, high: f32, f: impl FnOnce(&mut Ui, Rect)) {
-    let k = (r.h / high).min(1.0);
+    fitted_in(ui, r, (0.0, high), f);
+}
+
+/// The same with this many across, too.
+fn fitted_in(ui: &mut Ui, r: Rect, (wide, high): (f32, f32), f: impl FnOnce(&mut Ui, Rect)) {
+    let k = (r.h / high).min(1.0).min(if wide > 0.0 { r.w / wide } else { 1.0 });
     ui.g.push_move(moved(r.x, r.y));
     ui.g.push_move(scaled(k, 0.0, 0.0));
     f(ui, rect(0.0, 0.0, r.w / k, r.h / k));
@@ -199,13 +218,13 @@ fn fitted(ui: &mut Ui, r: Rect, high: f32, f: impl FnOnce(&mut Ui, Rect)) {
 /// Covers of mixes and playlists that aren't anybody's: which of Yield's they have, its hue, and their name.
 const COVERS: [(usize, u32, &str); 7] = [(0, 212, "Late night"), (1, 318, "Party"), (4, 38, "On the road"), (5, 262, "Focus"), (6, 158, "Favorites"), (7, 14, "Evenings"), (3, 186, "Workout")];
 /// Genres as they're called where their cards come from.
-const GENRES: [&str; 5] = ["Hip-Hop", "Rock", "Jazz", "Chill", "Pop"];
+const GENRES: [&str; 6] = ["Hip-Hop", "Rock", "Jazz", "Chill", "Pop", "Blues"];
 
 impl Previews {
     /// A picture that's drawn, at the place called `k`. While another one is made there, this one stays.
     fn picture(&mut self, app: &mut App, ui: &mut Ui, k: Id, url: &str, r: Rect, radius: f32) {
         let (size, now) = (r.w.max(r.h), ui.now);
-        let new = app.images.get(&ui.g, url, size, now).is_some();
+        let new = app.images.get(&ui.g, url, size).is_some();
         let e = self.turns.entry(k).or_default();
         if new && e.now != url {
             *e = Turn { before: Some(std::mem::replace(&mut e.now, url.into())).filter(|b| !b.is_empty()), now: std::mem::take(&mut e.now), since: now };
@@ -220,7 +239,7 @@ impl Previews {
             ui.note(r, radius, r.h * 0.34);
         }
         for (url, o) in all {
-            if let Some((img, _)) = url.and_then(|u| app.images.get(&ui.g, &u, size, now)) {
+            if let Some((img, _)) = url.and_then(|u| app.images.get(&ui.g, &u, size)) {
                 ui.g.image(&img, r, radius, o);
             }
         }
@@ -233,7 +252,17 @@ impl Previews {
         let n = ((r.w - 2.0 * pad + gap) / ((r.h - 2.0 * pad) * shape + gap)).floor().clamp(least, most);
         let w = ((r.w - 2.0 * pad - gap * (n - 1.0)) / n).min((r.h - 2.0 * pad) * shape);
         let x = r.mid().0 - (n * (w + gap) - gap) / 2.0;
-        let at = |i: usize| rect(x + i as f32 * (w + gap), r.mid().1 - w / shape / 2.0, w, w / shape);
+        // In a high shape they're in two rows, or three.
+        let stacked = r.w < r.h * 2.0;
+        let (across, down) = if shape > 1.0 { (2, 3) } else { (2, 2) };
+        let n = if stacked { (across * down) as f32 } else { n };
+        let cell = ((r.w - 2.0 * pad - gap * (across - 1) as f32) / across as f32).min((r.h - 2.0 * pad - gap * (down - 1) as f32) / down as f32 * shape);
+        let (left, top) = (r.mid().0 - (across as f32 * (cell + gap) - gap) / 2.0, r.mid().1 - (down as f32 * (cell / shape + gap) - gap) / 2.0);
+        let at = |i: usize| if stacked {
+            rect(left + (i % across) as f32 * (cell + gap), top + (i / across) as f32 * (cell / shape + gap), cell, cell / shape)
+        } else {
+            rect(x + i as f32 * (w + gap), r.mid().1 - w / shape / 2.0, w, w / shape)
+        };
         let mood = app.mood_hue();
         let dots = |on: bool| u8::from(on);
         let names = |ui: &mut Ui, on: bool, c: Rect, f: &mut dyn FnMut(&mut Ui, Rect)| {
@@ -291,18 +320,19 @@ impl Previews {
 
     /// Every place with icons as it looks now, all of them at once: the one that's being set is marked.
     fn icons(&mut self, app: &mut App, ui: &mut Ui, r: Rect, part: &str) {
-        fitted(ui, r, 142.0, |ui, r| {
+        let stacked = r.w < r.h * 2.0;
+        fitted_in(ui, r, if stacked { (344.0, 280.0) } else { (0.0, 142.0) }, |ui, r| {
             let (gap, edge) = (8.0, 8.0);
             let r = r.inset(edge);
             let high = (r.h - gap) / 2.0;
             let (one, two) = (high * 1.5, ((r.w - gap) * 0.57).round());
             let low = r.y + high + gap;
-            for (name, b) in [
-                ("logo", rect(r.x, r.y, one, high)),
-                ("side", rect(r.x + one + gap, r.y, r.w - one - gap, high)),
-                ("play", rect(r.x, low, two, high)),
-                ("right", rect(r.x + two + gap, low, r.w - two - gap, high)),
-            ] {
+            let row = (r.h - 3.0 * gap) / 4.0;
+            let line = |n: f32| rect(r.x, r.y + n * (row + gap), r.w, row);
+            let places = if stacked { [line(0.0), line(1.0), line(2.0), line(3.0)] } else {
+                [rect(r.x, r.y, one, high), rect(r.x + one + gap, r.y, r.w - one - gap, high), rect(r.x, low, two, high), rect(r.x + two + gap, low, r.w - two - gap, high)]
+            };
+            for (name, b) in ["logo", "side", "play", "right"].into_iter().zip(places) {
                 match name {
                     "logo" => logo::draw_now(app, ui, b.mid()),
                     "side" => sidebar::strip(app, ui, b, false),
@@ -322,6 +352,7 @@ impl Previews {
     fn marks(&mut self, app: &mut App, ui: &mut Ui, r: Rect) {
         let p = ui.p;
         fitted(ui, r, 172.0, |ui, r| {
+            let r = if r.w > r.h * 2.0 { r } else { rect(r.x, r.mid().1 - 98.0, r.w, 196.0) };
             let row = (r.h - 16.0) / 3.0;
             for n in 0..3 {
                 let (s, b) = (picture::song(n + 1), rect(r.x + 8.0, r.y + 8.0 + n as f32 * row, r.w - 16.0, row));
@@ -359,7 +390,8 @@ impl Previews {
             "added" => order.sort_by_key(|i| NEWEST[*i]),
             _ => {}
         }
-        fitted(ui, r, 152.0, |ui, r| {
+        let (wide, r) = (r.w > r.h * 2.0, if r.w > r.h * 2.0 { r } else { rect(r.x, r.mid().1 - r.w * 0.2, r.w, r.w * 0.4) });
+        fitted_in(ui, r, (if wide { 0.0 } else { 520.0 }, 152.0), |ui, r| {
             let l = ui.glide(id("preview list"), if app.set.library_list { 1.0 } else { 0.0 }, 380.0);
             let across = (r.w - 32.0 + 12.0) / 6.0;
             let side = (across - 12.0).min(r.h - 50.0);
@@ -393,7 +425,7 @@ impl Previews {
     /// Yield with the config the pointer is on, or as it's set.
     fn config(&mut self, app: &mut App, ui: &mut Ui, r: Rect) {
         let now = app.set.clone();
-        let (name, set) = self.config.as_ref().map_or_else(|| (t("Your settings now").to_string(), Box::new(now)), |c| c.clone());
+        let (name, set) = self.config.as_ref().map_or_else(|| (t("Current settings").to_string(), Box::new(now)), |c| c.clone());
         if self.shown.as_ref().is_some_and(|s| s.0 != name) {
             (self.last, self.turned) = (self.shown.take().map(|s| s.1), ui.now);
         }
@@ -401,11 +433,11 @@ impl Previews {
         let u = ease_out(((ui.now - self.turned) / TURN) as f32);
         if let Some(last) = self.last.clone().filter(|_| u < 1.0) {
             ui.busy = true;
-            let tall = whole(ui, &last, "last");
+            let tall = whole(ui, r, &last, "last");
             picture::window(app, ui, r, (tall, ROUND, true), &last, self.time, "preview last");
             ui.g.push_opacity(r, u);
         }
-        let tall = whole(ui, &set, "config");
+        let tall = whole(ui, r, &set, "config");
         picture::window(app, ui, r, (tall, ROUND, true), &set, self.time, "preview config");
         if self.last.is_some() && u < 1.0 {
             ui.g.pop_layer();
@@ -527,7 +559,7 @@ impl Previews {
     /// What others see there: next to the name, and on the profile.
     fn discord(&mut self, app: &mut App, ui: &mut Ui, r: Rect) {
         let (time, s) = (self.time, app.set.clone());
-        fitted(ui, r, 172.0, |ui, r| {
+        fitted_in(ui, r, (560.0, 172.0), |ui, r| {
             let on = ui.glide(id("preview discord"), if s.discord_rpc { 1.0 } else { 0.25 }, 260.0);
             let pop = |ui: &mut Ui, what: &str, there: bool| ui.glide(id(("preview discord", what)), if there { 1.0 } else { 0.0 }, 240.0);
             let real = app.current.clone();
@@ -638,13 +670,14 @@ impl Previews {
 /// How long a line is sung.
 const LINE: f64 = 2.9;
 /// What's sung, in every language lyrics can be translated to.
-const SONG: [(&str, &str); 6] = [
+const SONG: [(&str, &str); 7] = [
     ("en", "Lanterns over quiet water/Row until the morning finds us/Leave a light on by the harbor/Hum it back to me/Every window learns your name/And the tide keeps time"),
     ("de", "Laternen über stillem Wasser/Rudere, bis der Morgen uns findet/Lass ein Licht am Hafen an/Summ es mir zurück/Jedes Fenster lernt deinen Namen/Und die Flut hält den Takt"),
     ("es", "Faroles sobre el agua en calma/Rema hasta que nos halle la mañana/Deja una luz junto al puerto/Tararéamelo otra vez/Cada ventana aprende tu nombre/Y la marea lleva el compás"),
     ("fr", "Des lanternes sur l'eau calme/Rame jusqu'à ce que le matin nous trouve/Laisse une lumière près du port/Fredonne-le-moi encore/Chaque fenêtre apprend ton nom/Et la marée bat la mesure"),
     ("it", "Lanterne sull'acqua quieta/Rema finché il mattino non ci trova/Lascia una luce accesa al porto/Canticchiamelo di nuovo/Ogni finestra impara il tuo nome/E la marea tiene il tempo"),
     ("pt", "Lanternas sobre a água calma/Reme até a manhã nos encontrar/Deixe uma luz acesa no porto/Cantarole de volta para mim/Cada janela aprende o seu nome/E a maré marca o compasso"),
+    ("ru", "Фонари над тихою водой/Греби, пока нас утро не найдёт/Оставь огонь гореть у пристани/Напой мне это снова/Каждое окно узнаёт твоё имя/И прилив отбивает такт"),
 ];
 
 #[cfg(test)]

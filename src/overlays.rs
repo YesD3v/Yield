@@ -8,6 +8,7 @@ use crate::gfx::*;
 use crate::icons;
 use crate::lang::{t, tf};
 use crate::model::*;
+use crate::net::Silent;
 use crate::ui::{Key, Ui, id};
 use crate::{links, screens};
 
@@ -236,6 +237,32 @@ enum Found {
     Tile(Tile),
 }
 
+/// What's said where there's nothing to show: that there isn't anything, or that nobody said so. In a few words, and what
+/// that means.
+fn nothing(why: Option<Silent>) -> (&'static str, &'static str) {
+    match why {
+        None => (t("Nothing found"), t("YouTube Music has nothing like that. Check the spelling, or try fewer words.")),
+        Some(Silent::Limited) => (t("Rate limited by YouTube"), t("That's about your connection, not about what you searched for: YouTube turns it away for a while after many questions. Try again in a few minutes, or without a VPN.")),
+        Some(Silent::Down) => (t("YouTube Music didn't answer"), t("Check your internet connection, then try again.")),
+    }
+}
+
+/// The same in the middle of an empty list.
+fn say_nothing(ui: &mut Ui, r: Rect, why: Option<Silent>) {
+    let p = ui.p;
+    let (title, about) = nothing(why);
+    let (f, small) = (Font::new(13.5, 600).center(), Font { line: 17.0, ..Font::new(12.5, 500) }.wrap(0).center());
+    if why.is_none() {
+        ui.g.text_mid(title, r, &Font::new(13.0, 500).center(), p.subtle);
+        return;
+    }
+    let w = (r.w - 40.0).min(420.0);
+    let h = ui.g.measure(about, &small, w).1;
+    let top = r.mid().1 - (24.0 + h) / 2.0;
+    ui.g.text(title, rect(r.x, top, r.w, 20.0), &f, p.warn);
+    ui.g.text(about, rect(r.mid().0 - w / 2.0, top + 24.0, w, h), &small, p.subtle);
+}
+
 fn search(app: &mut App, ui: &mut Ui) {
     crate::ai::looked_for(true);
     let w = 640f32.min(ui.w - 48.0);
@@ -256,7 +283,7 @@ fn search(app: &mut App, ui: &mut Ui) {
     // The bar.
     let bar = rect(x, 64.0, w, 54.0);
     pane(ui, bar);
-    if app.search.busy {
+    if app.search.busy || app.search.tiles_busy {
         ui.spinner(bar.x + 27.0, bar.mid().1, 7.5, p.subtle);
     } else {
         ui.g.icon(&icons::SEARCH, rect(bar.x + 1.0, bar.y, 52.0, 54.0), 16.0, p.subtle);
@@ -326,11 +353,20 @@ fn search(app: &mut App, ui: &mut Ui) {
     }
     let recent_h = if recent.is_empty() { 0.0 } else { 42.0 + lines as f32 * 38.0 };
     let label_h = if empty && !all.is_empty() { 28.0 } else { 0.0 };
-    let ghosts = app.search.busy && all.is_empty();
+    // (What's shown may be songs, the others, or both.)
+    let comes = filter < 2 && app.search.busy || filter != 1 && app.search.tiles_busy;
+    let ghosts = comes && all.is_empty();
     let none = !empty && all.is_empty() && !ghosts;
     let hidden_h = if hidden > 0 { 44.0 } else { 0.0 };
-    let list_h = if ghosts { 240.0 } else if none { 30.0 } else { all.len() as f32 * 60.0 };
-    let content = recent_h + label_h + 16.0 + list_h + hidden_h;
+    // Nobody answered, for all of what's shown here or for a part of it.
+    let silent = match filter { 0 => app.search.silent.iter().flatten().next().copied(), n => app.search.silent[n as usize - 1] }.filter(|_| !empty && !comes);
+    let (title, about) = nothing(silent);
+    let small = Font { line: 18.0, ..Font::new(13.0, 500) }.wrap(0);
+    let about = if hidden > 0 && silent.is_none() { "" } else { about }; // (there's something, but it's hidden)
+    let about_h = if none && !about.is_empty() { ui.g.measure(about, &small, w - 60.0).1 + 4.0 } else { 0.0 };
+    let list_h = if ghosts { 240.0 } else if none { 30.0 + about_h + if silent.is_some() { 48.0 } else { 0.0 } } else { all.len() as f32 * 60.0 };
+    let part_h = if silent.is_some() && !none { 44.0 } else { 0.0 };
+    let content = recent_h + label_h + 16.0 + list_h + part_h + hidden_h;
     let high = (54.0 + content).min(ui.h - 34.0 - 126.0);
     let high = ui.glide(id("search h"), high, 220.0);
     let r = rect(x, 126.0, w, high);
@@ -416,7 +452,19 @@ fn search(app: &mut App, ui: &mut Ui) {
             ui.ghost(rect(view.x + 78.0, y + 36.0, 100.0, 9.0), 4.0);
         }
     } else if none && app.search.since.is_none() {
-        ui.g.text(t("Nothing found"), rect(view.x + 24.0, y + 4.0, w, 20.0), &Font::new(14.0, 500), p.subtle);
+        let x = view.x + 24.0;
+        let (f, c) = if silent.is_some() { (Font::new(14.5, 700), p.warn) } else { (Font::new(14.0, 600), p.text) };
+        ui.g.text(title, rect(x, y + 4.0, w - 60.0, 20.0), &f, c);
+        if about_h > 0.0 {
+            ui.g.text(about, rect(x, y + 28.0, w - 60.0, about_h), &small, p.subtle);
+        }
+        if silent.is_some() {
+            let words = t("Try again");
+            let b = rect(x, y + 34.0 + about_h, ui.pill_width(words, true), 34.0);
+            if ui.pill(id("search again"), words, Some(&icons::AGAIN), b, false) {
+                app.search_again();
+            }
+        }
     }
     // Enter takes the picked one: the first, or where the arrow keys went.
     app.search.back = if empty { None } else { all.iter().find_map(|h| match h { Found::Song(s, _) => links::cover(s), Found::Tile(t) => t.image.clone() }) };
@@ -495,11 +543,22 @@ fn search(app: &mut App, ui: &mut Ui) {
                 Found::Tile(tl) => app.open_tile(tl),
             }
         } else if let (Found::Song(s, _), true) = (hit, got.hover) {
-            crate::yt::YT.warm(s.clone());
+            crate::yt::YT.looked_at(s);
+        }
+    }
+    if part_h > 0.0 {
+        // Some of it is here, the rest wasn't answered.
+        let f = Font::new(13.0, 500);
+        let words = t(if silent == Some(Silent::Limited) { "Some results are missing: rate limited by YouTube" } else { "Some results are missing: YouTube Music didn't answer" });
+        let at = view.x + 24.0;
+        ui.g.text(words, rect(at, y + list_h + 13.5, w - 160.0, 18.0), &f, p.warn);
+        let wide = ui.g.measure(words, &f, 0.0).0.min(w - 160.0) + 10.0;
+        if screens::link(ui, id("search part again"), t("Try again"), rect(at + wide, y + list_h + 13.5, 120.0, 18.0), 13.0) {
+            app.search_again();
         }
     }
     if hidden > 0 && !ghosts {
-        let b = rect(view.x + 24.0, y + list_h + if none { 6.0 } else { 4.0 }, w - 60.0, 36.0);
+        let b = rect(view.x + 24.0, y + list_h + part_h + if none { 6.0 } else { 4.0 }, w - 60.0, 36.0);
         let words = if hidden == 1 { t("1 result made with AI is hidden").to_string() } else { tf("{0} results made with AI are hidden", &[&hidden]) };
         ui.g.text(&words, rect(b.x, b.y + 9.5, b.w, 18.0), &Font::new(13.0, 500), p.subtle);
         let at = b.x + ui.g.measure(&words, &Font::new(13.0, 500), 0.0).0 + 10.0;
@@ -792,7 +851,7 @@ fn wrong(app: &mut App, ui: &mut Ui) {
     if app.wrong.busy {
         ui.spinner(list.mid().0, list.mid().1, 11.0, p.text);
     } else if all.is_empty() {
-        ui.g.text_mid(t("Nothing found"), list, &Font::new(13.0, 500).center(), p.subtle);
+        say_nothing(ui, list, app.wrong.silent);
     }
     let pick = app.wrong.pick.clone();
     if !app.wrong.busy {

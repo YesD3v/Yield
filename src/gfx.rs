@@ -6,6 +6,7 @@
 
 use crate::icons::{Icon, Part};
 use crate::redraw::{Changed, List, Mask, Op, Paint, Piece, Px, changed, floating};
+use crate::space::Seen;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -22,7 +23,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::core::{HSTRING, Interface, Result, w};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix4x4, Vector2};
 
 pub use crate::basics::*;
 
@@ -83,6 +84,8 @@ pub struct Outline(ID2D1Geometry, Rect);
 pub struct Surface {
     chain: IDXGISwapChain1,
     target: Option<ID2D1Bitmap1>,
+    /// The picture that's on the screen now.
+    shown: Option<ID2D1Bitmap1>,
     size: (u32, u32),
     /// For a window that can be seen through: what puts it on the screen.
     clear: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
@@ -300,7 +303,7 @@ impl Gfx {
             };
             let chain = dxgi.CreateSwapChainForHwnd(&self.device, hwnd, &desc, None, None)?;
             let _ = dxgi.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
-            Ok(Surface { chain, target: None, size: (w, h), clear: None, last: vec![], before: Changed::All, good: 0 })
+            Ok(Surface { chain, target: None, shown: None, size: (w, h), clear: None, last: vec![], before: Changed::All, good: 0 })
         }
     }
 
@@ -327,7 +330,7 @@ impl Gfx {
             v.SetContent(&chain)?;
             target.SetRoot(&v)?;
             d.Commit()?;
-            Ok(Surface { chain, target: None, size: (w, h), clear: Some((d, target, v)), last: vec![], before: Changed::All, good: 0 })
+            Ok(Surface { chain, target: None, shown: None, size: (w, h), clear: Some((d, target, v)), last: vec![], before: Changed::All, good: 0 })
         }
     }
 
@@ -347,7 +350,7 @@ impl Gfx {
             if s.size != (w, h) {
                 (s.last, s.good) = (vec![], 0);
                 self.ctx.SetTarget(None);
-                s.target = None;
+                (s.target, s.shown) = (None, None);
                 s.chain.ResizeBuffers(0, w.max(1), h.max(1), DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
                 s.size = (w, h);
             }
@@ -392,7 +395,11 @@ impl Gfx {
                 }
                 _ => (Changed::All, Changed::All),
             };
-            match now.and(&s.before) {
+            let mut both = now.and(&s.before);
+            if both == Changed::All && now != Changed::All && s.good >= 2 && self.take_over(s) {
+                both = now.clone();
+            }
+            match both {
                 Changed::Only(places) if s.good >= 2 => {
                     self.draw_frame(&list, &under, &Changed::Only(places.clone()));
                     #[cfg(debug_assertions)]
@@ -419,6 +426,23 @@ impl Gfx {
             }
             shown.is_ok()
         }
+    }
+
+    /// The last frame was new all over, and little is different in this one: its picture is copied to where this one is
+    /// drawn, instead of drawing all of it a second time. (A window has two pictures that take turns.)
+    fn take_over(&self, s: &mut Surface) -> bool {
+        let mut copy = || -> Result<()> {
+            let Some(target) = &s.target else { return Err(windows::core::Error::empty()) };
+            unsafe {
+                if s.shown.is_none() {
+                    let buffer: IDXGISurface = s.chain.GetBuffer(1)?;
+                    s.shown = Some(self.ctx.CreateBitmapFromDxgiSurface(&buffer, Some(&self.props(D2D1_BITMAP_OPTIONS_CANNOT_DRAW, target.GetPixelFormat().alphaMode)))?);
+                }
+                self.ctx.Flush(None, None)?;
+                target.CopyFromBitmap(None, s.shown.as_ref().unwrap(), None)
+            }
+        };
+        copy().is_ok()
     }
 
     /// A frame: what changed in the scene that something floats over (if there's one), and what changed in the window.
@@ -609,6 +633,12 @@ impl Gfx {
                         c.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
                     }
                     self.blur.SetInput(0, None, false);
+                }
+                Op::Space(b, seen, opacity, how) => {
+                    let (size, m) = (b.GetSize(), &seen.0);
+                    let (w, h) = (size.width, size.height);
+                    let m = Matrix4x4 { m11: m[0] / w, m12: m[3] / w, m14: m[6] / w, m21: m[1] / h, m22: m[4] / h, m24: m[7] / h, m33: 1.0, m41: m[2], m42: m[5], m44: m[8], ..Default::default() };
+                    c.DrawBitmap(b, Some(&rect(0.0, 0.0, w, h).d2d()), *opacity, *how, None, Some(&m));
                 }
                 // The scene, as it is.
                 Op::Unscene => {
@@ -877,6 +907,18 @@ impl Gfx {
         }
     }
 
+    /// The same, this thick.
+    pub fn edge_fade_of(&self, r: Rect, radius: f32, width: f32, stops: &[(f32, Color)]) {
+        self.edge_across(r, radius, width, (0.0, r.y), (0.0, r.bottom()), stops);
+    }
+
+    /// An edge whose light goes from one point to another.
+    pub fn edge_across(&self, r: Rect, radius: f32, width: f32, from: (f32, f32), to: (f32, f32), stops: &[(f32, Color)]) {
+        if let Some(p) = self.gradient(from, to, stops) {
+            self.put(Op::Edge(r.inset(width / 2.0), radius - width / 2.0, width, p));
+        }
+    }
+
     pub fn circle(&self, x: f32, y: f32, r: f32, c: Color) {
         self.put(Op::Dot(x, y, r, c));
     }
@@ -1019,6 +1061,18 @@ impl Gfx {
         self.put(Op::Box(r, if radius > 0.0 { radius } else { -1.0 }, Paint::Picture(img.bitmap.clone(), m, opacity)));
     }
 
+    /// Fills a rounded shape with what a picture has there when it's spread over `over`.
+    pub fn image_at(&self, img: &Image, r: Rect, radius: f32, over: Rect, opacity: f32) {
+        let m = Matrix3x2 { m11: over.w / img.w, m12: 0.0, m21: 0.0, m22: over.h / img.h, m31: over.x, m32: over.y };
+        self.put(Op::Box(r, if radius > 0.0 { radius } else { -1.0 }, Paint::Picture(img.bitmap.clone(), m, opacity)));
+    }
+
+    /// The same along an outline, in a line this wide.
+    pub fn image_along(&self, img: &Image, o: &Outline, width: f32, over: Rect, opacity: f32) {
+        let m = Matrix3x2 { m11: over.w / img.w, m12: 0.0, m21: 0.0, m22: over.h / img.h, m31: over.x, m32: over.y };
+        self.put(Op::Draw(o.0.clone(), o.1, width, true, Paint::Picture(img.bitmap.clone(), m, opacity), false));
+    }
+
     /// Fills all of `r` with a picture, cut to fit, and as soft as `sigma` (in points of the window). `bars` is how much of
     /// its height is left out, at the top and at the bottom.
     pub fn image_blurred(&mut self, img: &Image, r: Rect, bars: f32, sigma: f32, opacity: f32) {
@@ -1037,6 +1091,12 @@ impl Gfx {
     /// Stretched over everything, as smooth as can be (a tiny picture, as a background).
     pub fn image_smooth(&self, img: &Image, r: Rect, opacity: f32) {
         self.put(Op::Picture(img.bitmap.clone(), r, opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC));
+    }
+
+    /// A tiny picture that hangs in space. (A soft one has nothing on it that would need more care. The best way Direct2D
+    /// has to make pictures larger isn't there for ones that are turned.)
+    pub fn image_in_space(&self, img: &Image, seen: &Seen, soft: bool, opacity: f32) {
+        self.put(Op::Space(img.bitmap.clone(), *seen, opacity, if soft { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_CUBIC }));
     }
 
     // ---------------------------------------------------------------- words
@@ -1123,7 +1183,9 @@ impl Gfx {
             if f.line > 0.0 {
                 format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, f.line, f.line * 0.8)?;
             }
-            let chars: Vec<u16> = text.encode_utf16().collect();
+            // Arabic and Hebrew: dots, brackets and foreign words get the places they have in a line that's read from the right.
+            let back = rtl(text) == Some(true);
+            let chars: Vec<u16> = back.then_some(0x202B).into_iter().chain(text.encode_utf16()).chain(back.then_some(0x202C)).collect();
             // Laid out as the letters really are, not bent onto whole pixels: that's what made small words look rough.
             let layout = self.write.CreateTextLayout(&chars, &format, width, 100_000.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
@@ -1226,12 +1288,14 @@ impl Gfx {
 
     /// A sung word: lit up to `part` of it (0..1), with a soft edge.
     pub fn text_swept(&mut self, text: &str, x: f32, y: f32, f: &Font, dim: Color, lit: Color, part: f32) {
-        let l = self.lay(text, f, 0.0);
+        let back = rtl(text) == Some(true);
+        let l = self.lay(if back { text.trim_end() } else { text }, f, 0.0);
         if part <= 0.0 || part >= 1.0 {
             return self.put(Op::Words(l, (x, y), Paint::Plain(if part <= 0.0 { dim } else { lit }), false));
         }
         let soft = (f.size * 0.55).min(l.w.max(8.0));
-        let edge = x - soft + (l.w + soft) * part;
+        // (It goes the way the word is read.)
+        let (edge, soft) = if back { (x + l.w + soft - (l.w + soft) * part, -soft) } else { (x - soft + (l.w + soft) * part, soft) };
         if let Some(p) = self.gradient((edge, 0.0), (edge + soft, 0.0), &[(0.0, lit), (1.0, dim)]) {
             self.put(Op::Words(l, (x, y), p, false));
         }
@@ -1295,6 +1359,13 @@ impl Gfx {
     pub fn edge_outline(&self, o: &Outline, top: f32, bottom: f32, stops: &[(f32, Color)]) {
         if let Some(p) = self.gradient((0.0, top), (0.0, bottom), stops) {
             self.put(Op::Draw(o.0.clone(), o.1, 1.0, false, p, false));
+        }
+    }
+
+    /// The same, this wide.
+    pub fn edge_outline_of(&self, o: &Outline, top: f32, bottom: f32, width: f32, stops: &[(f32, Color)]) {
+        if let Some(p) = self.gradient((0.0, top), (0.0, bottom), stops) {
+            self.put(Op::Draw(o.0.clone(), o.1, width, true, p, false));
         }
     }
 

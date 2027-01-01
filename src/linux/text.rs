@@ -5,7 +5,7 @@
 //! Yield brings its own font, and people can bring theirs; what those don't have (Arabic, Japanese, emoji...) comes from
 //! the fonts on the system.
 
-use crate::basics::{BASE, Family, Font, LINE, Worn};
+use crate::basics::{BASE, Family, Font, LINE, Worn, rtl};
 use rustybuzz::{Direction, UnicodeBuffer, Variation, ttf_parser::Tag};
 use skia_safe::font_arguments::{VariationPosition, variation_position::Coordinate};
 use skia_safe::{self as sk, FontArguments, FontMgr, FontStyle, TextBlob, TextBlobBuilder, Typeface};
@@ -267,7 +267,9 @@ impl Fonts {
     pub fn lay(&mut self, text: &str, f: &Font, width: f32, worn: Option<&Worn>) -> Laid {
         let cut = self.cut(f, worn);
         let (high, base) = if f.line > 0.0 { (f.line, f.line * 0.8) } else { (f.size * LINE, f.size * BASE) };
-        let levels = if text.chars().any(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)) { BidiInfo::new(text, Some(Level::ltr())).levels } else { vec![] };
+        // (Arabic and Hebrew: dots, brackets and foreign words get the places they have in a line that's read from the right.)
+        let back = rtl(text) == Some(true);
+        let levels = if text.chars().any(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)) { BidiInfo::new(text, Some(if back { Level::rtl() } else { Level::ltr() })).levels } else { vec![] };
         let mut runs = self.split(text, &levels, &cut);
         for r in &mut runs {
             self.shape(text, r, &cut);
@@ -312,10 +314,15 @@ impl Fonts {
                 _ => 0.0,
             };
             widest = widest.max(all.max(seen));
+            if back {
+                // The space the line ends with stands before it, outside.
+                x -= long(from + text[from..to].trim_end().len(), to);
+            }
             let here: Vec<&Run> = runs.iter().filter(|r| r.start < to && r.end > from).collect();
             let order = BidiInfo::reorder_visual(&here.iter().map(|r| Level::new(r.level).unwrap_or(Level::ltr())).collect::<Vec<_>>());
             let end = dots.as_ref().filter(|_| n + 1 == count);
-            for r in order.into_iter().map(|i| here[i]).chain(end) {
+            let (first, last) = if back { (end, None) } else { (None, end) };
+            for r in first.into_iter().chain(order.into_iter().map(|i| here[i])).chain(last) {
                 let own = end.is_some_and(|e| std::ptr::eq(e, r));
                 let glyphs: Vec<&Glyph> = r.glyphs.iter().filter(|g| own || g.at >= from && g.at < to).collect();
                 if glyphs.is_empty() {

@@ -37,10 +37,11 @@ pub struct LyricView {
     jumps: Vec<(f32, f64)>,
     synced: f32,
     placed: bool,
+    /// Read from right to left: the lines stand at the right.
+    right: bool,
     /// In cinema: whether the song stands in the middle, and the cover that's shown, with the one it took over from.
     middle: bool,
-    /// Since when there have been no lyrics, and when it was last drawn.
-    missing: Option<f64>,
+    /// When it was last drawn.
     drawn: u64,
     cover: Option<Song>,
     cover_old: Option<Song>,
@@ -110,7 +111,10 @@ fn smooth(x: f32) -> f32 {
 }
 
 /// Where the words of a line go, in rows no wider than `w`: (left, top) of each, and how high they are together.
-pub fn flow(ui: &mut Ui, words: &[crate::lyrics::Word], f: &Font, w: f32, centered: bool) -> (Vec<(f32, f32)>, f32) {
+/// `side`: 0 = at the left, 1 = in the middle, 2 = at the right.
+///
+/// Arabic, Hebrew and their like are read from right to left: there the first word of a row is its rightmost one.
+pub fn flow(ui: &mut Ui, words: &[crate::lyrics::Word], f: &Font, w: f32, side: u8) -> (Vec<(f32, f32)>, f32) {
     let high = ui.g.measure("Ag", f, 0.0).1;
     let sizes: Vec<(f32, f32)> = words.iter().map(|w| {
         // (With the space after it, and without.)
@@ -118,7 +122,32 @@ pub fn flow(ui: &mut Ui, words: &[crate::lyrics::Word], f: &Font, w: f32, center
         let wide = ui.g.measure(&w.text, f, 0.0).0;
         (wide, if bare.len() == w.text.len() { wide } else { ui.g.measure(bare, f, 0.0).0 })
     }).collect();
+    place_words(words, &sizes, high, w, side)
+}
+
+fn place_words(words: &[crate::lyrics::Word], sizes: &[(f32, f32)], high: f32, w: f32, side: u8) -> (Vec<(f32, f32)>, f32) {
+    let ways: Vec<Option<bool>> = words.iter().map(|w| rtl(&w.text)).collect();
+    let back = ways.iter().flatten().next().copied().unwrap_or(false);
     let mut out: Vec<(f32, f32)> = Vec::with_capacity(words.len());
+    // A row is full: its words get their order, and it goes to its side.
+    let settle = |out: &mut Vec<(f32, f32)>, first: usize, row: f32| {
+        let n = out.len() - first;
+        if ways[first..first + n].iter().any(|w| *w == Some(true)) || back {
+            let order = shown_order(&ways[first..first + n], back);
+            let mut x = 0.0;
+            for (k, i) in order.iter().enumerate() {
+                if k > 0 {
+                    // The space between two neighbors is the one between them in the text.
+                    let (a, b) = (order[k - 1].min(*i), order[k - 1].max(*i));
+                    x += (a..b).map(|j| sizes[first + j].0 - sizes[first + j].1).fold(0.0, f32::max);
+                }
+                out[first + i].0 = x;
+                x += sizes[first + i].1;
+            }
+        }
+        let over = ((w - row) * side as f32 / 2.0).max(0.0);
+        out[first..].iter_mut().for_each(|p| p.0 += over);
+    };
     let (mut x, mut y, mut first, mut row) = (0.0f32, 0.0f32, 0, 0.0f32);
     let mut i = 0;
     while i < words.len() {
@@ -132,9 +161,7 @@ pub fn flow(ui: &mut Ui, words: &[crate::lyrics::Word], f: &Font, w: f32, center
         for a in (i..end).step_by(step) {
             let wide = bare(a, a + step);
             if x > 0.0 && (x + wide > w || a == i && words[i].row) {
-                if centered {
-                    out[first..].iter_mut().for_each(|p| p.0 += ((w - row) / 2.0).max(0.0));
-                }
+                settle(&mut out, first, row);
                 (x, y, first) = (0.0, y + high, out.len());
             }
             row = x + wide;
@@ -145,10 +172,36 @@ pub fn flow(ui: &mut Ui, words: &[crate::lyrics::Word], f: &Font, w: f32, center
         }
         i = end;
     }
-    if centered {
-        out[first..].iter_mut().for_each(|p| p.0 += ((w - row) / 2.0).max(0.0));
+    if !words.is_empty() {
+        settle(&mut out, first, row);
     }
     (out, y + high)
+}
+
+/// The words of a row from left to right, as Unicode has it (rule L2): `ways` says which are read from right to left, and
+/// `back` whether the whole line is.
+fn shown_order(ways: &[Option<bool>], back: bool) -> Vec<usize> {
+    let n = ways.len();
+    // What has no direction of its own ("...", a number) goes along with what's on both sides of it, or with the line.
+    let near = |i: usize| {
+        let before = ways[..i].iter().rev().flatten().next().copied().unwrap_or(back);
+        let after = ways[i..].iter().flatten().next().copied().unwrap_or(back);
+        if before == after { before } else { back }
+    };
+    let levels: Vec<u8> = (0..n).map(|i| match (back, ways[i].unwrap_or_else(|| near(i))) { (_, true) => 1, (true, false) => 2, _ => 0 }).collect();
+    let mut order: Vec<usize> = (0..n).collect();
+    for level in [2, 1] {
+        let mut i = 0;
+        while i < n {
+            let mut end = i;
+            while end < n && levels[order[end]] >= level {
+                end += 1;
+            }
+            order[i..end].reverse();
+            i = end.max(i) + 1;
+        }
+    }
+    order
 }
 
 impl LyricView {
@@ -171,9 +224,13 @@ impl LyricView {
 
     fn lay(&mut self, ui: &mut Ui, lines: &[Line], l: &Look, w: f32) {
         self.rows.clear();
+        // Songs that are read from right to left stand at the right, all of their lines.
+        let ways: Vec<bool> = lines.iter().filter_map(|l| rtl(&l.text)).collect();
+        self.right = ways.iter().filter(|r| **r).count() * 2 > ways.len();
+        let right = self.right;
         let mut y = l.top;
         let place = |ui: &mut Ui, words: &[crate::lyrics::Word], f: &Font, back: bool, y: &mut f32, out: &mut Vec<(f32, f32, usize, bool)>| {
-            let (places, high) = flow(ui, words, f, w, false);
+            let (places, high) = flow(ui, words, f, w, if right { 2 } else { 0 });
             out.extend(places.iter().enumerate().map(|(k, (x, wy))| (*x, *y + wy, k, back)));
             *y += high;
         };
@@ -307,7 +364,8 @@ impl LyricView {
         let drawn = self.drawn_off(now);
 
         let p = ui.p;
-        let (lit, dim, back_dim) = inks(&p);
+        let over = if cinema && !self.picture { app.over_picture } else { 0.0 };
+        let [lit, dim, back_dim, note] = inks(&p, over);
         let ink = |a: f32| if p.light { Color::hex(0xFF101014).alpha(a) } else { Color::rgb(1.0, 1.0, 1.0).alpha(a) };
         let focus = self.focus;
         for (i, line) in lines.iter().enumerate() {
@@ -347,14 +405,15 @@ impl LyricView {
                     app.seek((t + app.lyrics_shift()).max(0.0));
                 }
             }
-            ui.g.push_move(scaled(scale, view.x, y + row.h / 2.0));
+            ui.g.push_move(scaled(scale, if self.right { view.x + view.w - 4.0 } else { view.x }, y + row.h / 2.0));
             if line.is_break {
                 let (start, end) = (line.time.unwrap_or(0.0), line.end);
                 let time = if on { Some(((pos - start) as f32, (end - start) as f32)) } else { None };
-                let (dx, dy, size) = (view.x + 2.0, y + row.h / 2.0, l.dot);
+                let (dy, size) = (y + row.h / 2.0, l.dot);
+                let dx = if self.right { view.x + view.w - 6.0 - size * 4.28 } else { view.x + 2.0 };
                 if blur > 0.05 && !on {
                     // Blurred like the lines around them.
-                    let area = rect(view.x - 10.0, y - 10.0, size * 6.0 + 20.0, row.h + 20.0);
+                    let area = rect(dx - 12.0, y - 10.0, size * 6.0 + 20.0, row.h + 20.0);
                     ui.g.blurred(id((self.key, i, p.light, p.glass, "dots", lit.r.to_bits(), lit.g.to_bits(), lit.b.to_bits())), area, blur / 3.0, shown, |g| dots(g, dx, dy, size, None, dim, lit));
                 } else {
                     dots(&mut ui.g, dx, dy, size, time, dim.fade(shown), lit.fade(shown));
@@ -371,7 +430,7 @@ impl LyricView {
             } else {
                 let words = &row.words;
                 let area = rect(view.x, y, view.w, row.h);
-                let key = id((self.key, i, p.light, p.glass));
+                let key = id((self.key, i, p.light, p.glass || over > 0.5));
                 ui.g.blurred(key, area, blur / 3.0, shown, |g| {
                     for (x, wy, n, second) in words {
                         let w = if *second { &line.back[*n] } else { &line.words[*n] };
@@ -380,19 +439,24 @@ impl LyricView {
                 });
             }
             if !line.translation.is_empty() {
-                ui.g.text(&line.translation, rect(view.x + 1.0, y + row.note_y, view.w - 6.0, 200.0), &l.note, p.subtle.fade(shown));
+                ui.g.text(&line.translation, rect(view.x + 1.0, y + row.note_y, view.w - 6.0, 200.0), &Font { align: if self.right { 2 } else { 0 }, ..l.note }, note.fade(shown));
             }
             ui.g.pop_move();
         }
     }
 }
 
-/// The colors of the lyrics: the sung line, the others, and second voices.
-fn inks(p: &crate::look::Palette) -> (Color, Color, Color) {
-    let lit = if p.glass { if p.light { Color::hex(0xF0101014) } else { Color::rgb(1.0, 1.0, 1.0) } } else { p.accent };
-    let ink = |a: f32| if p.light { Color::hex(0xFF101014).alpha(a) } else { Color::rgb(1.0, 1.0, 1.0).alpha(a) };
-    let (dim, back_dim) = if p.light { (ink(0.34), ink(0.25)) } else if p.glass { (ink(0.37), ink(0.27)) } else { (ink(0.36), ink(0.25)) };
-    (lit, dim, back_dim)
+/// The colors of the lyrics: the sung line, the others, second voices, and translations. `over` is how much of a picture is
+/// behind them in cinema (a video, or a cover that turns): there they're Liquid Glass's in Halftone too, as its one color
+/// would get lost among all the others.
+fn inks(p: &crate::look::Palette, over: f32) -> [Color; 4] {
+    let white = Color::rgb(1.0, 1.0, 1.0);
+    let p = &if over >= 1.0 { crate::look::palette(false, p.light, white) } else { *p };
+    let ink = |a: f32| if p.light { Color::hex(0xFF101014).alpha(a) } else { white.alpha(a) };
+    let lit = if p.glass && p.light { Color::hex(0xF0101014) } else { p.accent.alpha(1.0).mix(white, over) };
+    let (dim, back) = if p.light { (0.34, 0.25) } else if p.glass || over > 0.5 { (0.37, 0.27) } else { (0.36, 0.25) };
+    let note = if p.glass { p.subtle } else { p.subtle.mix(crate::look::palette(false, false, white).subtle, over) };
+    [lit, ink(dim), ink(back), note]
 }
 
 /// Three dots with a soft light on them at `front` (0 to 3, in dots): the lit ones grow a little and take the lyrics'
@@ -434,7 +498,7 @@ fn dots(g: &mut Gfx, x: f32, y: f32, size: f32, time: Option<(f32, f32)>, dim: C
 
 /// While the lyrics are looked for: the light goes across the dots again and again.
 pub fn waiting(ui: &mut Ui, x: f32, y: f32, size: f32) {
-    let (lit, dim, _) = inks(&ui.p);
+    let [lit, dim, ..] = inks(&ui.p, 0.0);
     let front = ((ui.now * 0.85) % 1.0) as f32 * 4.6 - 0.8;
     dot_row(&mut ui.g, x, y, size, front, 1.0, 1.0, dim, lit);
     ui.busy = true;
@@ -523,7 +587,7 @@ pub fn shift_buttons(app: &mut App, ui: &mut Ui, x: f32, y: f32, key: &str) {
     if ui.icon_button(id((key, "sooner")), &icons::MINIMIZE, rect(x, y, 28.0, 28.0), 12.0, t("The lyrics come late: show them sooner"), false) {
         app.shift_lyrics(-0.1);
     }
-    let words = format!("{:+.1} s", app.lyrics_shift());
+    let words = tf("{0} s", &[&format!("{:+.1}", app.lyrics_shift())]);
     let b = rect(x + 28.0, y, 60.0, 28.0);
     let got = ui.press(id((key, "shift")), b);
     ui.g.text_mid(&words, b, &Font::new(12.5, 600).center(), if got.hover { p.accent } else { p.text });
@@ -540,26 +604,16 @@ pub fn cinema(app: &mut App, ui: &mut Ui, v: &mut LyricView) {
     let p = ui.p;
     let all = rect(0.0, 0.0, ui.w, ui.h);
     let black = Color::rgb(0.0, 0.0, 0.0);
-    ui.g.fill_fade(all, 0.0, (0.0, 0.0), (ui.w, 0.0), &[(0.0, black.alpha(0.2)), (1.0, black.alpha(0.35))]);
+    // (A cover that turns is dark enough by itself, but for a little.)
+    let dark = 1.0 - 0.65 * app.cover_turns * (1.0 - app.video.seen);
+    ui.g.fill_fade(all, 0.0, (0.0, 0.0), (ui.w, 0.0), &[(0.0, black.alpha(0.2 * dark)), (1.0, black.alpha(0.35 * dark))]);
     let body = rect(56.0, 56.0, ui.w - 96.0, ui.h - 80.0);
     let left = body.w * 5.0 / 11.0;
-    // In the middle without lyrics, once they've been missing for a moment: ones that come quickly don't move the song.
-    const PATIENCE: f64 = 1.5;
+    // In the middle without lyrics, once it's certain that there are none, however long that takes. Until then it stays
+    // where it is: on the left, or still in the middle after another song without any.
     let opened = ui.frame() - v.drawn > 4;
     v.drawn = ui.frame();
-    if opened {
-        v.missing = None;
-    }
-    if app.lyrics_busy || app.no_lyrics() {
-        // (Opened on a song that's known to have none, it's there at once.)
-        let since = *v.missing.get_or_insert(if opened && !app.lyrics_busy { f64::MIN } else { ui.now });
-        v.middle = v.middle && !opened || ui.now - since >= PATIENCE;
-        if !v.middle {
-            ui.later(PATIENCE - (ui.now - since) + 0.005);
-        }
-    } else {
-        (v.missing, v.middle) = (None, false);
-    }
+    v.middle = app.surely_no_lyrics() || v.middle && !opened && (app.lyrics_busy || app.no_lyrics());
     let aside = ui.drift(id("cinema aside"), if v.middle { 0.0 } else { 1.0 }, 780.0);
     let room = (left - 24.0).max(200.0);
     // As big as the window lets it be.
@@ -797,7 +851,7 @@ pub fn tab(app: &mut App, ui: &mut Ui, v: &mut LyricView, there: f32) {
 
 /// How high the head of cinema's settings is, and what's in them about lyrics and the tab itself.
 const HEAD: f32 = 66.0;
-const LOOK_H: f32 = 65.0 * 5.0 + 49.0 * 3.0 + 41.0 + 49.0 + 65.0 + 14.0;
+const LOOK_H: f32 = 65.0 * 6.0 + 49.0 * 4.0 + 41.0 + 49.0 + 65.0 + 14.0;
 
 /// Cinema's settings: how the lyrics look, where they come from, the tab itself, and speed and effects.
 fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
@@ -817,7 +871,7 @@ fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
     } else if hit {
         l = Default::default();
         (app.set.cinema_bar_hides, app.set.cinema_bar_seconds, app.set.cinema_cover) = (true, 2.5, 75.0);
-        (app.set.cinema_video, app.set.cinema_video_blur) = (true, 15.0);
+        (app.set.cinema_video, app.set.cinema_video_blur, app.set.cinema_motion) = (true, 15.0, false);
     }
     let view = rect(r.x, r.y + HEAD - 6.0, r.w, (r.h - HEAD + 6.0 - 8.0).max(0.0));
     if view.h < 8.0 {
@@ -863,7 +917,7 @@ fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
     line(ui, y + 64.0);
     y += 65.0;
     // The song's video, if it has one.
-    ui.g.text_mid(t("The song's video behind it"), rect(x, y + 12.0, w - 60.0, 24.0), &f, p.text);
+    ui.g.text_mid(t("Music video background"), rect(x, y + 12.0, w - 60.0, 24.0), &f, p.text);
     if ui.toggle(id("cinema video"), x + w - 40.0, y + 12.0, app.set.cinema_video) {
         app.set.cinema_video = !app.set.cinema_video;
         app.save_settings();
@@ -877,6 +931,28 @@ fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
     let said = if soft == 0.0 { t("Off").to_string() } else { format!("{soft:.0}%") };
     if slide(ui, "Video blur", &mut soft, (0.0, 100.0, 5.0), said, y) {
         app.set.cinema_video_blur = soft;
+        app.save_settings();
+    }
+    ui.off = was;
+    ui.g.pop_layer();
+    line(ui, y + 64.0);
+    y += 65.0;
+    // The cover that turns in space, and how smoothly.
+    let wide = ui.g.text_mid(t("Moving cover background"), rect(x, y + 12.0, w - 60.0, 24.0), &f, p.text);
+    ui.heavy(x + wide + 9.0, y + 24.0, 1.0);
+    if ui.toggle(id("cinema motion"), x + w - 40.0, y + 12.0, app.set.cinema_motion) {
+        app.set.cinema_motion = !app.set.cinema_motion;
+        app.save_settings();
+    }
+    line(ui, y + 48.0);
+    y += 49.0;
+    let on = ui.glide(id("cinema motion on"), if app.set.cinema_motion { 1.0 } else { 0.38 }, 220.0);
+    ui.g.push_opacity(rect(r.x, y, r.w, 64.0), on);
+    let was = std::mem::replace(&mut ui.off, !app.set.cinema_motion || !app.cinema_look);
+    let mut fps = app.set.backdrop_motion_fps;
+    let said = format!("{fps:.0} FPS");
+    if slide(ui, "Motion frame rate", &mut fps, (5.0, 120.0, 5.0), said, y) {
+        app.set.backdrop_motion_fps = fps;
         app.save_settings();
     }
     ui.off = was;
@@ -914,7 +990,7 @@ fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
             app.show_menu((s.x, s.bottom() + 4.0), items);
         }
     }
-    ui.g.text_mid(t("Timing of this song"), rect(x, y + 45.0, 180.0, 28.0), &f, p.text.fade(o));
+    ui.g.text_mid(t("Lyrics timing"), rect(x, y + 45.0, 180.0, 28.0), &f, p.text.fade(o));
     let was = std::mem::replace(&mut ui.off, !some || !app.cinema_look);
     shift_buttons(app, ui, x + w + 6.0 - 116.0, y + 45.0, "cinema panel");
     ui.off = was;
@@ -933,7 +1009,7 @@ fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
     let was = std::mem::replace(&mut ui.off, !app.set.cinema_bar_hides || !app.cinema_look);
     let mut seconds = app.set.cinema_bar_seconds;
     let said = tf("{0} s", &[&format!("{seconds:.1}")]);
-    if slide(ui, "It stays for", &mut seconds, (1.0, 15.0, 0.5), said, y) {
+    if slide(ui, "Hide after", &mut seconds, (1.0, 15.0, 0.5), said, y) {
         app.set.cinema_bar_seconds = seconds;
         app.save_settings();
     }
@@ -958,7 +1034,7 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
     // A new cover fades in over the old one, once it's there.
     if v.cover.as_ref().is_none_or(|x| x.key() != s.key()) {
         let url = crate::links::cover(&s);
-        let ready = url.as_ref().is_none_or(|u| app.images.get(&ui.g, u, c.w, ui.now).is_some());
+        let ready = url.as_ref().is_none_or(|u| app.images.get(&ui.g, u, c.w).is_some());
         if v.cover_late == 0.0 {
             v.cover_late = ui.now;
         }
@@ -1027,5 +1103,60 @@ pub fn about(app: &App) -> String {
     match app.lyrics.get(app.lyrics_pick) {
         Some(l) => tf("From {0}", &[&l.from]),
         None => t("Nothing is playing").into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lyrics::Word;
+
+    /// Over a video the lyrics are the same in both looks.
+    #[test]
+    fn over_a_picture_they_are_white() {
+        let orange = Color::hex(0xFFFF8A3D);
+        let (halftone, glass) = (crate::look::palette(true, false, orange), crate::look::palette(false, false, orange));
+        assert_eq!(inks(&halftone, 0.0)[0], orange);
+        assert_eq!(inks(&halftone, 1.0), inks(&glass, 0.0));
+        assert_eq!(inks(&glass, 1.0), inks(&glass, 0.0));
+        // On the way there it's something between the two.
+        let half = inks(&halftone, 0.5)[0];
+        assert!(half.b > orange.b && half.b < 1.0);
+    }
+
+    fn placed(text: &str, w: f32, side: u8) -> Vec<(f32, f32)> {
+        let words: Vec<Word> = text.split(' ').map(|w| Word { text: format!("{w} "), ..Default::default() }).collect();
+        let sizes: Vec<(f32, f32)> = words.iter().map(|w| (w.text.chars().count() as f32 * 10.0, (w.text.chars().count() - 1) as f32 * 10.0)).collect();
+        place_words(&words, &sizes, 30.0, w, side).0
+    }
+
+    /// The words from left to right, as they'd be seen.
+    fn seen(text: &str) -> String {
+        let words: Vec<&str> = text.split(' ').collect();
+        let mut at: Vec<(f32, &str)> = placed(text, 9999.0, 0).iter().map(|p| p.0).zip(words).collect();
+        at.sort_by(|a, b| a.0.total_cmp(&b.0));
+        at.iter().map(|w| w.1).collect::<Vec<_>>().join(" ")
+    }
+
+    /// An issue on GitHub: every word was right, and the lines were in the wrong order.
+    #[test]
+    fn arabic_starts_at_the_right() {
+        assert_eq!(seen("one two three"), "one two three");
+        assert_eq!(seen("قمر سماء بحر"), "بحر سماء قمر");
+        assert_eq!(seen("שמש ים רוח"), "רוח ים שמש");
+        // Foreign words keep their own order inside of it, and the other way round.
+        assert_eq!(seen("قمر good night بحر"), "بحر good night قمر");
+        assert_eq!(seen("say قمر سماء again"), "say سماء قمر again");
+        assert_eq!(seen("قمر 2026 بحر"), "بحر 2026 قمر");
+        assert_eq!(seen("... قمر بحر"), "بحر قمر ...");
+    }
+
+    #[test]
+    fn rows_stand_at_their_side() {
+        // Two rows of 70 and 30 in 80: the first word of each ends at the right edge.
+        let at = placed("قمر بحر شمس", 80.0, 2);
+        assert_eq!(at, [(50.0, 0.0), (10.0, 0.0), (50.0, 30.0)]);
+        assert_eq!(placed("one two six", 80.0, 0), [(0.0, 0.0), (40.0, 0.0), (0.0, 30.0)]);
+        assert_eq!(placed("one two six", 80.0, 1), [(5.0, 0.0), (45.0, 0.0), (25.0, 30.0)]);
     }
 }

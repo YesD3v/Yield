@@ -4,6 +4,7 @@
 //! What's done to the sound: speed and pitch, the same loudness for every song, the equalizer, a room, 8D and the
 //! limiter. All of it works on stereo, and with nothing switched on the sound passes through untouched.
 
+use crate::scene::{Scene, Sieve};
 use std::f64::consts::PI;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -18,14 +19,19 @@ pub struct Fx {
     pub orbit: bool,
     pub orbit_seconds: f64,
     pub eq_on: bool,
-    pub eq: [f64; 5],
+    pub eq: [f64; BANDS.len()],
+    /// The bass booster, 0..1.
+    pub bass: f64,
+    /// Where the music seems to come from (see `scene`; 0 is nowhere), and how much of that there is.
+    pub scene: u8,
+    pub scene_much: f64,
     pub level: bool,
     pub level_target: f64,
 }
 
 impl Default for Fx {
     fn default() -> Self {
-        Fx { speed: 1.0, semitones: 0.0, pitch_follows: false, reverb: 0.0, room: 1, orbit: false, orbit_seconds: 10.0, eq_on: false, eq: [0.0; 5], level: false, level_target: -14.0 }
+        Fx { speed: 1.0, semitones: 0.0, pitch_follows: false, reverb: 0.0, room: 1, orbit: false, orbit_seconds: 10.0, eq_on: false, eq: [0.0; BANDS.len()], bass: 0.0, scene: 0, scene_much: 0.0, level: false, level_target: -14.0 }
     }
 }
 
@@ -33,15 +39,40 @@ impl Fx {
     pub fn pitch(&self) -> f64 {
         2f64.powf(self.semitones / 12.0) * if self.pitch_follows { self.speed } else { 1.0 }
     }
-    fn eq_works(&self) -> bool {
+    pub fn eq_works(&self) -> bool {
         self.eq_on && self.eq.iter().any(|g| g.abs() > 0.01)
     }
-    fn may_peak(&self) -> bool {
-        self.level || self.reverb > 0.0 || self.orbit || self.eq_works()
+    fn may_peak(&self, leveled: bool) -> bool {
+        self.level && leveled || self.reverb > 0.0 || self.orbit || self.eq_works() || self.bass > 0.0 || self.scene > 0
+    }
+    /// Up to where it's bass that's turned up (in Hz), and how much louder than it was the loudest pitch gets, in dB: there, and above.
+    fn most(&self) -> (f32, f64, f64) {
+        let eq = if self.eq_works() { self.eq } else { [0.0; BANDS.len()] };
+        let top = |from: i32, to: i32| (from..to).map(|i| eq_response(&eq, 22.0 * 2f64.powf(i as f64 / 3.0))).fold(0.0, f64::max);
+        let (to, from) = if eq[2].max(eq[3]) > 3.0 { (BASS * 1.8, 13) } else { (BASS, 10) };
+        (to, top(0, from).max(DEEP * self.bass), top(from, 30))
     }
 }
 
-pub const BANDS: [f64; 5] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
+/// The equalizer's bands, an octave apart, and how far each goes up and down.
+pub const BANDS: [f64; 10] = [32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+pub const REACH: f64 = 20.0;
+/// What the bass booster lifts, and how far at most.
+const BASS: f32 = 128.0;
+const DEEP: f64 = 17.0;
+
+/// Until 2026.12.28 there were five bands. A curve from then, as it's drawn with ten.
+pub fn widen(gains: &[f64]) -> [f64; BANDS.len()] {
+    const BEFORE: [f64; 5] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
+    if gains.len() != BEFORE.len() {
+        return std::array::from_fn(|i| gains.get(i).copied().unwrap_or(0.0).clamp(-REACH, REACH));
+    }
+    BANDS.map(|hz| {
+        let i = BEFORE.iter().rposition(|b| *b <= hz).unwrap_or(0).min(BEFORE.len() - 2);
+        let t = ((hz / BEFORE[i]).ln() / (BEFORE[i + 1] / BEFORE[i]).ln()).clamp(0.0, 1.0);
+        (((gains[i] + (gains[i + 1] - gains[i]) * t) * 2.0).round() / 2.0).clamp(-REACH, REACH)
+    })
+}
 
 // ---------------------------------------------------------------- speed and pitch
 
@@ -276,23 +307,46 @@ struct Biquad {
 
 impl Biquad {
     fn new(band: usize, rate: f64, db: f64) -> Self {
-        let w = 2.0 * PI * BANDS[band].min(rate * 0.45) / rate;
+        // The outer ones reach on to the end: there's nobody else for what's beyond them.
+        match band {
+            0 => Self::shelf(BANDS[0] * 1.35, rate, db, true),
+            9 => Self::shelf(BANDS[9] / 1.35, rate, db, false),
+            _ => {
+                let w = 2.0 * PI * BANDS[band].min(rate * 0.45) / rate;
+                let (g, alpha) = (10f64.powf(db / 40.0), w.sin() / 2.0 / 1.25);
+                Self::of([1.0 + alpha * g, -2.0 * w.cos(), 1.0 - alpha * g], 1.0 + alpha / g, [-2.0 * w.cos(), 1.0 - alpha / g])
+            }
+        }
+    }
+
+    /// Everything below this pitch (or above it) louder by so much.
+    fn shelf(hz: f64, rate: f64, db: f64, low: bool) -> Self {
+        let w = 2.0 * PI * hz.min(rate * 0.45) / rate;
         let (sin, cos) = w.sin_cos();
         let g = 10f64.powf(db / 40.0);
-        let (b, a0, a) = if band == 0 || band == 4 {
-            let alpha = sin / 2.0 * ((g + 1.0 / g) * (1.0 / 0.8 - 1.0) + 2.0).sqrt();
-            let root = 2.0 * g.sqrt() * alpha;
-            let s = if band == 0 { 1.0 } else { -1.0 };
-            (
-                [g * ((g + 1.0) - s * (g - 1.0) * cos + root), s * 2.0 * g * ((g - 1.0) - s * (g + 1.0) * cos), g * ((g + 1.0) - s * (g - 1.0) * cos - root)],
-                (g + 1.0) + s * (g - 1.0) * cos + root,
-                [s * -2.0 * ((g - 1.0) + s * (g + 1.0) * cos), (g + 1.0) + s * (g - 1.0) * cos - root],
-            )
-        } else {
-            let alpha = sin / 2.0;
-            ([1.0 + alpha * g, -2.0 * cos, 1.0 - alpha * g], 1.0 + alpha / g, [-2.0 * cos, 1.0 - alpha / g])
-        };
+        let alpha = sin / 2.0 * ((g + 1.0 / g) * (1.0 / 0.8 - 1.0) + 2.0).sqrt();
+        let root = 2.0 * g.sqrt() * alpha;
+        let s = if low { 1.0 } else { -1.0 };
+        Self::of(
+            [g * ((g + 1.0) - s * (g - 1.0) * cos + root), s * 2.0 * g * ((g - 1.0) - s * (g + 1.0) * cos), g * ((g + 1.0) - s * (g - 1.0) * cos - root)],
+            (g + 1.0) + s * (g - 1.0) * cos + root,
+            [s * -2.0 * ((g - 1.0) + s * (g + 1.0) * cos), (g + 1.0) + s * (g - 1.0) * cos - root],
+        )
+    }
+
+    fn of(b: [f64; 3], a0: f64, a: [f64; 2]) -> Self {
         Biquad { b: b.map(|v| v / a0), a: a.map(|v| v / a0), ..Default::default() }
+    }
+
+    /// How loud it makes a pitch, in dB.
+    fn response(&self, hz: f64, rate: f64) -> f64 {
+        let w = 2.0 * PI * hz / rate;
+        let part = |c0: f64, c1: f64, c2: f64| {
+            let re = c0 + c1 * w.cos() + c2 * (2.0 * w).cos();
+            let im = c1 * w.sin() + c2 * (2.0 * w).sin();
+            re * re + im * im
+        };
+        10.0 * (part(self.b[0], self.b[1], self.b[2]) / part(1.0, self.a[0], self.a[1])).log10()
     }
 
     fn run(&mut self, x: f64) -> f64 {
@@ -303,22 +357,85 @@ impl Biquad {
     }
 }
 
-/// How loud the equalizer makes a pitch, in dB (for drawing its curve).
-pub fn eq_response(gains: &[f64; 5], hz: f64) -> f64 {
+/// How loud the equalizer makes a pitch, in dB.
+pub fn eq_response(gains: &[f64; BANDS.len()], hz: f64) -> f64 {
     let rate = 48000.0;
-    let w = 2.0 * PI * hz / rate;
-    (0..5).map(|i| {
-        let q = Biquad::new(i, rate, gains[i]);
-        let part = |c0: f64, c1: f64, c2: f64| {
-            let re = c0 + c1 * w.cos() + c2 * (2.0 * w).cos();
-            let im = c1 * w.sin() + c2 * (2.0 * w).sin();
-            re * re + im * im
-        };
-        10.0 * (part(q.b[0], q.b[1], q.b[2]) / part(1.0, q.a[0], q.a[1])).log10()
-    }).sum()
+    (0..BANDS.len()).filter(|i| gains[*i] != 0.0).map(|i| Biquad::new(i, rate, gains[i]).response(hz, rate)).sum()
 }
 
-struct Room {
+/// Bass that's turned up needs room, and at full volume there is none: a song is as loud as it can be already. So the bass
+/// goes its own way. The rest gives way a little and keeps what it needs, and the bass fills all that's left, however far it's
+/// turned up: rounded off there instead of pushing the voices down with every beat. What that adds to it, its overtones, is
+/// also what small speakers and earbuds can play of it.
+struct Bass {
+    /// 0..1: how far this is in the way of the sound, so it comes and goes without a click.
+    here: f32,
+    cross: f32,
+    split: [[Sieve; 3]; 2],
+    round: [Sieve; 2],
+    /// What keeps the rest below its part.
+    rest: Limiter,
+    late: Vec<[f32; 4]>,
+    at: usize,
+    loud: f32,
+    gain: [f32; 2],
+}
+
+impl Bass {
+    fn new(rate: f64) -> Bass {
+        Bass { here: 0.0, cross: BASS, split: Default::default(), round: Default::default(), rest: Limiter::new(rate), late: vec![[0.0; 4]; (rate * 0.003) as usize], at: 0, loud: 0.0, gain: [1.0; 2] }
+    }
+
+    /// `up` and `down`: what the bass is multiplied by, and the rest. `cross`: where one ends and the other begins. `top`: how loud it may all get, `part` of it for the rest.
+    fn run(&mut self, buf: &mut [f32], on: bool, (up, down): (f32, f32), cross: f32, top: f32, part: f32, rate: f64) {
+        let tune = |hz: f32| (PI as f32 * hz / rate as f32).tan();
+        let over = tune(520.0);
+        let ease = |ms: f64| 1.0 - (-1000.0 / (ms * rate)).exp() as f32;
+        let (glide, rise, fall, step) = (ease(50.0), ease(1.2), ease(90.0), 1.0 / (rate as f32 * 0.05));
+        for piece in buf.chunks_mut(256) {
+            self.cross += (cross - self.cross) * 0.1;
+            let at = tune(self.cross);
+            let mut rest = [0f32; 256];
+            let mut low = [[0f32; 2]; 128];
+            for (i, f) in piece.chunks_exact_mut(2).enumerate() {
+                self.gain[0] += (up - self.gain[0]) * glide;
+                self.gain[1] += (down - self.gain[1]) * glide;
+                let mut now = [0f32; 4];
+                for c in 0..2 {
+                    let [a, b, d] = &mut self.split[c];
+                    let (l, h) = a.run(f[c], at, 1.414);
+                    now[c] = b.run(l, at, 1.414).0;
+                    now[2 + c] = f[c];
+                    rest[i * 2 + c] = d.run(h, at, 1.414).1 * self.gain[1];
+                }
+                // (As late as the rest, which is looked at ahead of time.)
+                let next = (self.at + 1) % self.late.len();
+                self.late[self.at] = now;
+                let then = self.late[next];
+                self.at = next;
+                low[i] = [then[0], then[1]];
+                (f[0], f[1]) = (then[2], then[3]);
+            }
+            let n = piece.len();
+            self.rest.run(&mut rest[..n], true, top * part, rate);
+            for (i, f) in piece.chunks_exact_mut(2).enumerate() {
+                self.here = (self.here + if on { step } else { -step }).clamp(0.0, 1.0);
+                let r = [rest[i * 2], rest[i * 2 + 1]];
+                let peak = r[0].abs().max(r[1].abs());
+                self.loud += (peak - self.loud) * if peak > self.loud { rise } else { fall };
+                // (The loudest moments of the two seldom meet: when they do, the limiter is still there.)
+                let room = (top * 1.05 - self.loud * 0.75).max(top * 0.5);
+                for c in 0..2 {
+                    let x = low[i][c] * self.gain[0];
+                    let y = self.round[c].run(room * (x / room).tanh(), over, 1.3).0;
+                    f[c] += (r[c] + y - f[c]) * self.here;
+                }
+            }
+        }
+    }
+}
+
+pub struct Room {
     kind: u8,
     loops: Vec<Vec<f32>>,
     smears: Vec<Vec<f32>>,
@@ -339,7 +456,7 @@ const LOOP_MS: [f64; 8] = [37.3, 41.9, 46.7, 53.1, 59.9, 67.3, 74.1, 82.7];
 const SMEAR_MS: [f64; 4] = [4.7, 7.9, 5.3, 8.9];
 
 impl Room {
-    fn new(kind: u8, rate: f64) -> Self {
+    pub fn new(kind: u8, rate: f64) -> Self {
         // size, seconds until the echoes are gone, how dull the walls are, and until the first echo
         let (size, seconds, dull, first) = match kind {
             0 => (0.55, 0.9, 0.42, 0.006),
@@ -374,7 +491,7 @@ impl Room {
         y
     }
 
-    fn run(&mut self, buf: &mut [f32], to: f32, rate: f64) {
+    pub fn run(&mut self, buf: &mut [f32], to: f32, rate: f64) {
         let ease = 1.0 - (-1.0 / (rate * 0.12)).exp() as f32;
         let cut = 1.0 - (-2.0 * PI * 130.0 / rate).exp() as f32; // the bass stays out of it, or it turns to mud
         let step = 2.0 * PI * 0.7 / rate;
@@ -482,11 +599,12 @@ impl Limiter {
         Limiter { ahead, line: vec![0.0; ahead * 2], steps: vec![1.0; ahead], coming: Default::default(), at: 0, now: 0, held: 1.0, sum: ahead as f64 }
     }
 
-    fn run(&mut self, buf: &mut [f32], on: bool, rate: f64) {
+    /// `top`: how loud it may get.
+    fn run(&mut self, buf: &mut [f32], on: bool, top: f32, rate: f64) {
         let release = 1.0 - (-1.0 / (rate * 0.12)).exp() as f32;
         for f in buf.chunks_exact_mut(2) {
             let peak = f[0].abs().max(f[1].abs());
-            let want = if on && peak > 0.985 { 0.985 / peak } else { 1.0 };
+            let want = if on && peak > top { top / peak } else { 1.0 };
             while self.coming.back().is_some_and(|x| x.1 >= want) {
                 self.coming.pop_back();
             }
@@ -515,7 +633,11 @@ impl Limiter {
 pub struct Chain {
     rate: f64,
     gain: Option<f32>,
-    eq: Option<([f64; 5], [[Biquad; 5]; 2], f32)>,
+    eq: Option<([f64; BANDS.len()], [[Biquad; BANDS.len()]; 2])>,
+    bass: Option<Box<Bass>>,
+    /// What the boosts get to work with: which ones, how much they make of it at most, and how much quieter it starts out.
+    boost: (([f64; BANDS.len()], f64), (f32, f64, f64), f32),
+    scene: Scene,
     room: Option<Room>,
     orbit: Orbit,
     limiter: Limiter,
@@ -524,10 +646,15 @@ pub struct Chain {
 impl Chain {
     pub fn new(rate: u32) -> Self {
         let orbit = Orbit { delay: [0.0; 256], at: 0, angle: 0.0, amount: 0.0, low: 0.0, dull: [0.0; 2] };
-        Chain { rate: rate as f64, gain: None, eq: None, room: None, orbit, limiter: Limiter::new(rate as f64) }
+        Chain { rate: rate as f64, gain: None, eq: None, bass: None, boost: (([0.0; BANDS.len()], 0.0), (BASS, 0.0, 0.0), 1.0), scene: Scene::new(rate as f64), room: None, orbit, limiter: Limiter::new(rate as f64) }
     }
 
-    pub fn run(&mut self, buf: &mut [f32], fx: &Fx, lufs: Option<f64>) {
+    /// `volume` is what the system turns it down to afterwards (0..1). It does that with sound that may be louder than full
+    /// scale, so whoever doesn't listen at full volume has that much room for bass, without the rest having to give way.
+    pub fn run(&mut self, buf: &mut [f32], fx: &Fx, lufs: Option<f64>, volume: f32) {
+        let volume = volume.clamp(0.06, 1.0);
+        // (Somewhere else comes first: it's the song that's played there, not what's made of it afterwards.)
+        self.scene.run(buf, fx);
         // The same loudness: a song that isn't known yet starts as it is and glides to its place.
         let change = match lufs {
             Some(l) if fx.level => (fx.level_target - l).clamp(-24.0, 9.0),
@@ -548,20 +675,59 @@ impl Chain {
         }
         self.gain = Some(gain);
 
+        // Boosts need room above the song. For the bass there's a way of its own (`Bass`). What's turned up in the voices and
+        // above and doesn't fit comes off the whole song first, most of it: then it's as much louder than the rest as it should be.
+        let what = (if fx.eq_works() { fx.eq } else { [0.0; BANDS.len()] }, fx.bass);
+        if self.boost.0 != what {
+            (self.boost.0, self.boost.1) = (what, fx.most());
+        }
+        let room = -20.0 * (volume as f64).log10();
+        let (cross, deep, high) = self.boost.1;
+        let to = 10f64.powf(-(high * 0.9 - room).max(0.0) * 0.72 / 20.0) as f32;
+        if to != 1.0 || self.boost.2 != 1.0 {
+            let ease = 1.0 - (-1.0 / (self.rate * 0.05)).exp() as f32;
+            for f in buf.chunks_exact_mut(2) {
+                self.boost.2 += (to - self.boost.2) * ease;
+                f[0] *= self.boost.2;
+                f[1] *= self.boost.2;
+            }
+            if (self.boost.2 - to).abs() < 0.0002 {
+                self.boost.2 = to;
+            }
+        }
         if fx.eq_works() {
             if self.eq.as_ref().is_none_or(|e| e.0 != fx.eq) {
-                let bands: [Biquad; 5] = std::array::from_fn(|i| Biquad::new(i, self.rate, fx.eq[i]));
-                let boost = fx.eq.iter().fold(0f64, |m, g| m.max(*g));
-                self.eq = Some((fx.eq, [bands, bands], 10f64.powf(-boost * 0.5 / 20.0) as f32));
+                let mut bands: [Biquad; BANDS.len()] = std::array::from_fn(|i| Biquad::new(i, self.rate, fx.eq[i]));
+                let mut sides = [bands; 2];
+                // (While a band is dragged the sound goes on where it was.)
+                if let Some((_, old)) = &self.eq {
+                    for (side, old) in sides.iter_mut().zip(old) {
+                        side.iter_mut().zip(old).for_each(|(n, o)| (n.x, n.y) = (o.x, o.y));
+                    }
+                }
+                bands = sides[0];
+                self.eq = Some((fx.eq, [bands, sides[1]]));
             }
-            let (_, sides, headroom) = self.eq.as_mut().unwrap();
-            for f in buf.chunks_exact_mut(2) {
-                for c in 0..2 {
-                    f[c] = sides[c].iter_mut().fold(f[c] as f64, |s, q| q.run(s)) as f32 * *headroom;
+            let (gains, sides) = self.eq.as_mut().unwrap();
+            for (c, side) in sides.iter_mut().enumerate() {
+                for (q, _) in side.iter_mut().zip(gains.iter()).filter(|g| *g.1 != 0.0) {
+                    buf.iter_mut().skip(c).step_by(2).for_each(|x| *x = q.run(*x as f64) as f32);
                 }
             }
         } else {
             self.eq = None;
+        }
+        let top = 0.985 / volume;
+        if deep > 0.5 || self.bass.is_some() {
+            let bass = self.bass.get_or_insert_with(|| Box::new(Bass::new(self.rate)));
+            // How much the rest gives way: less the more the volume leaves anyway.
+            let much = (deep / 10.0).min(1.0);
+            let down = 3.5 * much * (1.0 - room / 6.0).clamp(0.0, 1.0);
+            let by = |db: f64| 10f64.powf(db / 20.0) as f32;
+            bass.run(buf, deep > 0.5, (by(DEEP * fx.bass), by(-down)), cross, top, 1.0 - 0.42 * much as f32, self.rate);
+            if deep <= 0.5 && bass.here <= 0.0 {
+                self.bass = None;
+            }
         }
 
         if fx.reverb > 0.0 || self.room.is_some() {
@@ -578,17 +744,24 @@ impl Chain {
         if fx.orbit || self.orbit.amount > 0.0 {
             self.orbit.run(buf, fx.orbit, fx.orbit_seconds, self.rate);
         }
-        self.limiter.run(buf, fx.may_peak(), self.rate);
+        // (Should anything ever go wrong with all these numbers, it's one hiccup, not silence until the next start.)
+        if buf.iter().any(|x| !x.is_finite()) {
+            buf.fill(0.0);
+            *self = Chain::new(self.rate as u32);
+            return;
+        }
+        // (A song that's left as it is, and nothing else on: then nothing is louder than it was, and nothing is held down.)
+        self.limiter.run(buf, fx.may_peak(lufs.is_some()), top, self.rate);
     }
 }
 
 // ---------------------------------------------------------------- for the visualizer
 
-/// The levels of what's heard right now, low to high (0..1), from the last 2048 samples.
-pub fn spectrum(samples: &[f32], rate: f64, bands: &mut [f32]) {
+/// How strong every pitch is in the last 2048 samples: one number for each 1/2048 of the rate, up to half of it.
+fn strengths(samples: &[f32]) -> Option<Vec<f32>> {
     const N: usize = 2048;
     if samples.len() < N {
-        return bands.fill(0.0);
+        return None;
     }
     let (mut re, mut im) = (vec![0f32; N], vec![0f32; N]);
     for i in 0..N {
@@ -613,13 +786,35 @@ pub fn spectrum(samples: &[f32], rate: f64, bands: &mut [f32]) {
         }
         size *= 2;
     }
+    re.truncate(N / 2);
+    re.iter_mut().zip(im).for_each(|(r, m)| *r = (*r * *r + m * m).sqrt());
+    Some(re)
+}
+
+/// How loud each of the equalizer's bands is right now (0..1).
+pub fn bands_now(samples: &[f32], rate: f64) -> [f32; BANDS.len()] {
+    let Some(all) = strengths(samples) else { return [0.0; BANDS.len()] };
+    BANDS.map(|hz| {
+        let at = |hz: f64| hz * 2048.0 / rate;
+        let (from, to) = ((at(hz / 2f64.sqrt()) as usize).max(1), (at(hz * 2f64.sqrt()).ceil() as usize).min(all.len()));
+        let peak = all.get(from..to.max(from + 1).min(all.len())).unwrap_or(&[]).iter().fold(0f32, |m, x| m.max(*x)) / 2048.0;
+        // (Highs carry less energy: they're lifted, so all of them have something to do.)
+        let db = 20.0 * (peak as f64 * 4.0 + 1e-9).log10() + 3.2 * (hz / BANDS[0]).log2();
+        ((db + 58.0) / 60.0).clamp(0.0, 1.0) as f32
+    })
+}
+
+/// The levels of what's heard right now, low to high (0..1), from the last 2048 samples.
+pub fn spectrum(samples: &[f32], rate: f64, bands: &mut [f32]) {
+    const N: usize = 2048;
+    let Some(all) = strengths(samples) else { return bands.fill(0.0) };
     let n = bands.len() as f64;
     let (lo, hi) = (40.0f64, 16000f64.min(rate / 2.0));
     for (b, band) in bands.iter_mut().enumerate() {
         let edge = |b: f64| (lo * (hi / lo).powf(b / n) * N as f64 / rate) as usize;
         let from = edge(b as f64).max(1);
         let to = edge(b as f64 + 1.0).max(from + 1).min(N / 2);
-        let peak = (from..to).map(|i| (re[i] * re[i] + im[i] * im[i]).sqrt()).fold(0f32, f32::max) / N as f32;
+        let peak = all[from..to].iter().fold(0f32, |m, x| m.max(*x)) / N as f32;
         // Highs carry less energy: tilted, so it isn't all bass.
         let db = 20.0 * (peak as f64 * 4.0 + 1e-9).log10() + 12.0 * b as f64 / n;
         *band = ((db + 62.0) / 54.0).clamp(0.0, 1.0) as f32;
@@ -676,20 +871,134 @@ mod tests {
 
     #[test]
     fn nothing_clips_with_everything_on() {
-        let fx = Fx { reverb: 1.0, room: 2, orbit: true, eq_on: true, eq: [12.0, 6.0, 0.0, 6.0, 12.0], level: true, level_target: -8.0, ..Default::default() };
+        let fx = Fx { reverb: 1.0, room: 2, orbit: true, eq_on: true, eq: [20.0, 12.0, 6.0, 0.0, 0.0, 0.0, 6.0, 6.0, 12.0, 20.0], bass: 1.0, scene: 5, scene_much: 1.0, level: true, level_target: -8.0, ..Default::default() };
         let mut song: Vec<f32> = tone(80.0, 4.0).iter().zip(tone(3000.0, 4.0)).map(|(a, b)| (a + b) * 1.2).collect();
         let mut chain = Chain::new(44100);
-        song.chunks_mut(960).for_each(|b| chain.run(b, &fx, Some(-16.0)));
+        song.chunks_mut(960).for_each(|b| chain.run(b, &fx, Some(-16.0), 1.0));
         let peak = song.iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!(peak <= 1.0 && peak > 0.3, "peak {peak}");
+        // Turned down to a quarter by the system, it may be four times that before.
+        let mut song: Vec<f32> = tone(80.0, 4.0).iter().zip(tone(3000.0, 4.0)).map(|(a, b)| (a + b) * 1.2).collect();
+        let mut chain = Chain::new(44100);
+        song.chunks_mut(960).for_each(|b| chain.run(b, &fx, Some(-16.0), 0.25));
+        let peak = song.iter().fold(0f32, |m, s| m.max(s.abs())) * 0.25;
         assert!(peak <= 1.0 && peak > 0.3, "peak {peak}");
     }
 
     #[test]
+    fn something_odd_is_over_at_once() {
+        let fx = Fx { bass: 1.0, scene: 7, scene_much: 1.0, reverb: 0.5, eq_on: true, eq: [12.0; 10], ..Default::default() };
+        let mut chain = Chain::new(48000);
+        let mut odd = tone(80.0, 0.1);
+        (odd[100], odd[2001]) = (f32::NAN, f32::INFINITY);
+        odd.chunks_mut(960).for_each(|b| chain.run(b, &fx, None, 1.0));
+        let mut song = tone(80.0, 1.0);
+        song.chunks_mut(960).for_each(|b| chain.run(b, &fx, None, 1.0));
+        assert!(odd.iter().chain(&song).all(|x| x.is_finite()) && song.iter().fold(0f32, |m, s| m.max(s.abs())) > 0.3);
+    }
+
+    /// How loud a pitch is in the second half, against full scale.
+    fn part(song: &[f32], hz: f64) -> f64 {
+        let s: Vec<f64> = song[song.len() / 2..].chunks_exact(2).map(|f| f[0] as f64).collect();
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, x) in s.iter().enumerate() {
+            let (sin, cos) = (2.0 * PI * hz * i as f64 / 44100.0).sin_cos();
+            (re, im) = (re + x * cos, im + x * sin);
+        }
+        20.0 * ((re * re + im * im).sqrt() * 2.0 / s.len() as f64 + 1e-12).log10()
+    }
+
+    /// Somebody turns up the bass of a song that's as loud as songs are: it has to be there, against the voices and also as such.
+    #[test]
+    fn more_bass_is_more_bass() {
+        let song = || -> Vec<f32> { tone(62.0, 3.0).iter().zip(tone(1000.0, 3.0)).map(|(a, b)| a * 0.9 + b * 0.9).collect() };
+        let after = |fx: &Fx, volume: f32| {
+            let (mut s, mut chain) = (song(), Chain::new(44100));
+            s.chunks_mut(960).for_each(|b| chain.run(b, fx, None, volume));
+            (part(&s, 62.0), part(&s, 1000.0))
+        };
+        let plain = after(&Fx::default(), 1.0);
+        let up = Fx { eq_on: true, eq: [12.0, 12.0, 9.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], ..Default::default() };
+        let boost = Fx { bass: 1.0, ..Default::default() };
+        for fx in [&up, &boost] {
+            // At full volume, where there's no room at all; and at half of it, as most people listen.
+            let (full, half) = (after(fx, 1.0), after(fx, 0.25));
+            let more = |a: (f64, f64)| (a.0 - plain.0, (a.0 - a.1) - (plain.0 - plain.1));
+            let ((bass, against), (bass2, against2)) = (more(full), more(half));
+            assert!(against > 9.0 && against2 > 9.0, "against the voices: {against:.1} {against2:.1}");
+            assert!(bass > 2.0 && bass2 > 9.0, "as such: {bass:.1} {bass2:.1}");
+            assert!((half.1 - plain.1).abs() < 2.5, "the voices stay where they were: {:.1}", half.1 - plain.1);
+        }
+    }
+
+    /// What the effects do to real songs: X_SONGS is a folder with some, X_OUT where 20 seconds of each go, as raw samples.
+    #[test]
+    #[ignore]
+    fn real_songs() {
+        let (Ok(from), Ok(to)) = (std::env::var("X_SONGS"), std::env::var("X_OUT")) else { return };
+        let volume: f32 = std::env::var("X_VOLUME").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        let songs: Vec<_> = std::fs::read_dir(from).unwrap().flatten().map(|f| f.path()).take(8).collect();
+        std::thread::scope(|all| for (n, f) in songs.iter().enumerate() {
+            let to = &to;
+            all.spawn(move || {
+                let mut d = crate::decode::Decoder::open(&crate::yt::Source::File(f.to_string_lossy().into()), Default::default()).unwrap();
+                let rate = d.rate;
+                let mut song = vec![0f32; rate as usize * 2 * 75];
+                let mut at = 0;
+                while at < song.len() {
+                    match d.read(&mut song[at..]) { Ok(0) | Err(_) => break, Ok(k) => at += k }
+                }
+                let song = &song[rate as usize * 2 * 50..at.max(rate as usize * 2 * 51)];
+                let save = |name: &str, s: &[f32]| std::fs::write(format!("{to}/{n}-{name}-{rate}.f32"), s[rate as usize * 2 * 3..].iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+                save("plain", song);
+                let run = |name: &str, fx: Fx| {
+                    let (mut s, mut chain) = (song.to_vec(), Chain::new(rate));
+                    s.chunks_mut(960).for_each(|b| chain.run(b, &fx, None, volume));
+                    save(name, &s);
+                };
+                for (key, _) in crate::scene::ALL {
+                    run(key, Fx { scene: crate::scene::number(key), scene_much: 1.0, ..Default::default() });
+                }
+                for bass in [0.5, 1.0] {
+                    run(&format!("bass{bass}"), Fx { bass, ..Default::default() });
+                }
+                run("eq20", Fx { eq_on: true, eq: [20.0, 20.0, 12.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], ..Default::default() });
+            });
+        });
+    }
+
+    #[test]
+    fn curves_from_before_keep_their_shape() {
+        assert_eq!(widen(&[0.0; 5]), [0.0; 10]);
+        assert_eq!(widen(&[6.0; 5]), [6.0; 10]);
+        let w = widen(&[6.0, 0.0, 0.0, 0.0, -4.0]);
+        assert!(w[0] == 6.0 && w[1] > 5.0 && (1.0..5.0).contains(&w[2]) && w[4] == 0.0 && w[9] == -4.0, "{w:?}");
+        let ten: Vec<f64> = (0..10).map(|i| i as f64 * 9.0 - 40.0).collect();
+        assert_eq!((widen(&ten)[0], widen(&ten)[5], widen(&ten)[9]), (-20.0, 5.0, 20.0));
+        assert_eq!(widen(&[]), [0.0; 10]);
+    }
+
+    #[test]
     fn equalizer_curve_matches_its_bands() {
-        let r = |hz| eq_response(&[6.0, 0.0, 0.0, 0.0, 0.0], hz);
+        let one = |i: usize| std::array::from_fn(|n| if n == i { 6.0 } else { 0.0 });
+        for i in 1..9 {
+            assert!((eq_response(&one(i), BANDS[i]) - 6.0).abs() < 0.1 && eq_response(&one(i), BANDS[i] * 4.0).abs() < 1.0, "{i}");
+        }
+        let r = |hz| eq_response(&one(0), hz);
         assert!((r(20.0) - 6.0).abs() < 1.2 && r(3000.0).abs() < 0.2, "{} {}", r(20.0), r(3000.0));
-        let r = |hz| eq_response(&[0.0, 0.0, 0.0, 0.0, 6.0], hz);
+        let r = |hz| eq_response(&one(9), hz);
         assert!((r(20000.0) - 6.0).abs() < 1.5 && r(200.0).abs() < 0.2, "{} {}", r(20000.0), r(200.0));
+    }
+
+    #[test]
+    fn bars_rise_where_the_tone_is() {
+        for (i, hz) in BANDS.iter().enumerate() {
+            let mono: Vec<f32> = tone(*hz, 0.1).chunks_exact(2).map(|f| f[0]).collect();
+            let all = bands_now(&mono, 44100.0);
+            let top = (0..10).max_by(|a, b| all[*a].total_cmp(&all[*b])).unwrap();
+            assert!(top.abs_diff(i) <= usize::from(i < 2) && all[i] > 0.6, "{hz}: {all:?}");
+        }
+        assert_eq!(bands_now(&[0.0; 2048], 44100.0), [0.0; 10]);
     }
 
     #[test]

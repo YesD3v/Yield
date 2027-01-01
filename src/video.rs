@@ -549,6 +549,8 @@ pub struct Video {
     light: (f32, f32),
     /// Where they're made into what's shown.
     shown: Pixels,
+    /// How much of a picture is seen, as of the last frame.
+    pub seen: f32,
 }
 
 impl Drop for On {
@@ -614,6 +616,7 @@ impl Video {
         }
         let there = self.image.as_ref().is_some_and(|i| (i.1 - at).abs() < 1.5);
         let v = ui.glide(id("video in"), if there { 1.0 } else { 0.0 }, if there { 900.0 } else { 500.0 });
+        self.seen = if self.image.is_some() { v * opacity } else { 0.0 };
         if v <= 0.001 {
             if !there {
                 self.image = None;

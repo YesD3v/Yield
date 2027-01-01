@@ -6,7 +6,7 @@
 use crate::app::{App, Settings};
 use crate::gfx::*;
 use crate::icons;
-use crate::lang::t;
+use crate::lang::{t, tf};
 use crate::ui::{Id, Ui, id};
 
 pub const STYLES: [(&str, &str); 4] = [("normal", "Normal"), ("slowed", "Slowed"), ("slowedreverb", "Slowed + reverb"), ("nightcore", "Nightcore")];
@@ -14,7 +14,7 @@ pub const ROOMS: [(&str, &str); 3] = [("room", "A room"), ("hall", "A hall"), ("
 
 /// Which of the usual edits this is, or "own".
 pub fn style(s: &Settings) -> &'static str {
-    let plain = s.semitones == 0.0 && !s.orbit;
+    let plain = s.semitones == 0.0 && !s.orbit && s.scene.is_empty();
     match (s.speed, s.reverb) {
         (v, 0.0) if plain && v == 1.0 => "normal",
         (v, 0.0) if plain && s.pitch_follows && v == 0.85 => "slowed",
@@ -31,10 +31,11 @@ pub fn set_style(s: &mut Settings, to: &str) {
         "nightcore" => (1.25, true, 0.0, 0.0, false),
         _ => (1.0, false, 0.0, 0.0, false),
     };
+    s.scene.clear();
 }
 
 pub fn changed(s: &Settings) -> bool {
-    s.speed != 1.0 || s.pitch_follows || s.semitones != 0.0 || s.reverb != 0.0 || s.orbit
+    s.speed != 1.0 || s.pitch_follows || s.semitones != 0.0 || s.reverb != 0.0 || s.orbit || !s.scene.is_empty()
 }
 
 /// A few choices in a grid of equal fields; the mark glides to what's picked. Returns the new one.
@@ -74,22 +75,26 @@ const SLIDE: f32 = 53.0;
 const SWITCH: f32 = 42.0;
 const FIELDS: f32 = 70.0;
 
-/// How much of the rows that only matter sometimes is there: which room, and how long a turn takes.
-fn extra(app: &App, ui: &mut Ui) -> (f32, f32) {
-    let (room, turn) = (app.set.reverb > 0.0, app.set.orbit);
-    (ui.glide(id("sound room"), f32::from(u8::from(room)), 260.0), ui.glide(id("sound turn"), f32::from(u8::from(turn)), 260.0))
+/// How wide the tile's inside is, and how many effects are next to each other in there.
+const WIDE: f32 = 300.0;
+const ACROSS: usize = 2;
+
+/// How much of the rows that only matter sometimes is there: which room, how long a turn takes, and how much of an effect.
+fn extra(app: &App, ui: &mut Ui) -> [f32; 3] {
+    let there = [("sound room", app.set.reverb > 0.0), ("sound turn", app.set.orbit), ("sound place", !app.set.scene.is_empty())];
+    there.map(|(what, on)| ui.glide(id(what), f32::from(u8::from(on)), 260.0))
 }
 
 pub fn tall(app: &App, ui: &mut Ui) -> f32 {
-    let (room, turn) = extra(app, ui);
-    FIELDS + 8.0 + 3.0 * SLIDE + 2.0 * SWITCH + room * 46.0 + turn * SLIDE + 8.0
+    let [room, turn, much] = extra(app, ui);
+    FIELDS + 8.0 + 4.0 * SLIDE + 2.0 * SWITCH + room * 46.0 + turn * SLIDE + 40.0 + crate::places::high(WIDE, ACROSS) + 6.0 + much * SLIDE + 8.0
 }
 
 /// All of it, one under the other. `key` says where, so each place's controls are their own.
 pub fn rows(app: &mut App, ui: &mut Ui, key: &str, x: f32, mut y: f32, w: f32) {
     let mut s = app.set.clone();
     let mut hit = false;
-    let (room, turn) = extra(app, ui);
+    let [room, turn, much] = extra(app, ui);
     if let Some(to) = picks(ui, id((key, "style")), rect(x, y, w, FIELDS), 2, style(&s), &STYLES) {
         set_style(&mut s, to);
         hit = true;
@@ -116,7 +121,23 @@ pub fn rows(app: &mut App, ui: &mut Ui, key: &str, x: f32, mut y: f32, w: f32) {
     y += SWITCH;
     if turn > 0.01 {
         unfold(ui, rect(x, y, w, SLIDE), turn, |ui| {
-            hit |= slide(ui, id((key, "turn")), "One turn takes", (x, y, w), &mut s.orbit_seconds, (3.0, 30.0, 1.0), |v| format!("{v:.0} s"));
+            hit |= slide(ui, id((key, "turn")), "Rotation time", (x, y, w), &mut s.orbit_seconds, (3.0, 30.0, 1.0), |v| tf("{0} s", &[&format!("{v:.0}")]));
+        });
+        y += SLIDE * turn;
+    }
+    hit |= slide(ui, id((key, "bass")), "Bass booster", (x, y, w), &mut s.bass, (0.0, 100.0, 5.0), |v| if v == 0.0 { t("Off").into() } else { format!("{v:.0}%") });
+    y += SLIDE;
+    ui.g.text(t("Effects"), rect(x, y + 10.0, w, 18.0), &Font::new(13.0, 500), ui.p.text);
+    y += 40.0;
+    let high = crate::places::high(WIDE, ACROSS);
+    if let Some(to) = crate::places::grid(app, ui, key, rect(x, y, w, high), ACROSS, &s.scene) {
+        s.scene = to.into();
+        hit = true;
+    }
+    y += high + 6.0;
+    if much > 0.01 {
+        unfold(ui, rect(x, y, w, SLIDE), much, |ui| {
+            hit |= slide(ui, id((key, "much")), "How much of the effect", (x, y, w), &mut s.scene_much, (10.0, 100.0, 5.0), |v| format!("{v:.0}%"));
         });
     }
     if hit {

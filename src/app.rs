@@ -105,6 +105,8 @@ pub struct Settings {
     pub bar_size: f64,
     pub bar_line: f64,
     pub bar_fills: bool,
+    /// How much of play's button its circle takes, in percent.
+    pub play_circle: f64,
     pub icon_set: String,
     /// How Yield's logo above it is drawn, and how big, in percent.
     pub logo: String,
@@ -139,12 +141,26 @@ pub struct Settings {
     pub light_mode: String,
     pub language: String,
     pub backdrop_tint: f64,
+    /// Which of a cover's colors are taken ("most", "vivid", "bright" or "deep"), how colorful they get in percent, and how
+    /// much brighter or darker (-100 to 100).
+    pub cover_color: String,
+    pub cover_colorful: f64,
+    pub cover_bright: f64,
+    /// Liquid Glass: how frosted it is, how dark, how much it bends what's behind its rim, and how strong the light in there
+    /// is, in percent. And how round its corners are.
+    pub glass_frost: f64,
+    pub glass_dark: f64,
+    pub glass_depth: f64,
+    pub glass_light: f64,
+    pub glass_round: f64,
     pub backdrop_brightness: f64,
     pub home_visual: String,
     /// What stands next to the playing song in lists: "wave", "bars" or "speaker".
     pub playing_mark: String,
     // the sound
     pub audio_quality: String,
+    /// Your own lossless files are played instead of the stream of the same song, and left as they are.
+    pub lossless: bool,
     pub speed: f64,
     pub semitones: f64,
     pub pitch_follows: bool,
@@ -154,6 +170,11 @@ pub struct Settings {
     pub orbit_seconds: f64,
     pub eq_enabled: bool,
     pub eq_gains: Vec<f64>,
+    /// The bass booster, in percent.
+    pub bass: f64,
+    /// Where the music seems to come from ("water", see `scene`; "" is nowhere), and how much of that, in percent.
+    pub scene: String,
+    pub scene_much: f64,
     pub same_loudness: bool,
     pub loudness_level: String,
     pub output_device: Option<String>,
@@ -170,6 +191,8 @@ pub struct Settings {
     /// The song's video behind it all, and how soft that is, in percent.
     pub cinema_video: bool,
     pub cinema_video_blur: f64,
+    /// The cover turns in space behind it, in both looks. (Behind the window that's `backdrop_motion`.)
+    pub cinema_motion: bool,
     pub translate_lyrics: bool,
     pub translate_to: String,
     // the rest
@@ -216,6 +239,10 @@ pub struct Settings {
     pub play_on_replug: bool,
     pub eq_own: Vec<EqCurve>,
     pub offline_mode: bool,
+    /// How the internet is reached: "system", "none" or "own"; that one's address; and whether only YouTube goes through it.
+    pub proxy_mode: String,
+    pub proxy: String,
+    pub proxy_only_youtube: bool,
     /// Songs that are downloaded get their lyrics too.
     pub download_lyrics: bool,
     /// Updates are fetched without asking; and the one that isn't wanted.
@@ -226,6 +253,10 @@ pub struct Settings {
     pub service_corner: bool,
     /// The song cache, in MB. 0 keeps none.
     pub cache_limit_mb: i64,
+    /// The same for pages that were opened, covers on the disk (0 is no limit there), and covers in memory.
+    pub pages_limit_mb: i64,
+    pub covers_limit_mb: i64,
+    pub covers_held_mb: i64,
     pub shortcuts: HashMap<String, Shortcut>,
     pub library_custom: Vec<String>,
     // Discord
@@ -316,6 +347,7 @@ impl Default for Settings {
             bar_size: 100.0,
             bar_line: 4.0,
             bar_fills: false,
+            play_circle: 100.0,
             icon_set: s("yield"),
             logo: s("plain"),
             logo_size: 100.0,
@@ -341,10 +373,19 @@ impl Default for Settings {
             light_mode: s("dark"),
             language: s("windows"),
             backdrop_tint: 50.0,
+            cover_color: s("most"),
+            cover_colorful: 100.0,
+            cover_bright: 0.0,
+            glass_frost: 35.0,
+            glass_dark: 50.0,
+            glass_depth: 60.0,
+            glass_light: 60.0,
+            glass_round: 18.0,
             backdrop_brightness: 50.0,
             home_visual: s("wave"),
             playing_mark: s("wave"),
             audio_quality: s("normal"),
+            lossless: false,
             speed: 1.0,
             semitones: 0.0,
             pitch_follows: false,
@@ -353,7 +394,10 @@ impl Default for Settings {
             orbit: false,
             orbit_seconds: 10.0,
             eq_enabled: false,
-            eq_gains: vec![0.0; 5],
+            eq_gains: vec![0.0; crate::dsp::BANDS.len()],
+            bass: 0.0,
+            scene: s(""),
+            scene_much: 80.0,
             same_loudness: false,
             loudness_level: s("normal"),
             output_device: None,
@@ -365,6 +409,7 @@ impl Default for Settings {
             cinema_cover: 75.0,
             cinema_bar_seconds: 2.5,
             cinema_video: true,
+            cinema_motion: false,
             cinema_video_blur: 15.0,
             translate_lyrics: false,
             translate_to: s("en"),
@@ -403,11 +448,17 @@ impl Default for Settings {
             play_on_replug: false,
             eq_own: vec![],
             offline_mode: false,
+            proxy_mode: s("system"),
+            proxy: String::new(),
+            proxy_only_youtube: false,
             download_lyrics: true,
             updates_auto: false,
             skipped_update: None,
             import_check: true,
             cache_limit_mb: 0,
+            pages_limit_mb: 25,
+            covers_limit_mb: 500,
+            covers_held_mb: 28,
             shortcuts: HashMap::new(),
             library_custom: vec![],
             discord_rpc: true,
@@ -459,6 +510,10 @@ impl Settings {
         if self.logo == "ascii" {
             self.logo = "plain".into();
         }
+        // Five bands were all there was until 2026.12.28.
+        for gains in std::iter::once(&mut self.eq_gains).chain(self.eq_own.iter_mut().map(|c| &mut c.gains)) {
+            *gains = crate::dsp::widen(gains).to_vec();
+        }
         let firsts = [&mut self.logo_color, &mut self.logo_fade_from];
         let icons = [&mut self.sidebar_icons, &mut self.player_icons].map(|i| ([&mut i.color, &mut i.on, &mut i.back], &mut i.fade_to));
         let (mut one, mut two) = (Vec::from(firsts), vec![&mut self.logo_fade_to]);
@@ -475,8 +530,6 @@ impl Settings {
     }
 
     pub fn fx(&self) -> Fx {
-        let mut eq = [0.0; 5];
-        eq.iter_mut().zip(&self.eq_gains).for_each(|(e, g)| *e = g.clamp(-12.0, 12.0));
         Fx {
             speed: self.speed.clamp(0.5, 2.0),
             semitones: self.semitones.clamp(-12.0, 12.0),
@@ -490,7 +543,10 @@ impl Settings {
             orbit: self.orbit,
             orbit_seconds: self.orbit_seconds.clamp(3.0, 30.0),
             eq_on: self.eq_enabled,
-            eq,
+            eq: crate::dsp::widen(&self.eq_gains),
+            bass: (self.bass / 100.0).clamp(0.0, 1.0),
+            scene: crate::scene::number(&self.scene),
+            scene_much: (self.scene_much / 100.0).clamp(0.0, 1.0),
             level: self.same_loudness,
             level_target: match self.loudness_level.as_str() {
                 "quiet" => -19.0,
@@ -515,12 +571,16 @@ impl Settings {
             orbit_seconds: self.orbit_seconds,
             eq_enabled: self.eq_enabled,
             eq_gains: self.eq_gains.clone(),
+            bass: self.bass,
+            scene: self.scene.clone(),
+            scene_much: self.scene_much,
         }
     }
 
     fn take_sound(&mut self, s: Sound) {
         (self.speed, self.semitones, self.pitch_follows, self.reverb, self.room) = (s.speed, s.semitones, s.pitch_follows, s.reverb, s.room);
         (self.orbit, self.orbit_seconds, self.eq_enabled, self.eq_gains) = (s.orbit, s.orbit_seconds, s.eq_enabled, s.eq_gains);
+        (self.bass, self.scene, self.scene_much) = (s.bass, s.scene, s.scene_much);
     }
 }
 
@@ -576,6 +636,9 @@ pub struct Sound {
     orbit_seconds: f64,
     eq_enabled: bool,
     eq_gains: Vec<f64>,
+    bass: f64,
+    scene: String,
+    scene_much: f64,
 }
 
 impl Default for Sound {
@@ -753,7 +816,12 @@ pub struct Search {
     pub songs: Vec<Song>,
     pub mine: Vec<Song>,
     pub tiles: Vec<Tile>,
+    /// The songs aren't here yet, or artists, albums and playlists aren't.
     pub busy: bool,
+    pub tiles_busy: bool,
+    /// Why there are none: songs, artists, albums, playlists. (People asked why a song everybody knows wasn't found: YouTube
+    /// had turned them away.)
+    pub silent: [Option<net::Silent>; 4],
     pub number: u64,
     pub asked: String,
     pub since: Option<Instant>,
@@ -822,6 +890,8 @@ pub struct Wrong {
     /// What there is for them, as far as it's known: the next one is looked for while this one is looked at.
     found: HashMap<String, Vec<Candidate>>,
     asked: HashSet<String>,
+    /// Why there are none, for the one that's shown.
+    pub silent: Option<net::Silent>,
     /// Somebody's own words to look for instead, since when they're there, and which search the last one was.
     pub words: Edit,
     pub typed: Option<Instant>,
@@ -867,7 +937,7 @@ pub struct App {
     pub player: Arc<Player>,
     // the library
     pub liked: Vec<Song>,
-    liked_keys: HashSet<String>,
+    pub liked_keys: HashSet<String>,
     pub playlists: Vec<UserPlaylist>,
     pub imported: HashMap<String, Vec<Song>>,
     /// The accounts at other services, and when they were last looked at.
@@ -876,7 +946,7 @@ pub struct App {
     pub locals: Vec<Song>,
     pub listening: Vec<Listen>,
     pub stats: Stats,
-    prefs: HashMap<String, SongPref>,
+    pub prefs: HashMap<String, SongPref>,
     // what plays
     context: Vec<Song>,
     order: Vec<usize>,
@@ -931,10 +1001,13 @@ pub struct App {
     pub library_search: Edit,
     pub overlay: Overlay,
     pub settings_page: String,
+    pub heads: crate::settings::Heads,
     pub you: crate::you::You,
     pub settings_find: Edit,
     pub eq_name: Option<Edit>,
+    pub eq_bars: crate::equalizer::Bars,
     pub import: Edit,
+    pub proxy_trying: crate::proxy::Trying,
     pub search: Search,
     pub editor: Editor,
     pub wrong: Wrong,
@@ -947,6 +1020,12 @@ pub struct App {
     pub full_screen: bool,
     /// How the lyrics look, under its button in cinema.
     pub cinema_look: bool,
+    /// How much there is behind cinema's words that has all kinds of colors: a video, or the cover that turns.
+    pub over_picture: f32,
+    /// How much of a cover that turns is behind cinema.
+    pub cover_turns: f32,
+    /// Everything on its way to another device, or here.
+    pub carry: crate::carry::Carry,
     /// There: speed and effects, instead of the lyrics.
     pub cinema_sound: bool,
     /// Speed and effects, in the tile over the player bar.
@@ -958,12 +1037,16 @@ pub struct App {
     pub lyrics_busy: bool,
     /// They couldn't be asked for: nothing answered.
     lyrics_down: bool,
+    /// Everybody has answered: what's here is all there is. And how often they were asked in vain.
+    pub lyrics_sure: bool,
+    lyrics_tries: u32,
     lyrics_for: Option<(String, f64)>,
     pub lyrics_number: u64,
     pub lyrics_scrolled: Option<Instant>,
     // colors
     pub mood_url: Option<String>,
     mood_tries: (u8, Instant),
+    mood_again: Option<Instant>,
     pub mood_shown: String,
     pub moods: HashMap<String, Option<Mood>>,
     pub back: [Option<(Image, String)>; 2],
@@ -976,8 +1059,15 @@ pub struct App {
     tried: (String, u32),
     /// Songs from the internet were given up on, until it's back.
     stranded: bool,
+    /// YouTube refuses songs: when the one that's stuck is tried again (and for which start), and how often it was.
+    again_at: Option<(Instant, u64)>,
+    waited: u32,
+    /// Until it lets songs through again, it goes on with what's on this PC.
+    only_here: bool,
     /// What's whole in the song cache, and when that was looked at.
     cached: (Option<Instant>, Vec<Song>),
+    /// When the song cache was last looked at, and what it depends on: nothing is worked out again while that's the same.
+    cache_seen: (Option<Instant>, Option<(Option<std::time::SystemTime>, u64, usize)>),
     counted: (Option<(usize, Option<Instant>, usize)>, usize),
     pub update: crate::update::Update,
     stop_move: Arc<std::sync::atomic::AtomicBool>,
@@ -1073,6 +1163,9 @@ pub enum WindowAction {
     /// A config to read, and where the one in `config_out` goes.
     PickConfig,
     SaveConfig,
+    /// A file with everything (carry.rs).
+    PickData,
+    SaveData,
     /// The picture for every mix; music files or a folder of them; the keys to listen for; the window itself.
     PickMix,
     /// Another folder for the storage; starting again.
@@ -1097,6 +1190,10 @@ impl App {
         let mut set: Settings = store::load("settings.json");
         set.welcomed |= used; // (whoever had Yield before there was a tour knows it already)
         set.from_before();
+        // (Until 2026.12.31 cinema's background moved whenever the window's did.)
+        if set.backdrop_motion && !set.halftone() && store::load::<serde_json::Value>("settings.json").get("CinemaMotion").is_none() {
+            set.cinema_motion = true;
+        }
         crate::fonts::clear_gone(&mut set);
         crate::lang::set(&set.language);
         let player = Arc::new(Player::new(|e| post(move |app| app.on_audio(e))));
@@ -1156,10 +1253,13 @@ impl App {
             library_search: Edit::default(),
             overlay: Overlay::None,
             settings_page: "you".into(),
+            heads: Default::default(),
             you: Default::default(),
             settings_find: Edit::default(),
             eq_name: None,
+            eq_bars: Default::default(),
             import: Edit::default(),
+            proxy_trying: Default::default(),
             search: Search::default(),
             editor: Editor::default(),
             wrong: Wrong::default(),
@@ -1170,6 +1270,9 @@ impl App {
             cinema: false,
             full_screen: false,
             cinema_look: false,
+            over_picture: 0.0,
+            cover_turns: 0.0,
+            carry: Default::default(),
             cinema_sound: false,
             sound_open: false,
             mini: false,
@@ -1177,11 +1280,14 @@ impl App {
             lyrics_pick: 0,
             lyrics_busy: false,
             lyrics_down: false,
+            lyrics_sure: false,
+            lyrics_tries: 0,
             lyrics_for: None,
             lyrics_number: 0,
             lyrics_scrolled: None,
             mood_url: None,
             mood_tries: (0, Instant::now()),
+            mood_again: None,
             mood_shown: String::new(),
             moods: HashMap::new(),
             back: [None, None],
@@ -1191,7 +1297,11 @@ impl App {
             no_network: false,
             tried: Default::default(),
             stranded: false,
+            again_at: None,
+            waited: 0,
+            only_here: false,
             cached: (None, vec![]),
+            cache_seen: (None, None),
             counted: (None, 0),
             update: Default::default(),
             stop_move: Default::default(),
@@ -1249,8 +1359,10 @@ impl App {
             set,
         };
         net::OFFLINE.store(app.set.offline_mode, Ordering::Relaxed);
+        app.use_proxy();
         net::watch(|on| post(move |app| app.network(on)));
         place::set_limit(app.set.cache_limit_mb);
+        app.use_limits();
         app.apply_sound();
         app.player.set_volume(app.set.volume);
         app.restore();
@@ -1300,6 +1412,7 @@ impl App {
             self.stop_sample();
         }
         self.watch_releases();
+        self.carry_look();
         if self.started.elapsed() > Duration::from_secs(20) {
             self.look_at_linked();
         }
@@ -1313,6 +1426,13 @@ impl App {
         }
         self.show_updating();
         self.show_downloading();
+        if self.again_at.is_some_and(|a| a.0 <= Instant::now()) {
+            let number = self.again_at.take().map(|a| a.1);
+            if let Some(s) = self.current.clone().filter(|_| number == Some(self.play_number) && !self.player.loaded()) {
+                let (at, hold) = (self.resume_at, self.hold);
+                self.start(s, at, hold);
+            }
+        }
         if self.sleep_at.is_some_and(|s| s <= Instant::now()) {
             self.sleep_at = None;
             self.player.set_playing(false);
@@ -1324,6 +1444,12 @@ impl App {
         if self.overlay == Overlay::Search && self.search.since.is_some_and(|s| s.elapsed() > Duration::from_millis(260)) {
             self.run_search();
         }
+    }
+
+    /// How much room pages and covers may take.
+    pub fn use_limits(&self) {
+        crate::pages::set_limits(self.set.pages_limit_mb, self.set.covers_limit_mb);
+        images::hold(self.set.covers_held_mb);
     }
 
     pub fn save_settings(&mut self) {
@@ -1395,6 +1521,9 @@ impl App {
     /// The internet is gone, or back.
     fn network(&mut self, on: bool) {
         net::LOST.store(!on, Ordering::Relaxed);
+        if !on && !self.no_network && crate::proxy::is_own() {
+            self.fail(t("Nothing comes through your proxy. It's in Settings, Connection"), "");
+        }
         if std::mem::replace(&mut self.no_network, !on) != on {
             return self.actions.push(WindowAction::State);
         }
@@ -1415,6 +1544,7 @@ impl App {
         if self.cut_off() {
             return;
         }
+        self.images.missed();
         if std::mem::take(&mut self.lyrics_down) {
             self.load_lyrics(self.length);
         }
@@ -1431,7 +1561,15 @@ impl App {
 
     /// Looks (now and then) at what's whole in the song cache and isn't downloaded.
     pub fn look_at_cache(&mut self) {
-        if self.cached.0.is_some_and(|a| a.elapsed() < Duration::from_secs(4)) {
+        let asked = self.cached.0.is_none();
+        if !asked && self.cache_seen.0.is_some_and(|a| a.elapsed() < Duration::from_secs(4)) {
+            return;
+        }
+        // (It used to go through all songs there are every four seconds: that kept 1.6 MB of them in memory for good.)
+        let now = (place::cache_changed(), self.every_count(), offline::count());
+        let same = self.cache_seen.1 == Some(now) && now.0.is_some();
+        self.cache_seen = (Some(Instant::now()), Some(now));
+        if same && !asked {
             return;
         }
         self.cached.0 = Some(Instant::now());
@@ -1470,7 +1608,7 @@ impl App {
 
     /// It plays without the internet: a file of yours, a download, or kept in the cache.
     pub fn is_here(&self, s: &Track) -> bool {
-        s.local_path.is_some() || offline::has(&s.key()) || YT.known(s).is_some_and(|v| place::has(&v))
+        s.local_path.is_some() || offline::has(&s.key()) || local::better(s).is_some() || YT.known(s).is_some_and(|v| place::has(&v))
     }
 
     /// A song that can't be had right now.
@@ -1837,6 +1975,8 @@ impl App {
     }
 
     pub fn load_view(&mut self, fresh: bool) {
+        use crate::pages::kept;
+        const DAY: Duration = Duration::from_secs(24 * 3600);
         let number = self.next_number();
         let view = self.view().clone();
         self.bio_open &= !fresh;
@@ -1887,15 +2027,15 @@ impl App {
                     self.fetch(move || links::open(&l, &progress(number)));
                 }
             }
-            View::Album(id) => self.fetch(move || ytm::album(&id)),
-            View::Playlist(id) => self.fetch(move || ytm::playlist(&id, 1000)),
+            View::Album(id) => self.fetch(move || kept(&format!("album {id}"), DAY * 3, || ytm::album(&id))),
+            View::Playlist(id) => self.fetch(move || kept(&format!("playlist {id}"), DAY / 48, || ytm::playlist(&id, 1000))),
             View::Songs(id, artist) => {
                 let title = tf("{0}: all songs", &[&artist]);
-                self.fetch(move || ytm::playlist(&id, 1000).map(|p| Page { title, ..p }));
+                self.fetch(move || kept(&format!("songs {id}"), DAY / 2, || ytm::playlist(&id, 1000)).map(|p| Page { title, ..p }));
             }
-            View::Artist(id) => self.fetch(move || ytm::artist(&id)),
+            View::Artist(id) => self.fetch(move || kept(&format!("artist {id}"), DAY / 2, || ytm::artist(&id))),
             View::Browse(id, params, title) => self.fetch(move || {
-                let mut p = ytm::browse(&id, params.as_deref())?;
+                let mut p = kept(&format!("browse {id} {params:?}"), DAY / 4, || ytm::browse(&id, params.as_deref()))?;
                 if p.title.is_empty() {
                     p.title = title;
                 } else if title != p.title {
@@ -1922,19 +2062,18 @@ impl App {
             }
             View::Named(album, artist) => {
                 let saved: Vec<Song> = self.every_song().into_iter().filter(|s| squash(&s.album) == squash(&album) && squash(s.primary_artist()) == squash(artist.split(',').next().unwrap_or(""))).collect();
-                self.fetch(move || match ytm::find_album(&album, artist.split(',').next().unwrap_or("")).and_then(|t| t.id) {
-                    Some(id) => ytm::album(&id),
+                self.fetch(move || match ytm::find_album(&album, artist.split(',').next().unwrap_or("")).map(|t| t.and_then(|t| t.id)) {
+                    Ok(Some(id)) => kept(&format!("album {id}"), DAY * 3, || ytm::album(&id)),
+                    // (Nobody answered, and there's nothing here to show instead.)
+                    Err(e) if saved.is_empty() => Err(e),
                     // Not on YouTube Music: the songs you saved from it.
-                    None => Ok(Page { title: album, subtitle: artist, image: saved.iter().find_map(|s| s.image_url.clone()), songs: saved, ..Default::default() }),
+                    _ => Ok(Page { title: album, subtitle: artist, image: saved.iter().find_map(|s| s.image_url.clone()), songs: saved, ..Default::default() }),
                 });
             }
-            View::NamedArtist(name) => self.fetch(move || match ytm::find_artist(&name).and_then(|t| t.id) {
-                Some(id) => ytm::artist(&id),
+            View::NamedArtist(name) => self.fetch(move || match ytm::the_artist(&name)?.and_then(|t| t.id) {
+                Some(id) => kept(&format!("artist {id}"), DAY / 2, || ytm::artist(&id)),
                 None => net::other("YouTube Music doesn't have that artist"),
             }),
-        }
-        if let Some(s) = self.open.page.songs.first().cloned().filter(|_| fresh) {
-            YT.warm(s);
         }
     }
 
@@ -1952,9 +2091,6 @@ impl App {
                     if let Some(c) = p.collection.as_ref().filter(|c| app.is_kept(&c.id) && !p.songs.is_empty()) {
                         app.imported.insert(c.id.clone(), p.songs.clone());
                         store::save("library-tracks.json", &app.imported);
-                    }
-                    if let Some(s) = p.songs.first() {
-                        YT.warm(s.clone());
                     }
                     let songs = p.all_songs_id.is_some() && p.is_artist;
                     app.open.page = p.into();
@@ -2059,7 +2195,7 @@ impl App {
                     store::save("home-yield.json", &h);
                     app.home = h;
                 }
-                Err(e) if app.home.sections.is_empty() => app.fail_by(t("Couldn't refresh Home"), &e),
+                Err(e) if app.home.sections.is_empty() && !app.cut_off() => app.fail_by(t("Couldn't refresh Home"), &e),
                 Err(e) => store::log(&format!("home: {e}")),
             }
         });
@@ -2338,9 +2474,15 @@ impl App {
         self.search.since = Some(Instant::now());
         self.search.ai = false;
         if q.is_empty() {
-            (self.search.songs, self.search.tiles, self.search.busy) = (vec![], vec![], false);
+            (self.search.songs, self.search.tiles, self.search.busy, self.search.tiles_busy) = (vec![], vec![], false, false);
             self.search.asked.clear();
         }
+    }
+
+    /// The same once more: nobody had answered.
+    pub fn search_again(&mut self) {
+        self.search.asked.clear();
+        self.run_search();
     }
 
     fn run_search(&mut self) {
@@ -2350,31 +2492,40 @@ impl App {
             return;
         }
         let number = self.next_number();
-        (self.search.number, self.search.busy, self.search.asked) = (number, true, q.clone());
+        (self.search.number, self.search.busy, self.search.tiles_busy, self.search.asked) = (number, true, true, q.clone());
+        self.search.silent = Default::default();
         let others = q.clone();
+        let why = |what: &str, e: Option<&Error>| e.map(|e| {
+            store::log(&format!("search: no {what}: {e}"));
+            e.silent()
+        });
         spawn(move || ytm::search_songs(&q), move |app, found| {
             if app.search.number == number {
                 app.search.busy = false;
+                app.search.silent[0] = why("songs", found.as_ref().err());
                 app.search.songs = found.unwrap_or_default();
                 // (The first ones come first: the last one asked for is.)
                 app.search.songs.iter().take(12).rev().for_each(|s| crate::ai::look(s, true));
+                // (The first one is what most people play.)
                 if let Some(s) = app.search.songs.first() {
-                    YT.warm(s.clone());
+                    YT.warm(s.clone(), false);
                 }
             }
         });
         let work = move || {
             std::thread::scope(|s| {
                 let (a, b, c) = (s.spawn(|| ytm::search_artists(&others)), s.spawn(|| ytm::search_albums(&others)), s.spawn(|| ytm::search_playlists(&others)));
-                let mut out: Vec<Tile> = a.join().unwrap_or_default().into_iter().take(6).collect();
-                out.extend(b.join().unwrap_or_default().into_iter().take(12));
-                out.extend(c.join().unwrap_or_default().into_iter().take(12));
-                out
+                [a, b, c].map(|t| t.join().unwrap_or_else(|_| net::other("it broke off")))
             })
         };
-        spawn(work, move |app, tiles| {
+        spawn(work, move |app, all| {
             if app.search.number == number {
-                app.search.tiles = tiles;
+                app.search.tiles_busy = false;
+                app.search.tiles.clear();
+                for (n, (found, (what, most))) in all.into_iter().zip([("artists", 6), ("albums", 12), ("playlists", 12)]).enumerate() {
+                    app.search.silent[n + 1] = why(what, found.as_ref().err());
+                    app.search.tiles.extend(found.unwrap_or_default().into_iter().take(most));
+                }
             }
         });
     }
@@ -2746,7 +2897,8 @@ impl App {
         self.drag_queue = None; // (the list moves on under it)
         let number = self.player.stop();
         self.play_number = number;
-        (self.finding, self.wanted) = (None, false);
+        (self.finding, self.wanted, self.again_at) = (None, false, None);
+        YT.knock(&s);
         if let Some(c) = self.current.take().filter(|c| !Arc::ptr_eq(c, &s)) {
             self.history.retain(|h| h.key() != c.key());
             self.history.insert(0, c);
@@ -2770,9 +2922,11 @@ impl App {
         let since = Instant::now();
         let work = move || {
             let source = YT.audio(&s)?;
-            let lufs = YT.video_id(&s).ok().and_then(|v| YT.loudness_of(&v));
+            // (A lossless file is left as it is.)
+            let whole = local::lossless(&s).is_some();
+            let lufs = if whole { None } else { YT.video_id(&s).ok().and_then(|v| YT.loudness_of(&v)) };
             let length = player.play(number, &source, from, lufs, paused).map_err(Error::Other)?;
-            if let Some(v) = YT.known(&s).filter(|_| s.local_path.is_none()) {
+            if let Some(v) = YT.known(&s).filter(|_| s.local_path.is_none() && !whole) {
                 place::remember(&v, &s);
             }
             Ok(length)
@@ -2787,7 +2941,8 @@ impl App {
                     if since.elapsed() > Duration::from_secs(3) {
                         store::log(&format!("play: took {:?} to start", since.elapsed()));
                     }
-                    (app.failures, app.tried) = (0, Default::default());
+                    (app.failures, app.tried, app.waited) = (0, Default::default(), 0);
+                    app.only_here &= YT.rests().is_some();
                     // (A file that doesn't say how long it is: what the song's list says, then.)
                     let length = if length > 1.0 { length } else { app.current.as_ref().map_or(0.0, |s| s.duration) };
                     app.length = length;
@@ -2817,7 +2972,7 @@ impl App {
         let ids = [self.current.clone(), next.clone()].into_iter().flatten();
         let number = self.play_number;
         let Some(n) = next.filter(|_| self.player.loaded()) else { return };
-        YT.warm(n.clone());
+        YT.warm(n.clone(), true);
         let keep: Vec<Song> = ids.collect();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(2));
@@ -2859,6 +3014,9 @@ impl App {
                 }
             });
         }
+        if let (Error::Refused(_), Some(rest)) = (&e, YT.rests()) {
+            return self.wait_for_youtube(rest, &e);
+        }
         self.failures += 1;
         if matches!(e, Error::Refused(_)) && self.failures >= 2 {
             // The next ones would be refused too. It stays here, for another try later.
@@ -2878,6 +3036,41 @@ impl App {
                 app.skip(false);
             }
         });
+    }
+
+    /// Songs are refused, whichever it is. Trying them all only makes it worse, so this one stays and is tried again by
+    /// itself. Until then there may be something to listen to on this PC.
+    fn wait_for_youtube(&mut self, rest: Duration, e: &Error) {
+        self.failures = 0;
+        if self.only_here {
+            if let Some(s) = self.next_here() {
+                return self.start(s, 0.0, false);
+            }
+        }
+        self.waited += 1;
+        self.actions.push(WindowAction::State);
+        if self.waited > 12 {
+            self.waited = 0;
+            return self.fail_by(t("YouTube still refuses"), e);
+        }
+        self.again_at = Some((Instant::now() + rest + Duration::from_secs(1), self.play_number));
+        store::log(&format!("play: waits {} s for YouTube: {e}", rest.as_secs()));
+        let minutes = rest.as_secs().div_ceil(60).max(1);
+        let words = if minutes == 1 { t("YouTube is turning this connection away. Trying again in a minute").to_string() } else { tf("YouTube is turning this connection away. Trying again in {0} minutes", &[&minutes]) };
+        let here = self.up_next.iter().any(|s| self.is_here(s)) || self.context.iter().any(|s| self.is_here(s));
+        if here {
+            self.offer(&words, |a| {
+                a.only_here = true;
+                if let Some(s) = a.next_here() {
+                    a.start(s, 0.0, false);
+                }
+            });
+            if let Some(n) = &mut self.notice {
+                n.tip = "Click to play what's on this PC";
+            }
+        } else {
+            self.notice(&words, Tone::Bad, Some(reading(&words, 6.5)), None);
+        }
     }
 
     fn on_audio(&mut self, e: Event) {
@@ -3093,6 +3286,7 @@ impl App {
         self.player.set_fx(self.set.fx());
         self.player.set_pause_on_unplug(self.set.pause_on_unplug);
         self.player.set_device(self.set.output_device.clone());
+        local::want_lossless(self.set.lossless);
         YT.set_quality(match self.set.audio_quality.as_str() {
             "saver" => Quality::Saver,
             "high" => Quality::High,
@@ -3213,7 +3407,7 @@ impl App {
         let Some(s) = self.wrong.list.get(at).cloned() else { return };
         let w = &mut self.wrong;
         w.words.set("");
-        (w.at, w.typed, w.number) = (at, None, 0);
+        (w.at, w.typed, w.number, w.silent) = (at, None, 0, None);
         w.choices = w.found.get(&s.key()).cloned().unwrap_or_default();
         w.busy = !w.found.contains_key(&s.key());
         // (The likeliest one is marked: most of the time that's it.)
@@ -3232,10 +3426,14 @@ impl App {
         }
         let (s, key) = (s.clone(), s.key());
         spawn(move || YT.choices(&s), move |app, found| {
-            let (found, w) = (found.unwrap_or_default(), &mut app.wrong);
+            let (silent, w) = (found.as_ref().err().map(Error::silent), &mut app.wrong);
+            let found = found.unwrap_or_default();
+            if silent.is_some() {
+                w.asked.remove(&key); // (the next time it's looked at it's asked again)
+            }
             // (Unless they're looking for something of their own by now.)
             if w.song.as_ref().is_some_and(|s| s.key() == key) && w.number == 0 {
-                w.busy = false;
+                (w.busy, w.silent) = (false, silent);
                 w.choices = found.clone();
                 if !w.list.is_empty() && w.pick.is_none() {
                     w.pick = found.first().map(|c| c.id.clone());
@@ -3252,7 +3450,7 @@ impl App {
         let words = self.wrong.words.text.trim().to_string();
         let number = if words.is_empty() { 0 } else { self.next_number() };
         let w = &mut self.wrong;
-        w.number = number;
+        (w.number, w.silent) = (number, None);
         if words.is_empty() {
             w.choices = w.found.get(&s.key()).cloned().unwrap_or_default();
             w.busy = !w.found.contains_key(&s.key());
@@ -3263,7 +3461,7 @@ impl App {
         spawn(move || YT.choices(&what), move |app, found| {
             let w = &mut app.wrong;
             if w.number == number {
-                w.busy = false;
+                (w.busy, w.silent) = (false, found.as_ref().err().map(Error::silent));
                 w.choices = found.unwrap_or_default();
                 w.pick = w.choices.first().map(|c| c.id.clone());
             }
@@ -3416,7 +3614,9 @@ impl App {
         if !same {
             self.lyrics.clear();
             self.lyrics_scrolled = None;
+            self.lyrics_tries = 0;
         }
+        self.lyrics_sure = false;
         self.lyrics_busy = self.lyrics.is_empty();
         let work = move || {
             let video = if net::gone() { YT.known(&s) } else { YT.video_id(&s).ok() };
@@ -3439,7 +3639,17 @@ impl App {
             if app.lyrics_number != number {
                 return;
             }
-            app.lyrics_busy = false;
+            if found.is_err() && app.lyrics.is_empty() && app.lyrics_tries < 2 && !app.cut_off() {
+                // No answer isn't "none": they're asked again in a moment.
+                app.lyrics_tries += 1;
+                let wait = Duration::from_secs(2 * app.lyrics_tries as u64);
+                return spawn(move || std::thread::sleep(wait), move |app, _| {
+                    if app.lyrics_number == number {
+                        app.load_lyrics(length);
+                    }
+                });
+            }
+            (app.lyrics_busy, app.lyrics_sure) = (false, true);
             app.lyrics_down = matches!(found, Err(Error::Down(_)));
             if app.lyrics_down {
                 net::doubt();
@@ -3472,6 +3682,11 @@ impl App {
 
     pub fn no_lyrics(&self) -> bool {
         !self.lyrics_busy && self.lines().is_empty()
+    }
+
+    /// It has none, and nobody can come up with some any more: everybody was asked, and with the length it really has.
+    pub fn surely_no_lyrics(&self) -> bool {
+        self.lyrics_sure && !self.resolving && self.no_lyrics()
     }
 
     /// There are none because there's no internet, not because the song has none.
@@ -3563,6 +3778,11 @@ impl App {
                 images::ask_mood(&url);
             }
         }
+        // Other colors are wanted from it by now. (While that's dragged, a few times a second.)
+        if self.moods.get(&url).is_some_and(|m| m.as_ref().is_some_and(|m| m.taken != look::taking())) && self.mood_again.is_none_or(|t| t.elapsed() > Duration::from_millis(90)) {
+            self.mood_again = Some(Instant::now());
+            images::ask_mood(&url);
+        }
         // It couldn't be fetched: again, a little later each time.
         if matches!(self.moods.get(&url), Some(None)) && self.mood_tries.0 < 4 && self.mood_tries.1.elapsed() > Duration::from_secs(2 << self.mood_tries.0) {
             self.mood_tries = (self.mood_tries.0 + 1, Instant::now());
@@ -3615,7 +3835,7 @@ impl App {
             _ => YT.video_id(s).map_or(t("(not looked up yet)").into(), |id| format!("YouTube {id}")),
         });
         let n = self.player.numbers();
-        add("Format", format!("{:.1} kHz, {}", n.rate as f64 / 1000.0, t("stereo")));
+        add("Format", local::lossless(s).map_or_else(|| format!("{:.1} kHz, {}", n.rate as f64 / 1000.0, t("stereo")), |w| w.words()));
         if let Some(l) = n.lufs {
             add("Loudness", format!("{l:.1} LUFS"));
         }
@@ -3824,8 +4044,8 @@ impl App {
                     match tile.kind {
                         TileKind::Album => ytm::album(&id),
                         TileKind::SpotAlbum => links::open(&links::Link::Spotify { kind: "album".into(), id }, &|_, _| {}),
-                        TileKind::Named => ytm::find_album(&tile.title, tile.by.split(',').next().unwrap_or("")).and_then(|t| t.id).ok_or(Error::Other("YouTube Music doesn't have it".into())).and_then(|id| ytm::album(&id)),
-                        TileKind::SpotArtist => ytm::find_artist(&tile.title).and_then(|t| t.id).ok_or(Error::Other("YouTube Music doesn't have them".into())).and_then(|id| ytm::artist(&id)),
+                        TileKind::Named => ytm::find_album(&tile.title, tile.by.split(',').next().unwrap_or("")).and_then(|t| t.and_then(|t| t.id).ok_or(Error::Other("YouTube Music doesn't have it".into()))).and_then(|id| ytm::album(&id)),
+                        TileKind::SpotArtist => ytm::the_artist(&tile.title).and_then(|t| t.and_then(|t| t.id).ok_or(Error::Other("YouTube Music doesn't have them".into()))).and_then(|id| ytm::artist(&id)),
                         TileKind::Artist => ytm::artist(&id),
                         _ => ytm::playlist(&id, 1000),
                     }

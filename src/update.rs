@@ -938,7 +938,7 @@ pub fn settings(app: &mut App, ui: &mut Ui, r: &mut crate::settings::Rows) {
         if app.has_update() { app.show_update() } else { app.look_for_update(true) }
     }
     let mut on = app.set.updates_auto;
-    if r.switch(ui, &icons::DOWNLOAD, "Download updates by themselves", "Yield never restarts on its own: an update goes in the next time it starts", &mut on) {
+    if r.switch(ui, &icons::DOWNLOAD, "Download updates automatically", "Yield never restarts on its own: an update goes in the next time it starts", &mut on) {
         app.set.updates_auto = on;
         app.save_settings();
         if on && app.update.step == Step::Found {

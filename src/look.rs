@@ -92,6 +92,18 @@ pub fn palette(halftone: bool, light: bool, accent: Color) -> Palette {
 }
 
 impl Palette {
+    /// This one on its way to another: every color as far along as `t` says (0..1).
+    pub fn toward(&self, to: &Palette, t: f32) -> Palette {
+        macro_rules! mixed {
+            ($($name:ident)*) => { Palette { glass: if t >= 0.5 { to.glass } else { self.glass }, light: to.light, $($name: self.$name.mix(to.$name, t)),* } };
+        }
+        match t {
+            t if t <= 0.0 => *self,
+            t if t >= 1.0 => *to,
+            _ => mixed!(accent accent_hover play window text subtle faint inactive ghost warn error on_accent panel main bar raised hover selected chip divider rail knob switch scroll sheet menu floor toast card group tab),
+        }
+    }
+
     pub fn default_soft() -> Color {
         Color::hex(0xCCFFFFFF)
     }
@@ -177,8 +189,52 @@ pub fn accent_from_cover(main: Option<(Color, f32)>, light: bool) -> Color {
 
 /// A color of a cover, light or deep enough to read.
 fn readable(c: Color, light: bool) -> Color {
-    let (h, s, _) = to_hsl(c);
-    if light { from_hsl(h, (s * 1.15).clamp(0.45, 0.8), if h > 40.0 && h < 190.0 { 0.29 } else { 0.4 }) } else { from_hsl(h, (s * 1.2).clamp(0.45, 0.88), 0.81) }
+    let ((h, s, _), take) = (to_hsl(c), taking());
+    let strong = |s: f32| (s * take.colorful).min(1.0);
+    if light { from_hsl(h, strong((s * 1.15).clamp(0.45, 0.8)), if h > 40.0 && h < 190.0 { 0.29 } else { 0.4 } + 0.09 * take.bright) } else { from_hsl(h, strong((s * 1.2).clamp(0.45, 0.88)), 0.81 + 0.1 * take.bright) }
+}
+
+/// What's taken from a cover: which of its colors, and how colorful and bright they get.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Taking {
+    pub which: Which,
+    /// 0..2, and 1 is as it is.
+    pub colorful: f32,
+    /// -1..1, and 0 is as it is.
+    pub bright: f32,
+}
+
+impl Taking {
+    pub const AS_IT_IS: Taking = Taking { which: Which::Most, colorful: 1.0, bright: 0.0 };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Which {
+    /// What there's most of.
+    Most,
+    Vivid,
+    Bright,
+    Deep,
+}
+
+static TAKING: std::sync::RwLock<Taking> = std::sync::RwLock::new(Taking::AS_IT_IS);
+
+pub fn taking() -> Taking {
+    *TAKING.read().unwrap()
+}
+
+/// From now on it's this. (Covers that were looked at before are looked at again: see `App::mood`.)
+pub fn take(which: &str, colorful: f64, bright: f64) {
+    let which = match which {
+        "vivid" => Which::Vivid,
+        "bright" => Which::Bright,
+        "deep" => Which::Deep,
+        _ => Which::Most,
+    };
+    let new = Taking { which, colorful: (colorful / 100.0).clamp(0.0, 2.0) as f32, bright: (bright / 100.0).clamp(-1.0, 1.0) as f32 };
+    if taking() != new {
+        *TAKING.write().unwrap() = new;
+    }
 }
 
 /// The hue covers are drawn in to go along with a picture. Below 0 is grey, for a black and white one: black has a hue of 0
@@ -210,6 +266,8 @@ pub struct Mood {
     /// Its brightness, with the contrast stretched (0..1).
     pub grey: Vec<f32>,
     pub side: (usize, usize),
+    /// How its colors were taken.
+    pub taken: Taking,
 }
 
 fn px(p: &Pixels, i: usize) -> Color {
@@ -218,13 +276,14 @@ fn px(p: &Pixels, i: usize) -> Color {
 }
 
 /// The average, more vivid, and dark enough for white words on it. Covers without much color stay neutral.
-fn tune(sum: [f32; 4], much: f32) -> Color {
+fn tune(sum: [f32; 4], much: f32, take: Taking) -> Color {
     let c = Color::rgb(sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]);
     let (h, s, l) = to_hsl(c);
     let chroma = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
     let tint = ((chroma - 0.03) / 0.12).clamp(0.0, 1.0);
     // (A plain cover with a little color on it stays plain.)
-    from_hsl(h, (s * 1.65 * tint).min(1.0) * (0.12 + 0.88 * much), l.clamp(0.10 + 0.16 * tint, 0.48))
+    let (s, l) = ((s * 1.65 * tint).min(1.0) * (0.12 + 0.88 * much), l.clamp(0.10 + 0.16 * tint, 0.48));
+    from_hsl(h, (s * take.colorful).min(1.0), (l * (1.0 + 0.6 * take.bright)).min(0.7))
 }
 
 /// 0 up to `a`, 1 from `b` on, and soft in between.
@@ -282,6 +341,25 @@ impl Hues {
         Some((best, c, soft(fills / (fills + self.plain), 0.3, 0.62)))
     }
 
+    /// The one that was asked for: the most vivid of its colors, the brightest or the deepest, as long as there's enough of
+    /// it to be seen. If there isn't, it's what there's most of.
+    fn wanted(&self, which: Which) -> Option<(usize, Color, f32)> {
+        let main = self.main();
+        let least = if which == Which::Vivid { 0.012 } else { 0.03 };
+        let lum = |c: Color| 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+        let worth = |c: Color| match which {
+            Which::Most => 0.0,
+            Which::Vivid => c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b),
+            Which::Bright => lum(c),
+            Which::Deep => 1.0 - lum(c),
+        };
+        if which == Which::Most {
+            return main;
+        }
+        let all = (0..36).filter(|k| self.around(*k, 1, 5) / self.n > least).filter_map(|k| Some((k, self.color(k)?)));
+        all.max_by(|a, b| worth(a.1).total_cmp(&worth(b.1))).map(|(k, c)| (k, c, main.map_or(0.0, |m| m.2).max(0.9))).or(main)
+    }
+
     /// What there's most of next to that. Nothing that isn't in the picture: a red and white one has red and white.
     fn second(&self) -> Second {
         const LEAST: f32 = 0.03; // of the picture
@@ -333,10 +411,14 @@ pub fn greys(p: &Pixels) -> Vec<f32> {
     lum
 }
 
-pub fn mood(mut p: Pixels) -> Mood {
+pub fn mood(p: Pixels) -> Mood {
+    mood_as(p, taking())
+}
+
+fn mood_as(mut p: Pixels, take: Taking) -> Mood {
     let (w, h) = (p.w as usize, p.h as usize);
     let hues = Hues::of(&p);
-    let (main, second) = (hues.main().map(|(_, c, much)| (c, much)), hues.second());
+    let (main, second) = (hues.wanted(take.which).map(|(_, c, much)| (c, much)), hues.second());
     let much = main.map_or(0.0, |m| m.1);
     let (mut a, mut b, mut all) = ([0f32; 4], [0f32; 4], [0f32; 4]);
     for y in 0..h {
@@ -353,6 +435,27 @@ pub fn mood(mut p: Pixels) -> Mood {
         }
     }
     let grey = greys(&p);
+    if let Some((c, _)) = main.filter(|_| take.which != Which::Most) {
+        // The rest goes along with the color that was picked.
+        let light = (0.299 * c.r + 0.587 * c.g + 0.114 * c.b).max(0.08);
+        for sum in [&mut a, &mut b, &mut all] {
+            let n = sum[3];
+            let own = Color::rgb(sum[0] / n, sum[1] / n, sum[2] / n).mix(c, 0.72);
+            *sum = [own.r * n, own.g * n, own.b * n, n];
+        }
+        for d in p.data.chunks_exact_mut(4) {
+            let lum = (0.114 * d[0] as f32 + 0.587 * d[1] as f32 + 0.299 * d[2] as f32) / 255.0;
+            for (d, c) in d.iter_mut().zip([c.b, c.g, c.r]) {
+                *d = (*d as f32 * 0.4 + 153.0 * (c * lum / light).min(1.0)) as u8;
+            }
+        }
+    }
+    if (take.colorful, take.bright) != (1.0, 0.0) {
+        for d in p.data.chunks_exact_mut(4) {
+            let lum = 0.114 * d[0] as f32 + 0.587 * d[1] as f32 + 0.299 * d[2] as f32;
+            d[..3].iter_mut().for_each(|v| *v = ((lum + (*v as f32 - lum) * take.colorful) * (1.0 + 0.5 * take.bright)).clamp(0.0, 255.0) as u8);
+        }
+    }
     for _ in 0..3 {
         for sideways in [true, false] {
             let from = p.data.clone();
@@ -369,7 +472,7 @@ pub fn mood(mut p: Pixels) -> Mood {
             }
         }
     }
-    Mood { blur: p, a: tune(a, much), b: tune(b, much), c: tune(all, much), main, second, grey, side: (w, h) }
+    Mood { blur: p, a: tune(a, much, take), b: tune(b, much, take), c: tune(all, much, take), main, second, grey, side: (w, h), taken: take }
 }
 
 /// Which of the cover's colors was picked: 1 and 2 for "dynamic1" and "dynamic2", 0 for none of them.
@@ -419,7 +522,8 @@ pub fn dynamic(m: Option<&Mood>, light: bool) -> [Color; 2] {
 pub fn wash(m: Option<&Mood>, accent: Color, light: bool) -> Pixels {
     const N: usize = 64;
     let (hue, sat, _) = to_hsl(accent);
-    let sat = (sat * 0.4).clamp(0.0, 0.42);
+    let take = taking();
+    let sat = (sat * 0.4).clamp(0.0, 0.42) * (0.4 + 0.6 * take.colorful) + 0.18 * (take.colorful - 1.0).max(0.0) * sat;
     let mut data = Vec::with_capacity(N * N * 4);
     for i in 0..N * N {
         let (x, y) = ((i % N) as f32 / N as f32, (i / N) as f32 / N as f32);
@@ -436,7 +540,7 @@ pub fn wash(m: Option<&Mood>, accent: Color, light: bool) -> Pixels {
         let lum = lum.map_or(0.8 * glow, |l| 0.75 * l + 0.25 * glow);
         let fade = 1.0 - ((i / N) as f32 / (N - 1) as f32 - 0.04).clamp(0.0, 0.62) / 0.62;
         let a = fade * fade * (3.0 - 2.0 * fade) * 0.88;
-        let c = if light { from_hsl(hue, (sat * 1.7).min(1.0), 0.965 - 0.3 * lum) } else { from_hsl(hue, sat, 0.05 + 0.33 * lum) };
+        let c = if light { from_hsl(hue, (sat * 1.7).min(1.0), 0.965 - 0.3 * lum) } else { from_hsl(hue, sat, 0.05 + 0.33 * lum * (1.0 + 0.6 * take.bright)) };
         data.extend([c.b * a, c.g * a, c.r * a, a].map(|v| (v * 255.0) as u8));
     }
     Pixels { data, w: N as u32, h: N as u32 }
@@ -486,6 +590,31 @@ mod tests {
         assert_eq!(hue_of(None), -1.0); // nothing plays
         assert_eq!(hue_of(plain([200, 20, 20])), 0.0); // and red stays red
         assert!((hue_of(plain([30, 60, 200])) - 229.0).abs() < 3.0);
+    }
+
+    /// A cover that's mostly dark blue, with some light yellow and a little red.
+    fn three() -> Pixels {
+        let px = |i: usize| match i % 24 {
+            0..=15 => [90u8, 40, 20, 255],
+            16..=21 => [120, 220, 240, 255],
+            _ => [20, 20, 235, 255],
+        };
+        Pixels { data: (0..24 * 24).flat_map(px).collect(), w: 24, h: 24 }
+    }
+
+    #[test]
+    fn it_takes_the_color_thats_wanted() {
+        let hue = |which| to_hsl(mood_as(three(), Taking { which, colorful: 1.0, bright: 0.0 }).main.unwrap().0).0;
+        assert!((200.0..240.0).contains(&hue(Which::Deep)), "{}", hue(Which::Deep));
+        assert!((40.0..60.0).contains(&hue(Which::Bright)), "{}", hue(Which::Bright));
+        assert!(hue(Which::Vivid) < 10.0 || hue(Which::Vivid) > 350.0, "{}", hue(Which::Vivid));
+        let as_it_is = mood_as(three(), Taking { which: Which::Most, colorful: 1.0, bright: 0.0 });
+        let of = |colorful, bright| mood_as(three(), Taking { which: Which::Most, colorful, bright });
+        let sat = |m: &Mood| to_hsl(m.c).1;
+        let lum = |m: &Mood| to_hsl(m.c).2;
+        assert!(sat(&of(1.8, 0.0)) > sat(&as_it_is) && sat(&of(0.2, 0.0)) < sat(&as_it_is) * 0.4);
+        assert!(lum(&of(1.0, 0.8)) > lum(&as_it_is) * 1.2 && lum(&of(1.0, -0.8)) < lum(&as_it_is) * 0.7);
+        assert_eq!(to_hsl(of(0.0, 0.0).c).1, 0.0);
     }
 
     #[test]

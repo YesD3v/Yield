@@ -3,7 +3,7 @@
 
 //! The window, the tray icon, the keyboard and Windows' media controls.
 
-use crate::app::{self, App, Overlay, Repeat, WindowAction};
+use crate::app::{self, App, Repeat, WindowAction};
 use crate::gfx::{self, Gfx, Surface};
 use crate::lang::t;
 use crate::images;
@@ -41,6 +41,7 @@ const WM_TRAY: u32 = WM_APP + 2;
 const WM_SHOW: u32 = WM_APP + 3;
 const TICK: usize = 1;
 const SOON: usize = 2;
+const BEHIND: usize = 3;
 
 static HWND_MAIN: AtomicIsize = AtomicIsize::new(0);
 
@@ -60,6 +61,10 @@ struct Window {
     /// The pointer was over the tray icon: the graphics are ready, should Yield be opened.
     ready: Option<Instant>,
     care: crate::care::Care,
+    /// Nothing of the window can be seen: other windows are all over it, or it's on another desktop. And whether it's
+    /// drawn at all now, as far as the player knows.
+    covered: bool,
+    calm: bool,
     /// There's something to let go of, as soon as nothing moves.
     trim: bool,
 }
@@ -109,6 +114,21 @@ pub fn windows_is_light() -> bool {
     let (mut v, mut n) = (0u32, 4u32);
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
     unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut n)) == ERROR_SUCCESS && v == 1 }
+}
+
+/// The proxy that's set in Windows, if it's on: (where it is, what doesn't go through it), as Windows writes it.
+pub fn system_proxy() -> Option<(String, String)> {
+    use windows::Win32::System::Registry::*;
+    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+    let (mut v, mut n) = (0u32, 4u32);
+    let on = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("ProxyEnable"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut n)) == ERROR_SUCCESS && v == 1 };
+    let words = |name| {
+        let mut b = [0u16; 2048];
+        let mut n = size_of_val(&b) as u32;
+        let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) == ERROR_SUCCESS };
+        if ok { String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]) } else { String::new() }
+    };
+    on.then(|| (words(w!("ProxyServer")), words(w!("ProxyOverride")))).filter(|p| !p.0.trim().is_empty())
 }
 
 /// For how many milliseconds nobody has touched the mouse or a key.
@@ -303,7 +323,7 @@ pub fn run(tray: bool) {
         if std::env::args().any(|a| a == "--play-on") {
             app.toggle_play(); // it was playing when the update went in
         }
-        let mut win = Window { app, ui: Ui::new(Gfx::new().expect("graphics")), stage: Stage::default(), surface: None, media, hidden: tray, last_click: None, dirty: true, before_full: None, taskbar: Taskbar::default(), mini: None, tray: None, ready: None, care: Default::default(), trim: false };
+        let mut win = Window { app, ui: Ui::new(Gfx::new().expect("graphics")), stage: Stage::default(), surface: None, media, hidden: tray, last_click: None, dirty: true, before_full: None, taskbar: Taskbar::default(), mini: None, tray: None, ready: None, care: Default::default(), covered: false, calm: false, trim: false };
         if tray {
             win.ui.g.put_away();
         }
@@ -438,7 +458,7 @@ fn frame(hwnd: HWND) -> bool {
     WINDOW.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else { return false };
         let Some(win) = s.as_mut() else { return false };
-        if !win.dirty || win.hidden || unsafe { IsIconic(hwnd).as_bool() } {
+        if !win.dirty || win.hidden || win.covered || unsafe { IsIconic(hwnd).as_bool() } {
             act(win, hwnd);
             return false;
         }
@@ -467,6 +487,7 @@ fn frame(hwnd: HWND) -> bool {
             if let Ok(g) = Gfx::new() {
                 win.ui.g = g.into();
                 win.stage = Stage::default();
+                win.ui.glass.forget(); // (its pictures belong to the card that's gone)
                 win.app.images.clear();
             }
             win.dirty = true;
@@ -655,6 +676,155 @@ impl MiniWindow {
     }
 }
 
+/// On another desktop, or kept out of sight by Windows, although it says that it's there.
+unsafe fn cloaked(h: HWND) -> bool {
+    let mut v = 0u32;
+    unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut v as *mut _ as _, 4) }.is_ok() && v != 0
+}
+
+/// Whether nothing of a window can be seen: the ones in front of it cover all of it, or it's on another desktop.
+/// (See-through ones don't count, whatever is behind them shows.)
+unsafe fn is_covered(hwnd: HWND) -> bool {
+    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgnIndirect, DeleteObject, NULLREGION, RGN_DIFF};
+    unsafe {
+        // (Without the invisible edges that windows can be dragged at.)
+        let place = |h: HWND| {
+            let mut r = RECT::default();
+            (DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_ok() || GetWindowRect(h, &mut r).is_ok()).then_some(r)
+        };
+        if cloaked(hwnd) {
+            return true;
+        }
+        let Some(mine) = place(hwnd) else { return false };
+        let left = CreateRectRgnIndirect(&mine);
+        let (mut at, mut gone, mut looked) = (GetWindow(hwnd, GW_HWNDPREV), false, 0);
+        while let Ok(h) = at {
+            looked += 1;
+            if looked > 400 {
+                break; // (they changed places while they were counted)
+            }
+            let how = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+            // (Overlays of games and the like lie over everything, and can be seen through.)
+            let floats = [WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE].iter().any(|s| how.contains(*s));
+            let there = IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool();
+            // (Full screen reaches under the taskbar: with a maximized window in front of it, nothing of it is left to see.)
+            let bar = there && floats && part_of_desktop(h) == Desktop::Taskbar;
+            let solid = there && (!floats || bar) && !cloaked(h);
+            if let Some(mut r) = place(h).filter(|_| solid) {
+                // Round corners show a little of what's behind them.
+                if !bar && !IsZoomed(h).as_bool() {
+                    (r.left, r.top, r.right, r.bottom) = (r.left + 3, r.top + 3, r.right - 3, r.bottom - 3);
+                }
+                let over = CreateRectRgnIndirect(&r);
+                gone = CombineRgn(Some(left), Some(left), Some(over), RGN_DIFF) == NULLREGION;
+                let _ = DeleteObject(over.into());
+                if gone {
+                    break;
+                }
+            }
+            at = GetWindow(h, GW_HWNDPREV);
+        }
+        let _ = DeleteObject(left.into());
+        gone
+    }
+}
+
+/// Full screen lies over everything while it's in front, the taskbar too. When somebody goes on to another window (Alt+Tab),
+/// it's one like all the others: right behind that one, still as large as the screen, and there again when they come back.
+///
+/// `front` is the window that's in front now. It may be about to come up only: then it's looked at again a moment later
+/// (`sure`), when it has.
+unsafe fn full_screen_level(hwnd: HWND, front: HWND, sure: bool) {
+    unsafe {
+        let stay = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let over_all = WINDOW_EX_STYLE(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32).contains(WS_EX_TOPMOST);
+        if front == hwnd {
+            if !over_all {
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, stay);
+            }
+            return;
+        }
+        if over_all {
+            // (It's the first of the usual ones now: before the new one, if that has come up already.)
+            let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, stay);
+        }
+        let mut mine = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut mine);
+        let in_the_way = |h: HWND| {
+            let (mut its, mut both) = (RECT::default(), RECT::default());
+            let _ = GetWindowRect(h, &mut its);
+            IntersectRect(&mut both, &mine, &its).as_bool()
+        };
+        // The desktop is behind everything, and a window on another screen isn't in the way.
+        if front.is_invalid() || part_of_desktop(front) != Desktop::No || !in_the_way(front) {
+            return;
+        }
+        let (mut at, mut looked) = (GetWindow(hwnd, GW_HWNDNEXT), 0);
+        while let Ok(h) = at {
+            looked += 1;
+            if h == front {
+                let _ = SetWindowPos(hwnd, Some(front), 0, 0, 0, 0, stay);
+                return;
+            }
+            if looked > 400 || !sure && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && in_the_way(h) && !cloaked(h) {
+                return; // (others are between them: it isn't there yet)
+            }
+            at = GetWindow(h, GW_HWNDNEXT);
+        }
+    }
+}
+
+/// Out of sight for a moment, but not put away: nothing is drawn, and the clock slows down. What's on the screen (or
+/// would be) stays as it is, so it's there at once when it's seen again.
+fn look_around(hwnd: HWND, w: &mut Window) {
+    let down = unsafe { IsIconic(hwnd).as_bool() };
+    let test = std::env::var_os("YIELD_OFFSCREEN").is_some();
+    let front = unsafe { GetForegroundWindow() };
+    if w.before_full.is_some() && !w.hidden && !down {
+        unsafe { full_screen_level(hwnd, front, true) };
+    }
+    let covered = !w.hidden && !down && front != hwnd && if test { crate::store::DATA.join("covered").exists() } else { unsafe { is_covered(hwnd) } };
+    if std::mem::replace(&mut w.covered, covered) != covered {
+        w.dirty |= !covered;
+        w.care.again();
+    }
+    let calm = w.hidden || down || covered;
+    // (With the miniplayer open it's as if the window was: that one moves along.)
+    let calm = calm && w.mini.is_none() && w.tray.is_none();
+    if std::mem::replace(&mut w.calm, calm) != calm {
+        w.app.player.set_calm(calm);
+        unsafe { SetTimer(Some(hwnd), TICK, if covered { 350 } else if calm { 1000 } else { 250 }, None) };
+    }
+}
+
+/// `--covered`: whether the Yield that's running can be seen, as this one would find out.
+pub fn say_covered() {
+    unsafe {
+        match FindWindowW(w!("YieldWindow"), None) {
+            Ok(h) => println!("covered: {}, minimized: {}, in front: {}", is_covered(h), IsIconic(h).as_bool(), GetForegroundWindow() == h),
+            Err(_) => println!("no Yield"),
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum Desktop {
+    No,
+    Itself,
+    Taskbar,
+}
+
+/// Whether a window is the desktop, or a taskbar on it.
+unsafe fn part_of_desktop(h: HWND) -> Desktop {
+    let mut name = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut name) } as usize;
+    match String::from_utf16_lossy(&name[..n]).as_str() {
+        "Progman" | "WorkerW" => Desktop::Itself,
+        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => Desktop::Taskbar,
+        _ => Desktop::No,
+    }
+}
+
 /// A game or a video fills the screen of the window in front (not Yield, not the desktop).
 unsafe fn full_screen_in_front() -> bool {
     unsafe {
@@ -667,9 +837,7 @@ unsafe fn full_screen_in_front() -> bool {
         if front.is_invalid() || pid == std::process::id() {
             return false;
         }
-        let mut name = [0u16; 64];
-        let n = GetClassNameW(front, &mut name) as usize;
-        if ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(&String::from_utf16_lossy(&name[..n]).as_str()) {
+        if part_of_desktop(front) != Desktop::No {
             return false;
         }
         let (mut r, mut info) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
@@ -1094,7 +1262,16 @@ fn act(win: &mut Window, hwnd: HWND) {
                 WindowAction::Close => { let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)); }
                 WindowAction::Quit => { let _ = PostMessageW(Some(hwnd), WM_DESTROY, WPARAM(0), LPARAM(0)); }
                 WindowAction::Drag => {}
-                WindowAction::FullScreen => full_screen(win, hwnd),
+                WindowAction::FullScreen => {
+                    // (With its shortcut, from another window: it comes to the front, however it was.)
+                    let away = win.hidden || IsIconic(hwnd).as_bool() || GetForegroundWindow() != hwnd;
+                    if away {
+                        show(hwnd, win);
+                    }
+                    if !away || !win.app.full_screen || std::env::var_os("YIELD_OFFSCREEN").is_some() {
+                        full_screen(win, hwnd);
+                    }
+                }
                 WindowAction::PickCover => {
                     if let Some(f) = pick_picture(hwnd, false) {
                         win.app.editor.pages.picked(f);
@@ -1120,6 +1297,18 @@ fn act(win: &mut Window, hwnd: HWND) {
                     let name = win.app.config_out.as_ref().map(|c| c.0.clone()).unwrap_or_default();
                     match pick_file(hwnd, t("Configs"), "*.json", Some(&name)) {
                         Some(f) => win.app.write_config(&f),
+                        None => win.app.config_out = None,
+                    }
+                }
+                WindowAction::PickData => {
+                    if let Some(f) = pick_file(hwnd, t("Yield's data"), "*.json", None) {
+                        win.app.open_data(f);
+                    }
+                }
+                WindowAction::SaveData => {
+                    let name = win.app.config_out.as_ref().map(|c| c.0.clone()).unwrap_or_default();
+                    match pick_file(hwnd, t("Yield's data"), "*.json", Some(&name)) {
+                        Some(f) => win.app.write_data(&f),
                         None => win.app.config_out = None,
                     }
                 }
@@ -1260,6 +1449,10 @@ fn full_screen(win: &mut Window, hwnd: HWND) {
             }
         }
         win.app.full_screen = win.before_full.is_some();
+        // (So the taskbar steps back for it on a second screen, too, while something else is used on the first.)
+        if let Some(l) = win.taskbar.list.as_ref().filter(|_| std::env::var_os("YIELD_OFFSCREEN").is_none()) {
+            let _ = l.MarkFullscreenWindow(hwnd, win.app.full_screen);
+        }
         win.app.set.window_maximized = IsZoomed(hwnd).as_bool();
         win.dirty = true;
     }
@@ -1447,6 +1640,7 @@ fn back(win: &mut Window) {
 fn rest(win: &mut Window) {
     win.surface = None;
     win.stage = Stage::default();
+    win.ui.glass.forget();
     win.app.images.clear();
     win.app.moods.clear();
     win.app.mood_url = None;
@@ -1534,7 +1728,7 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 // (This comes before every move: what follows finds the pointer where it is already.)
                 w.dirty |= w.ui.mouse != (x, y);
                 w.ui.mouse_move(x, y);
-                let bar = y < screens::TITLE && !w.ui.on_control();
+                let bar = y < screens::TITLE && !w.app.full_screen && !w.ui.on_control();
                 if bar {
                     w.dirty = true;
                 }
@@ -1641,7 +1835,21 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             zero
         }),
         WM_TASKS => with(&mut |w| {
-            w.dirty |= w.app.run_tasks();
+            if w.app.run_tasks() {
+                // (A cover may have come: the small windows show it too, and nothing else tells them while the music is paused.)
+                w.dirty = true;
+                w.mini.iter_mut().for_each(|m| m.dirty = true);
+                w.tray.iter_mut().for_each(|m| m.dirty = true);
+            }
+            zero
+        }),
+        WM_TIMER if wp.0 == BEHIND => with(&mut |w| {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), BEHIND);
+                if w.before_full.is_some() && !w.hidden && !IsIconic(hwnd).as_bool() {
+                    full_screen_level(hwnd, GetForegroundWindow(), true);
+                }
+            }
             zero
         }),
         WM_TIMER if wp.0 == SOON => with(&mut |w| {
@@ -1650,6 +1858,7 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             zero
         }),
         WM_TIMER => with(&mut |w| {
+            look_around(hwnd, w);
             w.app.tick();
             w.trim |= w.care.look(w.app.playing(), (w.app.goes_on(), w.hidden, w.mini.is_some()));
             if w.trim && !w.dirty && !w.ui.busy && w.mini.as_ref().is_none_or(|m| !m.dirty) && (w.ui.mouse.0 < 0.0 || hands_off() > 1000) {
@@ -1666,6 +1875,25 @@ extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             w.dirty |= !w.hidden && (w.app.playing() || w.app.notice.is_some());
             zero
         }),
+        // In front again, or another window is: nobody waits for the next look.
+        WM_ACTIVATE => {
+            let front = wp.0 & 0xFFFF != 0;
+            with(&mut |w| {
+                if front && std::mem::take(&mut w.covered) {
+                    w.dirty = true;
+                }
+                if w.before_full.is_some() && !w.hidden {
+                    unsafe {
+                        full_screen_level(hwnd, if front { hwnd } else { GetForegroundWindow() }, false);
+                        if !front {
+                            SetTimer(Some(hwnd), BEHIND, 40, None);
+                        }
+                    }
+                }
+                None
+            });
+            None
+        }
         WM_SIZE => with(&mut |w| {
             if wp.0 as u32 == SIZE_MINIMIZED {
                 away(w);
@@ -1792,5 +2020,82 @@ fn place(hwnd: HWND, w: &mut Window) {
         let r = p.rcNormalPosition;
         w.app.set.window_place = Some(vec![r.left as f64 / dpi, r.top as f64 / dpi, (r.right - r.left) as f64 / dpi, (r.bottom - r.top) as f64 / dpi]);
         w.app.save_settings();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window far off the screen, which nobody sees and which never takes the keyboard.
+    fn far_off(x: i32) -> HWND {
+        unsafe {
+            let h = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("Static"), w!("a test"), WS_POPUP, x, -30000, 400, 300, None, None, None, None).unwrap();
+            up(h);
+            h
+        }
+    }
+
+    /// Comes up, as a window does that somebody switches to.
+    fn up(h: HWND) {
+        unsafe { SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW).unwrap() }
+    }
+
+    fn over_all(h: HWND) -> bool {
+        WINDOW_EX_STYLE(unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32).contains(WS_EX_TOPMOST)
+    }
+
+    /// These windows from the front to the back.
+    fn order(all: &[(HWND, char)]) -> String {
+        let mut out = String::new();
+        let mut at = unsafe { GetTopWindow(None) };
+        while let Ok(h) = at {
+            out.extend(all.iter().find(|a| a.0 == h).map(|a| a.1));
+            at = unsafe { GetWindow(h, GW_HWNDNEXT) };
+        }
+        out
+    }
+
+    /// Somebody wrote: full screen kept them in there, Alt+Tab went to a window that couldn't be seen.
+    #[test]
+    fn full_screen_steps_behind_the_next_window() {
+        let level = |h, front, sure| unsafe { full_screen_level(h, front, sure) };
+        let (b, a, next, full, other) = (far_off(-30000), far_off(-30000), far_off(-30000), far_off(-30000), far_off(-20000));
+        let all = [(full, 'F'), (next, 'n'), (a, 'a'), (b, 'b')];
+        // In front it's over everything, also over what comes up behind its back.
+        level(full, full, true);
+        up(a);
+        assert!(over_all(full));
+        assert_eq!(order(&all), "Fanb");
+        // The next window came up first: Yield is right behind it, and before the others.
+        up(next);
+        level(full, next, false);
+        assert!(!over_all(full));
+        assert_eq!(order(&all), "nFab");
+        // Back again.
+        level(full, full, false);
+        assert!(over_all(full));
+        assert_eq!(order(&all), "Fnab");
+        // The next one hasn't come up yet: it isn't followed to where it still is...
+        level(full, b, false);
+        assert!(!over_all(full));
+        assert_eq!(order(&all), "Fnab");
+        // ...and once it has, nothing is left to do.
+        up(b);
+        level(full, b, true);
+        assert_eq!(order(&all), "bFna");
+        // It never comes up by itself: then Yield goes behind it all the same, so it can be seen.
+        level(full, a, true);
+        assert_eq!(order(&all), "bnaF");
+        // The desktop, no window at all, and one on another screen: it's one like the others, and stays where it is.
+        for front in [unsafe { GetShellWindow() }, HWND::default(), other] {
+            level(full, full, true);
+            level(full, front, true);
+            assert!(!over_all(full));
+            assert_eq!(order(&all), "Fbna");
+        }
+        for h in [b, a, next, full, other] {
+            unsafe { DestroyWindow(h).unwrap() };
+        }
     }
 }

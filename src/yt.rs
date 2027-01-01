@@ -10,6 +10,7 @@
 //! the quick one, and the rest comes from the other.
 
 use crate::lookup::{self, Client, Way};
+use crate::manners::{Looked, Manners};
 use crate::model::{Song, Track, clean_title, squash};
 use crate::net::{self, AGENT, Error, Result, find_all};
 use crate::store;
@@ -80,8 +81,24 @@ impl<K: Hash + Eq + Clone, V: Clone> Once<K, V> {
 
     /// The answer is this now.
     fn put(&self, key: &K, answer: V) {
+        self.put_from(key, answer, Duration::ZERO);
+    }
+
+    /// It has been this for so long already.
+    fn put_from(&self, key: &K, answer: V, old: Duration) {
         let s: Slot<V> = Arc::new((Mutex::new(Some(Ok(answer))), Condvar::new()));
-        self.slots.lock().unwrap().insert(key.clone(), (s, Instant::now()));
+        // (A PC that was only just started doesn't know a time that long ago.)
+        if let Some(at) = Instant::now().checked_sub(old) {
+            self.slots.lock().unwrap().insert(key.clone(), (s, at));
+        }
+    }
+
+    /// The answer, if it's there already.
+    fn known(&self, key: &K) -> Option<V> {
+        let slots = self.slots.lock().unwrap();
+        let (s, at) = slots.get(key)?;
+        let answer = s.0.try_lock().ok()?;
+        answer.as_ref().filter(|_| at.elapsed() < self.life)?.clone().ok()
     }
 
     fn forget(&self, key: &K) {
@@ -120,6 +137,8 @@ pub struct Buffer {
     state: Mutex<Filling>,
     more: Condvar,
     speed: AtomicU64,
+    /// When it was asked for.
+    since: Instant,
 }
 
 impl Buffer {
@@ -138,6 +157,7 @@ impl Buffer {
             state: Mutex::new(Filling { file: file.map(Arc::new), written: 0, data, failed: None }),
             more: Condvar::new(),
             speed: AtomicU64::new(0),
+            since: Instant::now(),
         })
     }
 
@@ -340,10 +360,11 @@ impl Seek for Reader {
 
 // ---------------------------------------------------------------- finding the audio
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Stream {
     url: String,
     /// As whom it was asked for, and has to be fetched.
+    #[serde(skip)]
     agent: &'static str,
     itag: u64,
     mp4: bool,
@@ -407,8 +428,11 @@ pub enum Source {
 
 pub struct YouTube {
     visitor: Mutex<Option<String>>,
-    /// Since when the usual way to a file is refused, and since when every way is.
-    refused: Mutex<(Option<Instant>, Option<Instant>)>,
+    /// Since when the usual way to a file is refused.
+    refused: Mutex<Option<Instant>>,
+    /// How much YouTube is asked, and when not at all.
+    manners: Mutex<Manners>,
+    looked: Mutex<Looked>,
     streams: Once<String, Vec<Stream>>,
     quick: Once<String, Option<Stream>>,
     /// The pictures of the videos in `streams`.
@@ -422,13 +446,20 @@ pub struct YouTube {
     quality: AtomicUsize,
     speed: AtomicU64,
     keep: Mutex<Vec<String>>,
+    /// When that was last said, and which songs are being downloaded to stay (and by how many).
+    told: Mutex<Option<Instant>>,
+    held: Mutex<HashMap<String, usize>>,
     warming: AtomicUsize,
+    /// The last time songs were refused it was a sign-in that YouTube wanted.
+    signs: AtomicBool,
 }
 
 pub static YT: LazyLock<YouTube> = LazyLock::new(|| YouTube {
-    visitor: Mutex::new(None),
-    refused: Mutex::new((None, None)),
-    streams: Once::new(Duration::from_secs(4 * 3600)),
+    visitor: Mutex::new(kept_visitor()),
+    refused: Mutex::new(None),
+    manners: Mutex::new(Manners::default()),
+    looked: Mutex::new(Looked::default()),
+    streams: kept_links(),
     quick: Once::new(Duration::from_secs(3600)),
     moving: Mutex::new(HashMap::new()),
     buffers: Once::new(Duration::from_secs(24 * 3600)),
@@ -439,8 +470,43 @@ pub static YT: LazyLock<YouTube> = LazyLock::new(|| YouTube {
     quality: AtomicUsize::new(Quality::Normal as usize),
     speed: AtomicU64::new(0),
     keep: Mutex::new(Vec::new()),
+    told: Mutex::new(None),
+    held: Mutex::new(HashMap::new()),
     warming: AtomicUsize::new(0),
+    signs: AtomicBool::new(false),
 });
+
+const SKIPPED: &str = "skipped";
+
+/// How long a file's address works, on the safe side.
+const LINK: i64 = 4 * 3600;
+const LINKS: &str = "links.json";
+const VISITOR: &str = "visitor.json";
+
+/// Where songs' files are, kept for the next start: whoever starts Yield again doesn't have to ask for the same songs again.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Link {
+    id: String,
+    at: i64,
+    who: Client,
+    audio: Vec<Stream>,
+}
+
+fn kept_links() -> Once<String, Vec<Stream>> {
+    let once = Once::new(Duration::from_secs(LINK as u64));
+    let now = store::now_secs();
+    for l in store::load::<Vec<Link>>(LINKS).into_iter().filter(|l| (0..LINK - 600).contains(&(now - l.at))) {
+        let audio = l.audio.into_iter().map(|s| Stream { agent: l.who.agent(), ..s }).collect();
+        once.put_from(&l.id, audio, Duration::from_secs((now - l.at) as u64));
+    }
+    once
+}
+
+/// The visitor that worked the last time. (A new one with every start would look like a lot of people.)
+fn kept_visitor() -> Option<String> {
+    let (at, v): (i64, String) = store::load(VISITOR);
+    (!v.is_empty() && (0..7 * 24 * 3600).contains(&(store::now_secs() - at))).then_some(v)
+}
 
 fn text<'a>(v: &'a Value, path: &str) -> Option<&'a str> {
     v.pointer(path).and_then(Value::as_str)
@@ -554,7 +620,7 @@ impl YouTube {
         // (Not the very smallest ones, which are made in a way of their own that can't be read here.)
         let s = all.iter().filter(|s| s.itag == 140 || matches!(s.itag, 249..=251) && *crate::opus::AVAILABLE).min_by_key(|s| s.length).ok_or(Error::Other("no audio for this video".into()))?;
         let song = Buffer::into_file(id, s.length, s.extension(), s.seconds, None);
-        self.fetch(s, &song, s.length)?;
+        self.holding(id, || self.fetch(s, &song, s.length))?;
         Ok(Source::Memory(song))
     }
 
@@ -591,19 +657,38 @@ impl YouTube {
 
     /// The usual way to a file is refused at the moment.
     fn usual_refused(&self) -> bool {
-        self.refused.lock().unwrap().0.is_some_and(|at| at.elapsed() < Duration::from_secs(15 * 60))
+        self.refused.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_secs(15 * 60))
     }
 
-    /// Every way to a file was refused a moment ago.
+    /// Every way to a file was refused, so nobody asks for a while.
     fn all_refused(&self) -> bool {
-        self.refused.lock().unwrap().1.is_some_and(|at| at.elapsed() < Duration::from_secs(45))
+        self.rests().is_some()
+    }
+
+    /// How long nobody asks yet. None: songs come in, as far as anybody knows.
+    pub fn rests(&self) -> Option<Duration> {
+        self.manners.lock().unwrap().rests(Instant::now())
+    }
+
+    /// Somebody clicked on a song: that's worth a question, also while nobody asks.
+    pub fn knock(&self, t: &Track) {
+        let id = self.known(t);
+        self.manners.lock().unwrap().knock(id.as_deref(), Instant::now());
+    }
+
+    /// How long a download waits before it asks for a song.
+    pub fn pace(&self, t: &Track) -> Duration {
+        if self.known(t).is_some_and(|id| crate::place::cached(&id).is_some() || self.streams.known(&id).is_some()) {
+            return Duration::ZERO;
+        }
+        self.manners.lock().unwrap().pace(Instant::now())
     }
 
     /// An address that worked stopped working.
     fn turned_away(&self, s: &Stream, e: &Error) {
         if let Error::Status(_) = e {
             *self.visitor.lock().unwrap() = None;
-            self.refused.lock().unwrap().0 = (s.agent == Client::Vision.agent()).then(Instant::now);
+            *self.refused.lock().unwrap() = (s.agent == Client::Vision.agent()).then(Instant::now);
         }
     }
 
@@ -626,6 +711,9 @@ impl YouTube {
 
     /// A video's audio files, at addresses that were just tried.
     fn look_up(&self, id: &str) -> Result<Vec<Stream>> {
+        if let Err(left) = self.manners.lock().unwrap().may_ask(id, Instant::now()) {
+            return Err(Error::Refused(format!("{}not asked again for another {} s", if self.signs.load(Ordering::Relaxed) { "it asks for a sign-in, " } else { "" }, left.as_secs().max(1))));
+        }
         let (ways, mut refused) = (self.ways(), vec![]);
         let found = lookup::run(self, id, ways, |all| self.pick(all), &mut refused);
         let since = refused.join(", ");
@@ -634,21 +722,30 @@ impl YouTube {
             Err(e) if !refused.is_empty() => store::log(&format!("youtube: {id}: gave up after: {since}{}", if let Error::Refused(_) = e { String::new() } else { format!(" ({e})") })),
             _ => {}
         }
-        let mut r = self.refused.lock().unwrap();
+        let mut m = self.manners.lock().unwrap();
         let f = match found {
-            Err(Error::Refused(why)) => {
-                if ways.len() > lookup::SHORT.len() {
-                    r.1 = Some(Instant::now());
+            Err(e @ Error::Refused(_)) => {
+                self.signs.store(e.wants_sign_in(), Ordering::Relaxed);
+                let before = m.rests(Instant::now());
+                m.said_no(id, Instant::now());
+                if let Some(rest) = m.rests(Instant::now()).filter(|r| before.is_none_or(|b| *r > b)) {
+                    store::log(&format!("youtube: nobody asks for songs for {} s", rest.as_secs()));
                 }
-                return Err(Error::Refused(why));
+                return Err(e);
             }
-            f => f?,
+            Err(e) => {
+                m.said_nothing();
+                return Err(e);
+            }
+            Ok(f) => f,
         };
-        r.1 = None;
+        m.said_yes();
+        drop(m);
+        let mut r = self.refused.lock().unwrap();
         if f.who == Client::Vision {
-            r.0 = None;
+            *r = None;
         } else if refused.iter().any(|s| s.starts_with("Vision")) {
-            r.0 = Some(Instant::now());
+            *r = Some(Instant::now());
         }
         drop(r);
         self.learn_loudness(id, &f.answer);
@@ -657,7 +754,27 @@ impl YouTube {
             moving.clear();
         }
         moving.insert(id.into(), Self::read_moving(&f.answer));
+        drop(moving);
+        self.keep_link(id, f.who, &f.audio);
         Ok(f.audio)
+    }
+
+    /// What works is kept for the next start: where the song is, and as whom YouTube was asked.
+    fn keep_link(&self, id: &str, who: Client, audio: &[Stream]) {
+        static GATE: Mutex<()> = Mutex::new(());
+        let _gate = GATE.lock().unwrap();
+        let now = store::now_secs();
+        let mut all: Vec<Link> = store::load(LINKS);
+        all.retain(|l| l.id != id && (0..LINK).contains(&(now - l.at)));
+        all.push(Link { id: id.into(), at: now, who, audio: audio.to_vec() });
+        let extra = all.len().saturating_sub(40);
+        all.drain(..extra);
+        store::save(LINKS, &all);
+        if let Some(v) = self.visitor.lock().unwrap().clone() {
+            if store::load::<(i64, String)>(VISITOR).1 != v {
+                store::save(VISITOR, &(now, v));
+            }
+        }
     }
 
     fn look_up_quick(&self, id: &str) -> Result<Option<Stream>> {
@@ -705,6 +822,9 @@ impl YouTube {
                     break;
                 }
                 song.append(&chunk[..n]);
+                if self.unwanted(song) {
+                    return Err(Error::Other(SKIPPED.into()));
+                }
                 let speed = ((song.available() - from) as f64 / since.elapsed().as_secs_f64().max(0.02)).to_bits();
                 song.speed.store(speed, Ordering::Relaxed);
                 self.speed.store(speed, Ordering::Relaxed);
@@ -724,7 +844,8 @@ impl YouTube {
             move || self.streams(&id)
         });
         // (While all is refused, or Opus is, there'd be no rest to what it starts with: better to know that first.)
-        let quick = if self.all_refused() || self.wants_opus() && self.usual_refused() { None } else { self.quick.get(&key, || self.look_up_quick(id)).ok().flatten() };
+        // Nor is it any quicker when the usual address is known already.
+        let quick = if self.all_refused() || self.wants_opus() && self.usual_refused() || self.streams.known(&key).is_some() { None } else { self.quick.get(&key, || self.look_up_quick(id)).ok().flatten() };
         let (song, quick) = match quick {
             Some(q) => (Buffer::new(id, q.length, q.extension(), q.seconds), Some(q)),
             None => {
@@ -771,6 +892,10 @@ impl YouTube {
                 self.fetch(s, song, song.length).inspect_err(|e| self.turned_away(s, e))
             });
             let Err(e) = result else { break };
+            if matches!(&e, Error::Other(s) if s == SKIPPED) {
+                self.buffers.forget(&song.id);
+                return song.fail(e);
+            }
             // (What was refused is in the log already.)
             let why = if let Error::Refused(_) = e { "refused by YouTube".into() } else { e.to_string() };
             store::log(&format!("songs: {}: stopped at {} of {} KB: {why}", song.id, song.available() / 1024, song.length / 1024));
@@ -788,13 +913,12 @@ impl YouTube {
             // (While its start plays there's time for another try. Without one somebody's waiting.)
             let refused = matches!(e, Error::Refused(_));
             if tries >= 3 || refused && song.available() == 0 {
-                if refused {
-                    self.refused.lock().unwrap().1 = Some(Instant::now());
-                }
                 self.buffers.forget(&song.id);
                 return song.fail(e.refused_at("file"));
             }
-            std::thread::sleep(Duration::from_secs(if waits { 3 } else if refused { 8 * tries } else { 1 }));
+            // (Asked before the rest is over, the answer is known.)
+            let rest = self.rests().map_or(0, |r| r.as_secs() + 1);
+            std::thread::sleep(Duration::from_secs(if waits { 3 } else if refused { rest.clamp(8 * tries, 60) } else { 1 }));
         }
         if crate::place::wants(song.length) {
             // (Its own copy: the file it came in with is gone once nobody reads it any more.)
@@ -805,11 +929,36 @@ impl YouTube {
         self.release();
     }
 
+    /// It was skipped: neither playing nor next, and nobody downloads it. The rest of it would only be more to ask YouTube
+    /// for. (A song that was asked for since anybody said what's next may still be told about.)
+    fn unwanted(&self, song: &Buffer) -> bool {
+        let told = self.told.lock().unwrap().is_some_and(|t| t > song.since + Duration::from_secs(1));
+        told && !self.keep.lock().unwrap().contains(&song.id) && !self.held.lock().unwrap().contains_key(&song.id)
+    }
+
+    /// Nobody lets go of this song while it's copied to stay.
+    pub fn holding<T>(&self, id: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let id = id.to_string();
+        *self.held.lock().unwrap().entry(id.clone()).or_default() += 1;
+        let done = work();
+        {
+            let mut all = self.held.lock().unwrap();
+            if let Some(n) = all.get_mut(&id) {
+                *n -= 1;
+                if *n == 0 {
+                    all.remove(&id);
+                }
+            }
+        }
+        self.release();
+        done
+    }
+
     /// Lets go of finished songs that are neither playing nor next.
     fn release(&self) {
-        let keep = self.keep.lock().unwrap().clone();
+        let (keep, held) = (self.keep.lock().unwrap().clone(), self.held.lock().unwrap().keys().cloned().collect::<Vec<_>>());
         self.buffers.slots.lock().unwrap().retain(|id, (slot, _)| match &*slot.0.lock().unwrap() {
-            Some(Ok(b)) => keep.contains(id) || !b.complete(),
+            Some(Ok(b)) => keep.contains(id) || held.contains(id) || !b.complete(),
             _ => true,
         });
     }
@@ -848,6 +997,20 @@ impl YouTube {
         store::save("picked.json", &*all);
     }
 
+    /// What another device of the same person knows already: which video a song is, which one was picked by hand, and how loud
+    /// they are. What's known here stays.
+    pub fn learn(&self, matches: HashMap<String, String>, picked: HashMap<String, String>, loudness: HashMap<String, f64>) {
+        let sound = |v: &String| v.len() <= 20 && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+        for (all, more, file) in [(&self.matches, matches, "matches-v4.json"), (&self.picked, picked, "picked.json")] {
+            let mut all = all.lock().unwrap();
+            more.into_iter().filter(|m| sound(&m.1)).for_each(|(k, v)| { all.entry(k).or_insert(v); });
+            store::save(file, &*all);
+        }
+        let mut all = self.loudness.lock().unwrap();
+        loudness.into_iter().filter(|l| l.1.is_finite()).for_each(|(k, v)| { all.entry(k).or_insert(v); });
+        store::save("loudness.json", &*all);
+    }
+
     /// What to play for a song: its own file, or the song on its way in, ready as soon as its start is there.
     pub fn audio(&'static self, t: &Track) -> Result<Source> {
         if let Some(p) = &t.local_path {
@@ -855,6 +1018,10 @@ impl YouTube {
         }
         if t.title.trim().is_empty() {
             return net::other("this song isn't available on Spotify any more");
+        }
+        // Your own lossless file of it goes before everything else.
+        if let Some(f) = crate::local::better(t) {
+            return Ok(Source::File(f));
         }
         if let Some(f) = crate::offline::find(&t.key()) {
             return Ok(Source::File(f));
@@ -877,18 +1044,32 @@ impl YouTube {
     /// The playing song and the next one: what isn't let go of.
     pub fn now_playing(&self, ids: Vec<String>) {
         *self.keep.lock().unwrap() = ids;
+        *self.told.lock().unwrap() = Some(Instant::now());
         self.release();
     }
 
-    /// Gets a song ready to start fast, without downloading it. For the one the pointer rests on.
-    pub fn warm(&'static self, t: Song) {
-        if t.local_path.is_some() || t.title.is_empty() || self.all_refused() || self.warming.load(Ordering::Relaxed) >= 2 {
+    /// The pointer is on this song (said in every frame): once it stays there, the song is made ready to start fast.
+    pub fn looked_at(&'static self, t: &Song) {
+        if self.looked.lock().unwrap().stays(&t.key(), Instant::now()) {
+            self.warm(t.clone(), false);
+        }
+    }
+
+    /// Gets a song ready to start fast, without downloading it. `next`: it's the next one, so it's needed in any case.
+    pub fn warm(&'static self, t: Song, next: bool) {
+        if t.local_path.is_some() || t.title.is_empty() || self.all_refused() || !next && self.warming.load(Ordering::Relaxed) >= 2 || crate::offline::has(&t.key()) || crate::local::better(&t).is_some() {
+            return;
+        }
+        let known = self.known(&t);
+        if known.as_ref().is_some_and(|id| self.streams.known(id).is_some() || crate::place::cached(id).is_some()) {
+            return;
+        }
+        if !next && !self.manners.lock().unwrap().ahead(Instant::now()) {
             return;
         }
         self.warming.fetch_add(1, Ordering::Relaxed);
         std::thread::spawn(move || {
             if let Ok(id) = self.video_id(&t) {
-                let _ = self.quick.get(&id, || self.look_up_quick(&id));
                 let _ = self.streams(&id);
             }
             self.warming.fetch_sub(1, Ordering::Relaxed);

@@ -40,8 +40,7 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/yield.res");
     println!("cargo:rerun-if-env-changed=YIELD_VERSION");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        // Elsewhere the icon and the version are in the package. (An AppImage brings a few libraries, next to the program.)
-        println!("cargo:rustc-link-arg-bins=-Wl,-rpath,$ORIGIN/../lib");
+        // Elsewhere the icon and the version are in the package. (An AppImage brings a few libraries: see linux/fell.rs.)
         return;
     }
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();

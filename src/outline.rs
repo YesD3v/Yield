@@ -10,7 +10,6 @@ pub type Point = (f32, f32);
 
 /// The space between two tiles.
 pub const GAP: f32 = 8.0;
-const ROUND: f32 = 16.0;
 
 /// How far a point is from a rounded rectangle.
 fn tile((x, y): Point, r: &Rect, radius: f32) -> f32 {
@@ -47,6 +46,8 @@ pub struct Corner {
     pub size: (f32, f32),
     /// How much of it there is, 0..1.
     pub part: f32,
+    /// How round the tiles' corners are.
+    pub round: f32,
 }
 
 impl Corner {
@@ -58,8 +59,8 @@ impl Corner {
 
     /// The new tile. It reaches under the two it comes out of. (At first it's kept away from them, so it comes in softly.)
     fn new_tile(&self, p: Point) -> f32 {
-        let (r, under) = (self.room(), ROUND + 2.0);
-        tile(p, &rect(r.x, r.y, r.w + under, r.h + under), ROUND) + (ROUND + GAP) * (1.0 - smooth(0.0, 0.3, self.part))
+        let (r, under) = (self.room(), self.round + 2.0);
+        tile(p, &rect(r.x, r.y, r.w + under, r.h + under), self.round) + (self.round + GAP) * (1.0 - smooth(0.0, 0.3, self.part))
     }
 
     /// The side panel, the bar and the new tile in one.
@@ -67,10 +68,10 @@ impl Corner {
         // The wall at the window's edge goes on down past the bar.
         let shut = 1.0 - ((self.window() - self.side.x) / GAP).clamp(0.0, 1.0);
         let side = Rect { h: self.side.h + (self.bar.h + 80.0) * shut, ..self.side };
-        let two = tile(p, &side, ROUND).min(tile(p, &self.bar, ROUND));
+        let two = tile(p, &side, self.round).min(tile(p, &self.bar, self.round));
         // Wide corners around the new tile, and a small round end for the gap between the other two.
         let far = (self.side.x - p.0).max(self.bar.y - p.1);
-        joined(two, self.new_tile(p), GAP / 2.0 + (ROUND + GAP / 2.0) * smooth(GAP, 44.0, far))
+        joined(two, self.new_tile(p), GAP / 2.0 + (self.round + GAP / 2.0) * smooth(GAP, 44.0, far))
     }
 
     fn window(&self) -> f32 {
@@ -79,7 +80,7 @@ impl Corner {
 
     /// The page, without the new tile and the gap around it.
     fn page(&self, p: Point) -> f32 {
-        common(tile(p, &self.main, ROUND), GAP - self.new_tile(p), ROUND)
+        common(tile(p, &self.main, self.round), GAP - self.new_tile(p), self.round)
     }
 
     /// Where to look: closely around every tile's sides, and hardly in between, where the edges are straight.
@@ -218,7 +219,7 @@ mod tests {
 
     fn corner(part: f32, open: bool) -> Corner {
         let (w, h, right) = (1440.0, 900.0, if open { 368.0 } else { 0.0 });
-        Corner { main: rect(80.0, 46.0, w - 88.0 - right, h - 142.0), side: rect(w - right, 46.0, 360.0, h - 142.0), bar: rect(8.0, h - 88.0, w - 16.0, 80.0), size: (336.0, 370.0), part }
+        Corner { main: rect(80.0, 46.0, w - 88.0 - right, h - 142.0), side: rect(w - right, 46.0, 360.0, h - 142.0), bar: rect(8.0, h - 88.0, w - 16.0, 80.0), size: (336.0, 370.0), part, round: 16.0 }
     }
 
     fn size(l: &[Point]) -> f32 {

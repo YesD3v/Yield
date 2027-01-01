@@ -123,3 +123,6 @@ Album ·
 Single · 
 EP · 
 X-Goog-FieldMask
+CinemaMotion
+Progman
+Pixel 6

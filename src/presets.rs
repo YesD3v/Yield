@@ -201,7 +201,7 @@ pub fn cover(app: &mut App, ui: &mut Ui, url: &str, r: Rect, radius: f32) {
     let Some((style, hue, name)) = parts(url) else { return ui.note(r, radius, r.h * 0.34) };
     let what = drawn(app, style, hue);
     let hue = if app.set.list_dynamic { app.mood_hue() } else { hue };
-    let found = app.images.get(&ui.g, &what, r.w.max(r.h), ui.now);
+    let found = app.images.get(&ui.g, &what, r.w.max(r.h));
     let shown = found.as_ref().map_or(0.0, |f| f.1);
     if shown < 1.0 {
         ui.g.fill(r, radius, look::from_hsl(hue.max(0.0), if hue < 0.0 { 0.0 } else { 0.5 }, 0.16));

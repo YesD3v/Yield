@@ -24,7 +24,7 @@ pub struct You {
     styles: Vec<(&'static str, f32)>,
 }
 
-fn thousands(n: u64) -> String {
+pub fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {

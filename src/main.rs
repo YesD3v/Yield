@@ -10,6 +10,7 @@ mod audio;
 mod bar;
 mod basics;
 mod care;
+mod carry;
 mod clip;
 mod config;
 mod covers;
@@ -17,7 +18,11 @@ mod decode;
 mod discord;
 mod downloads;
 mod dsp;
+mod equalizer;
 mod explore;
+#[cfg(not(windows))]
+#[path = "linux/fell.rs"]
+mod fell;
 mod fonts;
 mod quick_fonts;
 #[cfg(all(windows, not(feature = "skia")))]
@@ -27,6 +32,7 @@ mod gfx;
 mod gfx;
 #[cfg_attr(not(windows), path = "linux/h264.rs")]
 mod h264;
+mod glass;
 mod hash;
 #[cfg(windows)]
 mod heap;
@@ -43,11 +49,13 @@ mod look;
 mod lookup;
 mod lyric_view;
 mod lyrics;
+mod manners;
 mod marks;
 #[cfg_attr(not(windows), path = "linux/memory.rs")]
 mod memory;
 mod mini;
 mod model;
+mod nearby;
 mod net;
 mod news;
 mod offline;
@@ -55,18 +63,23 @@ mod offline;
 mod opus;
 mod outline;
 mod overlays;
+mod pages;
 mod picture;
 mod place;
+mod places;
 mod queue;
 #[cfg(all(windows, not(feature = "skia")))]
 mod redraw;
 mod releases;
+mod scene;
+mod seal;
 mod screens;
 mod settings;
 mod shots;
 mod sidebar;
 mod skeleton;
 mod sound;
+mod space;
 #[cfg_attr(not(windows), path = "linux/speakers.rs")]
 mod speakers;
 mod store;
@@ -74,6 +87,7 @@ mod svg;
 mod taste;
 #[cfg(windows)]
 mod tray;
+mod turns;
 mod ui;
 mod update;
 mod video;
@@ -82,6 +96,7 @@ mod welcome;
 mod services;
 mod artists;
 mod presets;
+mod proxy;
 mod previews;
 mod you;
 #[cfg_attr(not(windows), path = "linux/win.rs")]
@@ -222,6 +237,8 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("--probe") => probe(song()),
         Some("--probe-play") => probe_play(song()),
+        #[cfg(windows)]
+        Some("--covered") => win::say_covered(),
         // --video "Artist - Title" [folder]: the video that belongs to it, and pictures of it.
         Some("--video") => video::probe(song(), args.get(2).map(String::as_str)),
         // --shot picture.png 1440x900 1 home library ...: a screen as a picture, without a window.

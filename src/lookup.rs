@@ -7,13 +7,16 @@
 //! another one is taken then. Some networks (a VPN's, say) get no visitor that works, or none at all. YouTube's Producer app
 //! gets the very same files without one, only no Opus. If it's refused too, it's tried again a moment later, over IPv4:
 //! an address only works for whoever asked for it, and with IPv6 and IPv4 side by side that can look like two.
+//!
+//! When YouTube asks for a sign-in it's about the connection, not about who asks. No other visitor is tried then: only the
+//! other app, and once over IPv4. (How long nobody asks after that is up to `manners`.)
 
 use crate::net::{Error, Result, other};
 use crate::yt::Stream;
 use serde_json::{Value, json};
 
 /// One of YouTube's own apps.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Client {
     Vision,
     Producer,
@@ -57,6 +60,9 @@ pub const SECOND_OPUS: &[Way] = &[V, P, V, (Client::Producer, 1500), V, (Client:
 /// All of it was refused a moment ago: asking a lot more only makes it worse.
 pub const SHORT: &[Way] = &[P, V];
 
+/// What the log says when YouTube wants to know who's asking.
+pub const SIGN_IN: &str = "asks for a sign-in";
+
 /// Whoever does the asking. (In the tests nobody asks YouTube.)
 pub trait Asks {
     fn visitor(&self) -> Result<String>;
@@ -82,11 +88,23 @@ pub fn run(line: &impl Asks, id: &str, ways: &[Way], pick: impl Fn(&[Stream]) ->
     let (mut four, mut no_visitors, mut only_empty) = (false, false, true);
     // Somebody says there's something with the video itself.
     let mut odd: Option<(Client, String)> = None;
+    // Who was asked to sign in.
+    let mut signs: Vec<Client> = vec![];
     for &(who, wait) in ways {
         if wait > 0 {
-            line.wait(wait);
+            if !signs.is_empty() {
+                if four {
+                    break;
+                }
+                signs.clear();
+            } else {
+                line.wait(wait);
+            }
             line.only_four(true);
             (four, no_visitors) = (true, false);
+        }
+        if signs.contains(&who) || four && !signs.is_empty() {
+            continue;
         }
         if odd.as_ref().is_some_and(|o| o.0 == who) || who == Client::Vision && no_visitors {
             continue;
@@ -153,8 +171,10 @@ pub fn run(line: &impl Asks, id: &str, ways: &[Way], pick: impl Fn(&[Stream]) ->
             }
             "LOGIN_REQUIRED" if reason.to_lowercase().contains("age") => return other("YouTube only plays this for people who are signed in"),
             "LOGIN_REQUIRED" => {
-                note("lookup: asks for a sign-in".into());
+                note(format!("lookup: {SIGN_IN}"));
                 only_empty = false;
+                signs.push(who);
+                continue;
             }
             _ => {
                 let why = if !reason.is_empty() { reason } else if !status.is_empty() { status } else { "EMPTY" }.to_string();
@@ -323,14 +343,40 @@ mod tests {
             let y = Pretend { lookups: vec![(Vision, vec![says(BOT.0, BOT.1)]), (Producer, vec![says(BOT.0, BOT.1)])], ..Default::default() };
             let (found, refused) = go(&y, ways);
             let Err(e @ Error::Refused(_)) = found else { panic!("not that it was refused") };
-            assert_eq!((refused.len(), y.count("ask")), (ways.len(), ways.len()));
-            assert!(refused.len() <= 9 && y.count("wait") <= 2, "YouTube isn't asked endlessly");
+            let most = if ways == SHORT { 2 } else { 3 };
+            assert_eq!((refused.len(), y.count("ask")), (most, most), "both, and once over IPv4: YouTube isn't asked endlessly");
+            assert!(y.count("wait") == 0 && y.count("visitor") <= 1, "another visitor wouldn't change it");
             assert_eq!(y.did.borrow().last().unwrap(), "four false");
             // The log says what it was, and nothing about who it was.
             let (log, shown) = (e.to_string(), e.plain().unwrap());
             assert!(log.contains("Vision lookup: asks for a sign-in") && !log.contains("secret") && !log.contains("http"), "{log}");
-            assert!(shown.contains("YouTube is refusing"));
+            assert!(shown.contains("sign-in") && e.wants_sign_in());
         }
+    }
+
+    /// 429 for everybody, whatever's tried.
+    #[test]
+    fn too_many_requests_end_too() {
+        for ways in [USUAL, OPUS, SECOND, SECOND_OPUS, SHORT] {
+            let busy = || Err(Error::Status(429));
+            let y = Pretend { lookups: vec![(Vision, vec![busy()]), (Producer, vec![busy()])], ..Default::default() };
+            let (found, refused) = go(&y, ways);
+            let Err(e @ Error::Refused(_)) = found else { panic!("not that it was refused") };
+            assert!(refused.len() <= 9 && y.count("wait") <= 2 && !e.wants_sign_in());
+            assert!(e.plain().unwrap().contains("YouTube is refusing"));
+        }
+    }
+
+    /// Only IPv6 is asked to sign in: over IPv4 it goes on.
+    #[test]
+    fn the_other_way_in_may_be_open() {
+        let bot = || says(BOT.0, BOT.1);
+        let y = Pretend { lookups: vec![(Vision, vec![bot()]), (Producer, vec![bot(), plays()])], files: vec![(Producer, vec![Ok(206)])], ..Default::default() };
+        let (found, refused) = go(&y, USUAL);
+        assert_eq!((found.unwrap().who, refused.len()), (Producer, 2));
+        // One app is asked to, the other isn't.
+        let y = Pretend { lookups: vec![(Vision, vec![bot()]), (Producer, vec![plays()])], files: vec![(Producer, vec![Ok(206)])], ..Default::default() };
+        assert_eq!((go(&y, OPUS).0.unwrap().who, y.count("ask"), y.count("visitor")), (Producer, 2, 1));
     }
 
     #[test]

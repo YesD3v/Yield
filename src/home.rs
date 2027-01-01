@@ -1,22 +1,26 @@
 // SPDX-FileCopyrightText: 2026 YesD3v
 // SPDX-License-Identifier: LicenseRef-Yield-1.0
 
-//! Home, built from what you play with Spotify's public pages only.
+//! Home, built from what you play with public pages only.
 //!
 //! Taste: each artist gets a score from your plays (a full listen counts, a quick skip counts against), likes and
 //! library, with older plays fading out. Neighbourhood: short random walks with restarts from your top artists over
 //! "Fans also like" (Pixie, Eksombatchai et al., WWW 2018); an artist reached from several of yours counts more.
 //! Songs: each artist's most popular ones, weighted by how close the artist is. The walks are seeded by the date, so
 //! it changes once a day.
+//!
+//! Artists come from Spotify's public pages where a song has its id, and from YouTube Music's where it doesn't, or where Spotify
+//! can't be reached.
 
 use crate::covers::{self, Picture};
 use crate::lang::{t, tf};
 use crate::model::*;
 use crate::net::{self, Error, Result};
-use crate::{images, links, store, taste};
+use crate::{images, links, store, taste, ytm};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -161,7 +165,7 @@ impl Taste {
     }
 }
 
-// ---------------------------------------------------------------- artists, from Spotify's public pages
+// ---------------------------------------------------------------- artists, from public pages
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
@@ -191,10 +195,19 @@ struct TopTrack {
     duration_ms: i64,
     explicit: bool,
     image_url: Option<String>,
+    /// The song as YouTube Music has it. Then there's no `id`: that's Spotify's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    own: Option<Track>,
 }
 
 impl TopTrack {
+    fn key(&self) -> String {
+        self.own.as_ref().map_or_else(|| format!("sp:{}", self.id), Track::key)
+    }
     fn song(&self) -> Song {
+        if let Some(t) = &self.own {
+            return Arc::new(t.clone());
+        }
         Arc::new(Track {
             title: self.title.clone(),
             artist: self.artist.clone(),
@@ -221,12 +234,46 @@ struct ArtistPage {
     fetched_utc: String,
 }
 
+impl ArtistPage {
+    fn is_like(&self, other: &ArtistPage) -> bool {
+        self.related.iter().any(|r| r.id == other.id)
+    }
+}
+
+/// An artist's or album's id as YouTube Music has them. (Spotify's have neither.)
+fn is_music(id: &str) -> bool {
+    id.starts_with("UC") || id.starts_with("MPRE")
+}
+
 /// Several MB, needed for a few seconds a day: read when Home is built, and let go of right after.
 struct Artists {
     pages: Mutex<HashMap<String, Arc<ArtistPage>>>,
+    /// Who's on a song of Spotify's, by its id; and an artist on YouTube Music, by "by:" and their name.
     credits: Mutex<HashMap<String, Vec<ArtistRef>>>,
     /// Pages fetched before this are asked for again.
     fresh: String,
+    /// How often in a row Spotify didn't answer. It can't be reached from everywhere: then it isn't waited for again and again.
+    silent: AtomicUsize,
+}
+
+/// Does this for each of them, four at a time.
+fn each<T: Sync, R: Send>(all: &[T], what: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let (next, done) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    std::thread::scope(|s| {
+        for _ in 0..all.len().min(4) {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(x) = all.get(n) else { break };
+                    let r = what(x);
+                    done.lock().unwrap().push((n, r));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
 }
 
 fn iso_days_ago(days: i64) -> String {
@@ -271,7 +318,7 @@ fn base64(s: &str) -> Vec<u8> {
 
 impl Artists {
     fn load() -> Artists {
-        Artists { pages: Mutex::new(store::load_large("spotify-artists.json")), credits: Mutex::new(store::load("spotify-track-artists.json")), fresh: iso_days_ago(4) }
+        Artists { pages: Mutex::new(store::load_large("spotify-artists.json")), credits: Mutex::new(store::load("spotify-track-artists.json")), fresh: iso_days_ago(4), silent: AtomicUsize::new(0) }
     }
 
     fn save(&self) {
@@ -285,36 +332,131 @@ impl Artists {
         self.pages.lock().unwrap().get(id).cloned()
     }
 
-    /// Gets these, four at a time. Ones that can't be had stay as they were.
-    fn get(&self, ids: &[String]) {
+    /// Gets these. Ones that can't be had stay as they were. `yours`: with more of their songs than an artist's page has.
+    fn get(&self, ids: &[String], yours: bool) {
         let want: Vec<&String> = ids.iter().filter(|i| self.cached(i).is_none_or(|p| p.fetched_utc < self.fresh)).collect();
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|s| {
-            for _ in 0..want.len().min(4) {
-                s.spawn(|| {
-                    while let Some(id) = want.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                        match fetch(id) {
-                            Ok(p) => { self.pages.lock().unwrap().insert(id.to_string(), Arc::new(p)); }
-                            Err(e) => store::log(&format!("home: artist {id}: {e}")),
-                        }
-                    }
-                });
-            }
+        each(&want, |id| match if is_music(id) { from_music(id, yours) } else { self.spotify(|| from_spotify(id)) } {
+            Ok(p) => { self.pages.lock().unwrap().insert(id.to_string(), Arc::new(p)); }
+            Err(e) => store::log(&format!("home: artist {id}: {e}")),
         });
     }
 
-    fn credits(&self, song: &str) -> Vec<ArtistRef> {
-        if let Some(c) = self.credits.lock().unwrap().get(song) {
-            return c.clone();
+    /// Asks Spotify, unless it stayed silent three times by now.
+    fn spotify<T>(&self, ask: impl FnOnce() -> Result<T>) -> Result<T> {
+        if self.silent.load(Ordering::Relaxed) >= 3 {
+            return Err(Error::Down("Spotify doesn't answer".into()));
         }
-        let Ok(e) = links::embed("track", song) else { return vec![] };
+        let r = ask();
+        match &r {
+            Err(Error::Down(_) | Error::Status(_)) => { self.silent.fetch_add(1, Ordering::Relaxed); }
+            _ => self.silent.store(0, Ordering::Relaxed),
+        }
+        r
+    }
+
+    /// Who's on this song of Spotify's.
+    fn credits(&self, song: &str) -> Result<Vec<ArtistRef>> {
+        if let Some(c) = self.credits.lock().unwrap().get(song) {
+            return Ok(c.clone());
+        }
+        let e = self.spotify(|| links::embed("track", song))?;
         let found: Vec<ArtistRef> = e["artists"].as_array().into_iter().flatten().filter_map(|a| Some(ArtistRef { id: id_of(&a["uri"])?, name: a["name"].as_str()?.into(), image_url: None })).collect();
         self.credits.lock().unwrap().insert(song.into(), found.clone());
-        found
+        Ok(found)
+    }
+
+    /// The artist of this very name on YouTube Music.
+    fn named(&self, name: &str) -> Result<Option<ArtistRef>> {
+        let key = format!("by:{name}");
+        if let Some(c) = self.credits.lock().unwrap().get(&key) {
+            return Ok(c.first().cloned());
+        }
+        let same = |t: &Tile| !squash(name).is_empty() && squash(&t.title) == squash(name);
+        let found = ytm::the_artist(name)?.filter(same).and_then(|t| Some(ArtistRef { id: t.id?, name: t.title, image_url: t.image }));
+        if let Some(a) = &found {
+            self.credits.lock().unwrap().insert(key, vec![a.clone()]);
+        }
+        Ok(found)
+    }
+
+    /// Where an artist you play is: on Spotify by one of your songs, on YouTube Music by a song that says so, or by their name.
+    fn find(&self, name: &str, at: Option<&Whereabouts>, spotify: bool) -> Result<Option<ArtistRef>> {
+        if let Some((_, song)) = at.and_then(|w| w.song.as_ref()).filter(|_| spotify) {
+            if let Some(a) = self.credits(song).unwrap_or_default().into_iter().find(|a| a.name.to_lowercase() == name) {
+                return Ok(Some(a));
+            }
+        }
+        match at.and_then(|w| w.id.as_ref()) {
+            Some(id) => Ok(Some(ArtistRef { id: id.clone(), name: name.into(), image_url: None })),
+            None => self.named(name),
+        }
+    }
+
+    /// The first twelve of these whose pages can be had. Err if there are none because nothing answered.
+    fn yours(&self, top: &[String], at: &HashMap<String, Whereabouts>) -> Result<Vec<ArtistRef>> {
+        let unheard = AtomicBool::new(false);
+        // (Where Spotify's pages can't be had, everybody is looked for on YouTube Music.)
+        for spotify in [true, false] {
+            let mut seeds: Vec<ArtistRef> = Vec::new();
+            for some in top.chunks(12).take(2).take_while(|_| seeds.len() < 12).collect::<Vec<_>>() {
+                let found = each(some, |name| self.find(name, at.get(name), spotify).unwrap_or_else(|e| {
+                    store::log(&format!("home: {name}: {e}"));
+                    unheard.store(true, Ordering::Relaxed);
+                    None
+                }));
+                for a in found.into_iter().flatten() {
+                    if seeds.iter().all(|s| s.id != a.id) {
+                        seeds.push(a);
+                    }
+                }
+            }
+            seeds.truncate(12);
+            self.get(&seeds.iter().map(|s| s.id.clone()).collect::<Vec<_>>(), true);
+            let known = seeds.len();
+            seeds.retain(|s| self.cached(&s.id).is_some());
+            if !seeds.is_empty() {
+                return Ok(seeds);
+            }
+            if known > 0 {
+                unheard.store(true, Ordering::Relaxed);
+            }
+        }
+        if unheard.into_inner() { Err(Error::Down("no artist's page answered".into())) } else { Ok(vec![]) }
     }
 }
 
-fn fetch(id: &str) -> Result<ArtistPage> {
+/// "63.5M" as a number.
+fn count(s: &str) -> i64 {
+    let by = match s.chars().last() { Some('K') => 1e3, Some('M') => 1e6, Some('B') => 1e9, _ => 1.0 };
+    (s.trim_end_matches(['K', 'M', 'B']).replace(',', "").parse::<f64>().unwrap_or(0.0) * by) as i64
+}
+
+fn from_music(id: &str, yours: bool) -> Result<ArtistPage> {
+    let p = ytm::artist_alone(id)?;
+    // (Their page has five songs, and the list behind it all of them.)
+    let mut songs = p.all_songs_id.as_ref().filter(|_| yours).and_then(|l| ytm::playlist(l, 20).ok()).map(|l| l.songs).unwrap_or_default();
+    if songs.len() < p.songs.len() {
+        songs = p.songs.clone();
+    }
+    let all = |kind: TileKind| p.sections.iter().filter(move |s| s.items.iter().all(|i| i.kind == kind)).flat_map(|s| s.items.iter().map(move |i| (&s.title, i)));
+    Ok(ArtistPage {
+        id: id.into(),
+        name: p.title.clone(),
+        image_url: p.image.clone(),
+        monthly_listeners: p.numbers.iter().find(|n| n.1 == "monthly listeners").map_or(0, |n| count(&n.0)),
+        top_tracks: songs.into_iter().take(20).map(|s| TopTrack { title: s.title.clone(), artist: s.artist.clone(), own: Some((*s).clone()), ..Default::default() }).collect(),
+        related: all(TileKind::Artist).filter_map(|(_, i)| Some(ArtistRef { id: i.id.clone()?, name: i.title.clone(), image_url: i.image.clone() })).collect(),
+        // "Album · 2026", "Single · 2026", or the year alone under the row's name.
+        releases: all(TileKind::Album).filter_map(|(row, i)| {
+            let year = i.subtitle.split(" · ").find_map(|w| w.trim().parse::<i64>().ok())?;
+            let kind = if i.subtitle.contains("EP") { "EP" } else if i.subtitle.contains("Single") || row.contains("Single") && !i.subtitle.contains("Album") { "SINGLE" } else { "ALBUM" };
+            Some(Release { id: i.id.clone()?, name: i.title.clone(), r#type: kind.into(), year, image_url: i.image.clone() })
+        }).collect(),
+        fetched_utc: store::now_iso(),
+    })
+}
+
+fn from_spotify(id: &str) -> Result<ArtistPage> {
     let html = net::get_text(&format!("https://open.spotify.com/artist/{id}"), &[("Accept-Language", "en")])?;
     let raw = html.split("id=\"initialState\"").nth(1).and_then(|r| r.split_once('>')).and_then(|r| r.1.split("</script>").next()).unwrap_or("").trim();
     let json: Value = if raw.starts_with('{') { serde_json::from_str(raw) } else { serde_json::from_slice(&base64(raw)) }.map_err(|_| Error::Other("Spotify's artist page changed".into()))?;
@@ -333,6 +475,7 @@ fn fetch(id: &str) -> Result<ArtistPage> {
             duration_ms: 0,
             explicit: t["contentRating"]["label"] == "EXPLICIT",
             image_url: picture(&t["albumOfTrack"]["coverArt"]["sources"]),
+            own: None,
         })
     }).collect();
     let first = |v: &Value| list(v).iter().map(|x| x["releases"]["items"][0].clone()).collect::<Vec<_>>();
@@ -355,6 +498,7 @@ fn fetch(id: &str) -> Result<ArtistPage> {
                 explicit: t["isExplicit"].as_bool().unwrap_or(p.explicit),
                 album: p.album,
                 image_url: p.image_url,
+                own: None,
                 id,
             })
         }).collect();
@@ -401,13 +545,17 @@ impl Dice {
     }
 }
 
-fn split(artists: &str) -> Vec<String> {
-    artists.split(',').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect()
+/// Who's on a song, one by one. (Spotify only has commas between them: an "&" there is part of a name.)
+fn people(s: &Track) -> Vec<String> {
+    match &s.spotify_id {
+        Some(_) => names_between(&s.artist, &[", "]),
+        None => s.everyone().into_iter().map(|a| a.name).collect(),
+    }
 }
 
 /// A song whatever its edition: "artist|title" without what's in brackets.
 fn title_key(title: &str, artist: &str) -> String {
-    format!("{}|{}", artist.split(',').next().unwrap_or("").trim(), clean_title(title)).to_lowercase()
+    format!("{}|{}", crate::model::names(artist).first().map_or("", String::as_str), clean_title(title)).to_lowercase()
 }
 
 fn name_key(s: &Track) -> String {
@@ -487,27 +635,56 @@ struct Known {
     titles: HashSet<String>,
 }
 
+/// What your songs say about where one of their artists is.
+#[derive(Default)]
+struct Whereabouts {
+    /// One of Spotify's songs they're on, best one they're the first on (then it's 0).
+    song: Option<(usize, String)>,
+    /// Their id on YouTube Music.
+    id: Option<String>,
+}
+
 impl Known {
-    fn credit(&mut self, artists: &str, weight: f64) {
+    fn credit(&mut self, artists: Vec<String>, weight: f64) {
         // The main artist gets full credit, featured ones half; a skip only counts against the main one.
-        for (i, a) in split(artists).into_iter().enumerate() {
+        for (i, a) in artists.into_iter().enumerate() {
             let w = if i == 0 { weight } else { weight.max(0.0) * 0.5 };
             self.artists.entry(a.to_lowercase()).or_insert((0.0, a)).0 += w;
         }
     }
     fn know(&mut self, s: &Song) {
         self.titles.insert(name_key(s));
-        self.artist_names.extend(split(&s.artist).iter().map(|a| a.to_lowercase()));
-        if self.keys.insert(s.key()) && s.spotify_id.is_some() {
+        self.artist_names.extend(people(s).iter().map(|a| a.to_lowercase()));
+        // (A file may be gone by now.)
+        if self.keys.insert(s.key()) && s.local_path.is_none() {
             self.info.push((s.key(), s.clone()));
         }
     }
+    fn whereabouts(&self) -> HashMap<String, Whereabouts> {
+        let mut all: HashMap<String, Whereabouts> = HashMap::new();
+        for (_, s) in &self.info {
+            if let Some(id) = &s.spotify_id {
+                for (n, name) in people(s).into_iter().enumerate() {
+                    let at = &mut all.entry(name.to_lowercase()).or_default().song;
+                    if at.as_ref().is_none_or(|a| n.min(1) < a.0) {
+                        *at = Some((n.min(1), id.clone()));
+                    }
+                }
+            }
+            for a in s.everyone() {
+                if let Some(id) = a.id.filter(|i| i.starts_with("UC")) {
+                    all.entry(a.name.to_lowercase()).or_default().id.get_or_insert(id);
+                }
+            }
+        }
+        all
+    }
     fn is_new(&self, t: &TopTrack) -> bool {
-        !self.keys.contains(&format!("sp:{}", t.id)) && !self.titles.contains(&title_key(&t.title, &t.artist))
+        !self.keys.contains(&t.key()) && !self.titles.contains(&title_key(&t.title, &t.artist))
     }
     /// Songs you know by these artists, the ones you play and like most first.
     fn by(&self, artists: &HashSet<String>, rules: &Taste, dice: &mut Dice, most: usize) -> Vec<Song> {
-        let mut own = ranked(self.info.iter().filter(|(_, s)| rules.allows(s) && split(&s.artist).iter().any(|a| artists.contains(&a.to_lowercase())))
+        let mut own = ranked(self.info.iter().filter(|(_, s)| people(s).iter().any(|a| artists.contains(&a.to_lowercase())) && rules.allows(s))
             .map(|(k, s)| (self.tracks.get(k).copied().unwrap_or(0.0) + 0.2, s)).filter(|x| x.0 > 0.0).map(|(p, s)| (p * dice.jitter(), s.clone())));
         own.truncate(most);
         own
@@ -555,31 +732,28 @@ pub fn days_since(iso: &str) -> f64 {
 fn learn(heard: &[Listen], liked: &[Song], library: &[Song], rules: &Taste) -> Known {
     let mut known = Known::default();
     let life = rules.by(&rules.pace, 75.0, 6.0, 21.0);
+    // (What's liked or in the library knows more about a song than a play of it does.)
+    liked.iter().chain(library).for_each(|s| known.know(s));
     for l in heard {
+        let s = song_of(l);
         let signal = if l.fraction >= 0.8 { 1.0 } else if l.fraction >= 0.4 { 0.5 } else if l.seconds < 30.0 { -0.4 } else { 0.1 };
         if if signal > 0.0 { rules.use_plays } else { rules.use_skips } {
             let w = signal * 0.5f64.powf(days_since(&l.at_utc) / life);
-            known.credit(&l.artist, w);
+            known.credit(people(&s), w);
             *known.tracks.entry(l.key.clone()).or_default() += w;
         }
-        known.know(&song_of(l));
+        known.know(&s);
     }
-    for s in liked {
-        if rules.use_liked {
-            known.credit(&s.artist, 1.5);
-            *known.tracks.entry(s.key()).or_default() += 1.5;
-        }
-        known.know(s);
+    for s in liked.iter().filter(|_| rules.use_liked) {
+        known.credit(people(s), 1.5);
+        *known.tracks.entry(s.key()).or_default() += 1.5;
     }
-    for s in library {
-        if rules.use_playlists {
-            known.credit(&s.artist, 0.1);
-        }
-        known.know(s);
+    for s in library.iter().filter(|_| rules.use_playlists) {
+        known.credit(people(s), 0.1);
     }
     // Each song you turned down counts a little against its artist.
     for a in &taste::rules().song_artists {
-        known.credit(a, -0.6);
+        known.credit(vec![a.clone()], -0.6);
     }
     known
 }
@@ -606,28 +780,14 @@ pub fn build(heard: &[Listen], liked: &[Song], library: &[Song], rules: &Taste, 
     let size = rules.mix_length.clamp(10, 100);
     let artists = Artists::load();
 
-    // Your top artists, as Spotify's: their ids come from one of your songs by each.
+    // Your top artists. (Without a page of any of them there's still what you played: On Repeat, Rewind and your last songs.)
     let top = ranked(known.artists.iter().filter(|a| a.1.0 > 0.0).map(|(k, (p, _))| (*p, k.clone())));
-    let mut seeds: Vec<ArtistRef> = Vec::new();
-    for name in top.iter().take(24) {
-        if seeds.len() >= 12 {
-            break;
-        }
-        let of = |s: &&(String, Song)| split(&s.1.artist).iter().position(|a| a.to_lowercase() == *name);
-        let song = known.info.iter().filter(|s| of(s).is_some()).min_by_key(|s| of(s).map(|i| i.min(1)));
-        let Some(id) = song.and_then(|s| s.1.spotify_id.clone()) else { continue };
-        if let Some(a) = artists.credits(&id).into_iter().find(|a| a.name.to_lowercase() == *name).filter(|a| seeds.iter().all(|s| s.id != a.id)) {
-            seeds.push(a);
-        }
-    }
-    artists.get(&seeds.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
-    seeds.retain(|s| artists.cached(&s.id).is_some());
-    if seeds.is_empty() {
-        return Err(Error::Down("Spotify's artist pages didn't answer".into()));
-    }
+    let seeds = artists.yours(&top, &known.whereabouts())?;
 
-    // Walk "Fans also like", looking up the most promising unknown artists in between.
+    // Walk "Fans also like", looking up the most promising unknown artists in between. (Fewer on YouTube Music: that's where the
+    // songs come from too, and it shouldn't be asked too much.)
     let budget = rules.by(&rules.reach, 24.0, 60.0, 40.0) as usize;
+    let budget = if seeds.iter().all(|s| is_music(&s.id)) { budget * 3 / 5 } else { budget };
     let mut fetched = 0;
     let mut scores = HashMap::new();
     for round in 0..3 {
@@ -638,7 +798,7 @@ pub fn build(heard: &[Listen], liked: &[Song], library: &[Song], rules: &Taste, 
             break;
         }
         fetched += ahead.len();
-        artists.get(&ahead);
+        artists.get(&ahead, false);
     }
     if fetched > 0 {
         scores = walk(&seeds, &artists, &mut dice, rules);
@@ -648,11 +808,14 @@ pub fn build(heard: &[Listen], liked: &[Song], library: &[Song], rules: &Taste, 
         let names = ranked(scores.iter().filter_map(|(id, p)| Some((*p, artists.cached(id)?.name.clone()))));
         taste::learn(&names[..names.len().min(70)], 70);
     }
-    let near: Vec<(f64, Arc<ArtistPage>)> = ranked(scores.iter().filter(|s| seeds.iter().all(|x| x.id != *s.0)).filter_map(|(id, p)| {
+    let mut near: Vec<(f64, Arc<ArtistPage>)> = ranked(scores.iter().filter(|s| seeds.iter().all(|x| x.id != *s.0)).filter_map(|(id, p)| {
         let page = artists.cached(id).filter(|p| !known.artist_names.contains(&p.name.to_lowercase()))?;
         let p = p * rules.fame(page.monthly_listeners) * rules.weight(&page.name).powi(2);
         (p > 0.0).then_some((p, (p, page)))
     }));
+    // (Somebody may be there twice: from Spotify, and from YouTube Music.)
+    let mut met = HashSet::new();
+    near.retain(|n| met.insert(squash(&n.1.name)));
 
     let mix = |title: String, subtitle: String, about: String, cover: &str, songs: Vec<Song>, image: Option<String>| Tile {
         kind: TileKind::Mix,
@@ -684,8 +847,7 @@ pub fn build(heard: &[Listen], liked: &[Song], library: &[Song], rules: &Taste, 
     // Artists that list each other as similar share a mix.
     let mut groups: Vec<Vec<Arc<ArtistPage>>> = Vec::new();
     for p in &seed_pages {
-        let like = |a: &ArtistPage, b: &ArtistPage| a.related.iter().any(|r| r.id == b.id);
-        if let Some(g) = groups.iter_mut().find(|g| g.iter().any(|q| like(q, p) || like(p, q))) {
+        if let Some(g) = groups.iter_mut().find(|g| g.iter().any(|q| q.is_like(p) || p.is_like(q))) {
             g.push(p.clone());
         } else if groups.len() < 5 {
             groups.push(vec![p.clone()]);
@@ -812,7 +974,8 @@ pub fn build(heard: &[Listen], liked: &[Song], library: &[Song], rules: &Taste, 
             "EP" => "EP",
             _ => "Album",
         };
-        Tile { kind: TileKind::SpotAlbum, title: r.name.clone(), subtitle: format!("{kind} · {by} · {}", r.year), by: by.into(), image: r.image_url.clone(), id: Some(r.id.clone()), ..Default::default() }
+        let from = if is_music(&r.id) { TileKind::Album } else { TileKind::SpotAlbum };
+        Tile { kind: from, title: r.name.clone(), subtitle: format!("{kind} · {by} · {}", r.year), by: by.into(), image: r.image_url.clone(), id: Some(r.id.clone()), ..Default::default() }
     };
     let mut out: Vec<(i64, usize, Tile)> = Vec::new();
     let mut seen = HashSet::new();
@@ -823,9 +986,9 @@ pub fn build(heard: &[Listen], liked: &[Song], library: &[Song], rules: &Taste, 
     }
     out.sort_by_key(|x| (x.0, x.1));
     row("New releases for you", "From artists you listen to", out.into_iter().take(16).map(|x| x.2).collect());
-    let face = |p: &ArtistPage, sub: String| Tile { kind: TileKind::SpotArtist, title: p.name.clone(), subtitle: sub, image: p.image_url.clone(), id: Some(p.id.clone()), ..Default::default() };
+    let face = |p: &ArtistPage, sub: String| Tile { kind: if is_music(&p.id) { TileKind::Artist } else { TileKind::SpotArtist }, title: p.name.clone(), subtitle: sub, image: p.image_url.clone(), id: Some(p.id.clone()), ..Default::default() };
     row("Your top artists", "", seed_pages.iter().map(|p| face(p, t("Artist").into())).collect());
-    let because = |p: &ArtistPage| seed_pages.iter().find(|s| s.related.iter().any(|r| r.id == p.id)).map_or_else(|| t("Suggested for you").to_string(), |s| tf("Fans of {0} like them", &[&s.name]));
+    let because = |p: &ArtistPage| seed_pages.iter().find(|s| s.is_like(p)).map_or_else(|| t("Suggested for you").to_string(), |s| tf("Fans of {0} like them", &[&s.name]));
     row("Artists you might like", "Fans of your favourites listen to them", near.iter().take(20).map(|(_, p)| face(p, because(p))).collect());
     let mut seen = HashSet::new();
     let played: Vec<Song> = heard.iter().filter(|l| l.seconds >= 20.0 && seen.insert(l.key.clone())).take(20).map(song_of).collect();
@@ -875,6 +1038,96 @@ mod tests {
         let all = serde_json::to_string(&HashMap::from([("0", page)])).unwrap();
         let of = |name: &str| photo_in(&all, name);
         assert_eq!((of("Mira \"Vale\"").as_deref(), of("June Harbor").as_deref(), of("June"), of("Nobody")), (Some("https://a/0"), Some("https://a/2"), None, None));
+    }
+
+    /// Songs somebody played from YouTube Music: nothing of them says where they'd be on Spotify.
+    fn played(songs: &[(&str, &str)]) -> Vec<Listen> {
+        songs.iter().map(|(artist, title)| Listen { key: format!("{artist}|{title}").to_lowercase(), title: title.to_string(), artist: artist.to_string(), at_utc: store::now_iso(), fraction: 1.0, seconds: 200.0, ..Default::default() }).collect()
+    }
+
+    /// Home for somebody whose songs are all from YouTube Music, over the internet. It keeps what it found:
+    /// `YIELD_DATA_DIR=a-scratch-folder cargo test home_without_spotify -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn home_without_spotify() {
+        assert!(std::env::var_os("YIELD_DATA_DIR").is_some(), "never in a real library");
+        let heard = played(&[("Kanye West", "Flashing Lights"), ("JAY-Z", "Empire State Of Mind"), ("Frank Ocean", "Nights"), ("The Weeknd", "Blinding Lights"), ("SZA", "Kill Bill")]);
+        let begun = std::time::Instant::now();
+        let home = build(&heard, &[], &[], &Taste::default(), 7).unwrap();
+        println!("in {:.1} s", begun.elapsed().as_secs_f64());
+        for s in home.sections.iter() {
+            println!("{}: {}", s.title, s.items.iter().map(|i| format!("{} ({})", i.title, if i.tracks.is_empty() { i.subtitle.clone() } else { i.tracks.len().to_string() })).collect::<Vec<_>>().join(", "));
+        }
+        assert!(["Your Mixes", "Your top artists", "Artists you might like", "Recently played"].iter().all(|r| home.sections.iter().any(|s| s.title == *r)));
+    }
+
+    /// The same with songs from both, and with Spotify out of reach.
+    #[test]
+    #[ignore]
+    fn home_with_both() {
+        assert!(std::env::var_os("YIELD_DATA_DIR").is_some(), "never in a real library");
+        let mut heard = played(&[("Tyler, The Creator, Kali Uchis", "See You Again"), ("The Weeknd", "Blinding Lights"), ("SZA", "Kill Bill"), ("Frank Ocean", "Nights")]);
+        for (l, id) in heard.iter_mut().zip(["7KA4W4McWYRpgf0fWsJZWB", "0VjIjW4GlUZAMYd2vXMi3b"]) {
+            (l.spotify_id, l.key) = (Some(id.into()), format!("sp:{id}"));
+        }
+        let home = build(&heard, &[], &[], &Taste::default(), 7).unwrap();
+        let row = |name: &str| home.sections.iter().find(|s| s.title == name).unwrap().items.iter().map(|i| (i.kind, i.title.clone())).collect::<Vec<_>>();
+        let top = row("Your top artists");
+        println!("{top:?}\n{:?}", row("Artists you might like"));
+        assert!(top.iter().any(|a| *a == (TileKind::SpotArtist, "Tyler, The Creator".into())) && top.iter().any(|a| *a == (TileKind::Artist, "SZA".into())));
+
+        let known = learn(&heard, &[], &[], &Taste::default());
+        let away = Artists { pages: Default::default(), credits: Default::default(), fresh: iso_days_ago(4), silent: AtomicUsize::new(3) };
+        let found = away.yours(&["the weeknd".into(), "tyler, the creator".into()], &known.whereabouts()).unwrap();
+        println!("without Spotify: {:?}", found.iter().map(|a| (&a.id, &a.name)).collect::<Vec<_>>());
+        assert!(found.len() == 2 && found.iter().all(|a| is_music(&a.id)));
+    }
+
+    #[test]
+    fn everybody_on_a_song() {
+        let of = |artist: &str, spotify: bool| people(&Track { artist: artist.into(), spotify_id: spotify.then(|| "1".into()), ..Default::default() }).join("|");
+        assert_eq!(of("Tyler, The Creator, Kali Uchis", true), "Tyler, The Creator|Kali Uchis");
+        assert_eq!(of("Kruder & Dorfmeister, June", true), "Kruder & Dorfmeister|June"); // (on Spotify that's one name)
+        assert_eq!(of("Kanye West, JAY-Z & Big Sean", false), "Kanye West|JAY-Z|Big Sean");
+        // The same song from both is the same song.
+        assert_eq!(title_key("Empire State Of Mind", "JAY-Z & Alicia Keys"), title_key("Empire State Of Mind (feat. Alicia Keys)", "JAY-Z, Alicia Keys"));
+    }
+
+    #[test]
+    fn songs_without_spotify_count_too() {
+        let from = |id: &str, artist: &str, title: &str| Arc::new(Track { title: title.into(), artist: artist.into(), spotify_id: Some(id.into()), ..Default::default() });
+        let credit = |name: &str, id: &str| Credit { name: name.into(), id: Some(id.into()) };
+        let liked = vec![
+            from("a", "June, Mira Vale", "One"),
+            from("b", "Mira Vale", "Two"),
+            Arc::new(Track { title: "Three".into(), artist: "Ondine & June".into(), youtube_id: Some("y3".into()), artists: vec![credit("Ondine", "UC1"), credit("June", "UC2")], ..Default::default() }),
+            Arc::new(Track { title: "Four".into(), artist: "Nobody".into(), local_path: Some("c:/gone.mp3".into()), ..Default::default() }),
+        ];
+        let known = learn(&played(&[("Ondine & June", "Three")]), &liked, &[], &Taste::default());
+        // The liked song itself is kept, and not only what a play says of it.
+        assert!(known.info.iter().any(|(_, s)| s.youtube_id.as_deref() == Some("y3")) && known.info.len() == 3);
+        let at = known.whereabouts();
+        assert_eq!(at["mira vale"].song, Some((0, "b".into())), "the song they're first on says it best");
+        assert_eq!((at["june"].song.clone(), at["june"].id.as_deref(), at["ondine"].id.as_deref()), (Some((0, "a".into())), Some("UC2"), Some("UC1")));
+        assert!(known.artists["ondine"].0 > known.artists["june"].0 * 0.5 && !at.contains_key("nobody"));
+        // One of YouTube Music's songs is new until it's known, whatever its edition.
+        let top = |title: &str| TopTrack { title: title.into(), artist: "Ondine".into(), own: Some(Track { title: title.into(), artist: "Ondine".into(), youtube_id: Some("z".into()), ..Default::default() }), ..Default::default() };
+        assert!(!known.is_new(&top("Three (Live)")) && known.is_new(&top("Five")));
+        assert_eq!((top("Five").song().youtube_id.as_deref(), top("Five").song().spotify_id.as_deref()), (Some("z"), None));
+        let kept: TopTrack = serde_json::from_str(&serde_json::to_string(&top("Five")).unwrap()).unwrap();
+        assert_eq!(kept.key(), "ondine|five");
+    }
+
+    #[test]
+    fn counts() {
+        assert_eq!(["63.5M", "912K", "1,204", "1.1B", ""].map(count), [63_500_000, 912_000, 1204, 1_100_000_000, 0]);
+    }
+
+    #[test]
+    fn all_of_them_in_their_order() {
+        let many: Vec<u32> = (0..50).collect();
+        assert_eq!(each(&many, |n| n * 2), many.iter().map(|n| n * 2).collect::<Vec<_>>());
+        assert!(each(&[] as &[u32], |n| *n).is_empty());
     }
 
     #[test]

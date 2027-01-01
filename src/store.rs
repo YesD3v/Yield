@@ -21,7 +21,9 @@ fn home(local: bool) -> PathBuf {
 
 /// Tests point YIELD_DATA_DIR at a scratch folder, so they never touch a real library.
 fn scratch() -> Option<PathBuf> {
-    std::env::var_os("YIELD_DATA_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
+    let given = std::env::var_os("YIELD_DATA_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
+    // (`cargo test` doesn't say so itself: what it logged was in the log of whoever ran it.)
+    given.or_else(|| cfg!(test).then(|| std::env::temp_dir().join("yield-tests")))
 }
 
 pub static DATA: LazyLock<PathBuf> = LazyLock::new(|| scratch().unwrap_or_else(|| home(false).join("Yield")));

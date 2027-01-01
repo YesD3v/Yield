@@ -64,6 +64,7 @@ enum Kind {
     Playlist,
     Cinema,
     Subjects,
+    Connection,
     Bring,
     Setup,
     Feedback,
@@ -80,7 +81,7 @@ struct Page {
     color: u32,
 }
 
-const PAGES: [Page; 13] = [
+const PAGES: [Page; 14] = [
     Page { kind: Kind::Hello, title: "Welcome to Yield", about: "Your music, without the noise. Set it up in a minute, and see what it can do.", steps: &[], long: 1.0, color: 0xFF7FB4E8 },
     Page { kind: Kind::Language, title: "Which language do you speak?", about: "It changes right away. You can pick another one in Settings, Appearance.", steps: &[], long: 1.0, color: 0xFF8C9BEA },
     Page { kind: Kind::Looks, title: "Make it yours", about: "Pick a look, dark or light, and a color. Dynamic takes its color from whatever is playing.", steps: &[], long: 1.0, color: 0xFFA99BE8 },
@@ -91,6 +92,7 @@ const PAGES: [Page; 13] = [
     Page { kind: Kind::Playlist, title: "Playlists in two clicks", about: "Songs, albums and queue entries all have a menu. Right-click to open it.", steps: &[(0.0, "Right-click a song"), (4.0, "Point at Add to playlist and pick one"), (8.2, "That's it, the song is in there")], long: 13.0, color: 0xFF9ACB9C },
     Page { kind: Kind::Cinema, title: "Lyrics on the big screen", about: "Cinema fills the window with the cover and the words, moving along with the song.", steps: &[(0.0, "Click the cinema button in the player"), (4.4, "The tab at the top opens its settings"), (8.4, "What you change there shows right away"), (11.9, "If a song has a video, it can play behind the words")], long: 17.5, color: 0xFFB59AE0 },
     Page { kind: Kind::Subjects, title: "Settings that make sense", about: "Everything has its place, and there's a search if you can't find it.", steps: &[(0.0, "Pick a subject on the left"), (4.4, "Change something and see it right away"), (8.8, "Try the miniplayer: it floats over your other windows")], long: 14.5, color: 0xFFE0A98F },
+    Page { kind: Kind::Connection, title: "Your way to the music", about: "Most people can just go on: Yield connects like the rest of your PC, with a VPN too. If you use a proxy, for YouTube or for everything, put it in here.", steps: &[], long: 1.0, color: 0xFF8FC7A6 },
     Page { kind: Kind::Bring, title: "Bring your music with you", about: "Paste the share link of a playlist or an album, and it's in your library.", steps: &[], long: 1.0, color: 0xFF7FC4DC },
     Page { kind: Kind::Setup, title: "Or start with my setup", about: "This is how I use Yield. Click it to try it, and click yours to go back.", steps: &[], long: 1.0, color: 0xFFFFC27A },
     Page { kind: Kind::Feedback, title: "Got an idea, or found a bug?", about: "Tell me what's missing, or what doesn't work. It only takes a minute, and it goes straight to me.", steps: &[], long: 1.0, color: 0xFF7ED6A5 },
@@ -376,6 +378,7 @@ fn page(app: &mut App, ui: &mut Ui, tour: &mut Tour, n: usize, come: f32, side: 
         Kind::Looks => looks(app, ui, pg, come, side),
         Kind::Icons => sets(app, ui, pg, come, side),
         Kind::Parts => parts(app, ui, pg, come, side),
+        Kind::Connection => connection(app, ui, pg, come, side),
         Kind::Bring => return bring(app, ui, pg, come, side).then_some(n + 1),
         Kind::Setup => setup(app, ui, tour, pg, come, side),
         Kind::Feedback => feedback(ui, pg, come, side),
@@ -517,15 +520,18 @@ fn title(ui: &mut Ui, pg: &Page, come: f32, side: f32, top: f32) -> f32 {
 
 fn language(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) {
     let p = ui.p;
-    let (cw, ch, gap) = (236.0, 92.0, 14.0);
+    // Four in a row at most, and a shorter row in the middle.
+    const ROW: usize = 4;
+    let (cw, ch, gap) = (206.0, 92.0, 14.0);
     let tall = 78.0 + 34.0 + 2.0 * ch + gap + 14.0 + 48.0;
     let top = ((ui.h - 66.0 - tall) / 2.0).max(52.0);
     let y = title(ui, pg, come, side, top) + 34.0;
-    let x = ui.w / 2.0 - (3.0 * cw + 2.0 * gap) / 2.0;
     let mut pick = None;
-    let hello = ["Hello", "Hallo", "Hola", "Bonjour", "Ciao", "Olá"];
     for (i, (code, name, _)) in LANGUAGES.iter().enumerate() {
-        let b = rect(x + (i % 3) as f32 * (cw + gap), y + (i / 3) as f32 * (ch + gap), cw, ch);
+        let hello = match *code { "de" => "Hallo", "es" => "Hola", "fr" => "Bonjour", "it" => "Ciao", "pt" => "Olá", "ru" => "Привет", _ => "Hello" };
+        let here = (LANGUAGES.len() - i / ROW * ROW).min(ROW) as f32;
+        let x = ui.w / 2.0 - (here * (cw + gap) - gap) / 2.0;
+        let b = rect(x + (i % ROW) as f32 * (cw + gap), y + (i / ROW) as f32 * (ch + gap), cw, ch);
         let k = id(("tour language", i));
         let got = ui.press(k, b);
         let on = ui.glide(k, if app.set.language == *code { 1.0 } else { 0.0 }, 300.0);
@@ -534,7 +540,7 @@ fn language(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) {
             ui.g.push_move(scaled(1.0 + 0.018 * over, b.mid().0, b.mid().1));
             ui.g.fill(b, 18.0, p.text.alpha(0.06 + 0.04 * over + 0.03 * on));
             ui.g.edge(b, 18.0, 1.0 + on, p.text.alpha(0.09).mix(p.text.alpha(0.9), on));
-            ui.g.text(hello[i], rect(b.x + 20.0, b.y + 17.0, b.w - 40.0, 32.0), &Font { display: true, ..Font::new(22.0, 700) }, p.text);
+            ui.g.text(hello, rect(b.x + 20.0, b.y + 17.0, b.w - 40.0, 32.0), &Font { display: true, ..Font::new(22.0, 700) }, p.text);
             ui.g.text(name, rect(b.x + 20.0, b.y + 52.0, b.w - 40.0, 20.0), &Font::new(13.5, 500), p.subtle);
             ui.g.pop_move();
         });
@@ -555,6 +561,14 @@ fn language(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) {
         crate::lang::set(code);
         app.save_settings();
     }
+}
+
+/// How the internet is reached.
+fn connection(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) {
+    let tall = title_high(ui, pg) + 34.0 + 94.0 + 24.0 + 116.0;
+    let top = ((ui.h - 66.0 - tall) / 2.0).max(52.0);
+    let y = title(ui, pg, come, side, top) + 34.0;
+    crate::proxy::cards(app, ui, y, |ui, order, b, f| enter(ui, come, order, side, b, f));
 }
 
 fn looks(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) {
@@ -813,7 +827,7 @@ fn parts(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) {
         hit |= slide(ui, b, "Progress bar", &mut s.bar_line, bar::LINES, "");
         ui.off = off;
         ui.g.pop_layer();
-        hit |= turn(ui, next(&mut left), "The whole bar is the progress bar", &mut s.bar_fills);
+        hit |= turn(ui, next(&mut left), "Use the whole bar as progress bar", &mut s.bar_fills);
         hit |= choose(ui, next(&mut left), "Visualizer", &mut s.home_visual, &[("wave", "Waves"), ("bars", "Bars"), ("dots", "Dots")]);
         hit |= turn(ui, next(&mut left), "Music videos behind Cinema", &mut s.cinema_video);
     });
@@ -1413,7 +1427,7 @@ fn cinema(app: &mut App, ui: &mut Ui, t0: f32) {
         if there > 0.0 {
             ui.g.push_opacity(r, there);
             ui.g.text(t("Cinema"), rect(r.x + 20.0, r.y + 15.0, 180.0, 22.0), &Font::new(15.0, 700), white(1.0));
-            for (i, (words, on)) in [("Large lyrics", large), ("The song's video behind it", span(t0, 11.8, 12.1)), ("Hide the bar when idle", 1.0)].into_iter().enumerate() {
+            for (i, (words, on)) in [("Large lyrics", large), ("Music video background", span(t0, 11.8, 12.1)), ("Hide the bar when idle", 1.0)].into_iter().enumerate() {
                 let y = r.y + 50.0 + 42.0 * i as f32;
                 ui.g.text_mid(t(words), rect(r.x + 20.0, y, r.w - 80.0, 36.0), &Font::new(13.0, 600), white(0.92));
                 switch(ui, r.right() - 56.0, y + 8.0, on, Color::hex(0xFF9FD0FF));
@@ -1470,11 +1484,14 @@ fn subjects(app: &mut App, ui: &mut Ui, t0: f32) {
     let (a, b) = (span(t0, 2.7, 3.1), span(t0, 9.9, 10.3));
     let at = mix(mix(1.0, 3.0, a), 4.0, b);
     ui.g.fill(line(at), 9.0, p.text.alpha(0.12));
+    // (As large as the longest of the names lets them be.)
+    let longest = names.iter().map(|n| ui.g.measure(t(n.1), &Font::new(13.0, 600), 0.0).0).fold(0.0, f32::max);
+    let size = 13.0 * (92.0 / longest.max(1.0)).clamp(0.75, 1.0);
     for (i, (icon, name)) in names.into_iter().enumerate() {
         let r = line(i as f32);
         let lit = (1.0 - (at - i as f32).abs()).clamp(0.0, 1.0);
         ui.g.icon(icon, rect(r.x + 7.0, r.y, 24.0, r.h), 14.0, p.subtle.mix(p.text, lit));
-        ui.g.text_mid(t(name), rect(r.x + 38.0, r.y, r.w - 44.0, r.h), &Font::new(13.0, 600), p.subtle.mix(p.text, lit));
+        ui.g.text_mid(t(name), rect(r.x + 38.0, r.y, r.w - 44.0, r.h), &Font::new(size, 600), p.subtle.mix(p.text, lit));
     }
     let x = page.x + 20.0;
     let w = page.w - 40.0;
@@ -1515,7 +1532,7 @@ fn subjects(app: &mut App, ui: &mut Ui, t0: f32) {
         ui.g.text(t("The small player that floats over your other windows."), rect(x, page.y + 47.0, w, 36.0), &Font::new(12.5, 500).wrap(2), p.subtle);
         let y = page.y + 92.0;
         ui.g.fill(rect(x, y, w, 44.0), 11.0, p.text.alpha(0.05));
-        ui.g.text_mid(t("Lyrics under it"), rect(x + 14.0, y, w - 80.0, 44.0), &Font::new(13.0, 600), p.text);
+        ui.g.text_mid(t("Lyrics below it"), rect(x + 14.0, y, w - 80.0, 44.0), &Font::new(13.0, 600), p.text);
         switch(ui, x + w - 50.0, y + 12.0, span(t0, 12.0, 12.35), tone);
     });
     // The miniplayer itself.

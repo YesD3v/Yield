@@ -54,6 +54,12 @@ pub fn download(t: &Track, stop: &AtomicBool, part: &dyn Fn(f32)) -> Result<()> 
     if t.local_path.is_some() || has(&t.key()) {
         return Ok(());
     }
+    // (Somebody may skip it while it's downloaded: it comes all the same.)
+    let id = YT.video_id(t)?;
+    YT.holding(&id, || fetch(t, stop, part))
+}
+
+fn fetch(t: &Track, stop: &AtomicBool, part: &dyn Fn(f32)) -> Result<()> {
     let b = match YT.audio(t)? {
         Source::Memory(b) => b,
         Source::File(f) => {
@@ -70,7 +76,7 @@ pub fn download(t: &Track, stop: &AtomicBool, part: &dyn Fn(f32)) -> Result<()> 
         }
         match b.failed() {
             // It starts over by itself with the file that's there as a whole.
-            Some(Error::OtherFile) => return download(t, stop, part),
+            Some(Error::OtherFile) => return fetch(t, stop, part),
             Some(e) => return Err(e),
             None => {}
         }

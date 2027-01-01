@@ -4,6 +4,7 @@
   <a href="https://github.com/YesD3v/Yield/releases/latest/download/Yield.exe"><b>Windows</b></a> ·
   <a href="https://github.com/YesD3v/Yield/releases/latest/download/Yield.AppImage"><b>Linux (AppImage)</b></a> ·
   <a href="https://github.com/YesD3v/Yield/releases/latest/download/yield.deb"><b>Debian and Ubuntu (.deb)</b></a> ·
+  <a href="https://github.com/YesD3v/Yield/releases/latest/download/yield.pkg.tar.zst"><b>Arch (.pkg.tar.zst)</b></a> ·
   <a href="https://yesdev.net/yield/">Website</a> ·
   <a href="https://discord.gg/P2DFbPX3Qh">Discord</a>
 </p>
@@ -38,6 +39,13 @@ chmod +x Yield.AppImage && ./Yield.AppImage
 sudo apt install ./yield.deb
 ```
 
+**Arch, CachyOS, EndeavourOS, Manjaro** and others with pacman: this package brings what Yield needs with it. For a new
+version, download and install it again.
+
+```
+sudo pacman -U yield.pkg.tar.zst
+```
+
 ## Building it
 
 With [Rust](https://rustup.rs) and the Visual Studio build tools:
@@ -47,7 +55,7 @@ cargo build --release
 ```
 
 On Linux it's the same command, with these installed first: `gcc g++ pkg-config libfontconfig-dev libfreetype-dev
-libgl-dev libegl-dev`. `packaging/package.sh` makes the AppImage and the .deb out of the built program, and
+libgl-dev libegl-dev`. `packaging/package.sh` makes the AppImage, the .deb and the package for Arch out of the built program, and
 `packaging/notices.py` writes the lists of what Yield is made with.
 
 - `Yield.exe --shot picture.png 1440x900 1 library` draws a screen to a picture, without a window.
@@ -56,7 +64,7 @@ libgl-dev libegl-dev`. `packaging/package.sh` makes the AppImage and the .deb ou
 ## Releasing
 
 Yield updates itself from this repository's releases. Each needs a tag with its version (`v2026.12.19`, or `v2026.12.19.2` for
-a second one that day), the programs as `Yield.exe`, `Yield.AppImage` and `yield.deb`, and its news under a heading that starts with "New in". The program has to
+a second one that day), the programs as `Yield.exe`, `Yield.AppImage`, `yield.deb` and `yield.pkg.tar.zst`, and its news under a heading that starts with "New in". The program has to
 be built with the same version: `version` in Cargo.toml, or `YIELD_VERSION=2026.12.19.2 cargo build --release`.
 
 ## License

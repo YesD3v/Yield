@@ -30,7 +30,7 @@ enum Is {
     Face,
     Paints(usize),
     Names(&'static [&'static str]),
-    Nums(usize, f64, f64),
+    Bands,
 }
 use Is::*;
 
@@ -61,12 +61,14 @@ const ALL: &[(&str, Is)] = &[
     ("/TextLooks/Details/Font", Face), ("/TextLooks/Details/Size", Num(80.0, 125.0)), ("/TextLooks/Details/Weight", Num(50.0, 150.0)), ("/TextLooks/Player/Font", Face), ("/TextLooks/Player/Size", Num(80.0, 125.0)), ("/TextLooks/Player/Weight", Num(50.0, 150.0)),
     ("/TextLooks/Lyrics/Font", Face), ("/TextLooks/Lyrics/Size", Num(80.0, 125.0)), ("/TextLooks/Lyrics/Weight", Num(50.0, 150.0)), ("/TextLooks/Covers/Font", Face), ("/TextLooks/Covers/Size", Num(80.0, 125.0)), ("/TextLooks/Covers/Weight", Num(50.0, 150.0)),
     ("/TextLooks/Mini/Font", Face), ("/TextLooks/Mini/Size", Num(80.0, 125.0)), ("/TextLooks/Mini/Weight", Num(50.0, 150.0)),
+    ("/PlayCircle", Num(55.0, 120.0)), ("/GlassFrost", Num(0.0, 100.0)), ("/GlassDepth", Num(0.0, 100.0)), ("/GlassLight", Num(0.0, 100.0)), ("/GlassDark", Num(0.0, 100.0)), ("/GlassRound", Num(6.0, 28.0)),
+    ("/CoverColor", One(&["most", "vivid", "bright", "deep"])), ("/CoverColorful", Num(0.0, 200.0)), ("/CoverBright", Num(-100.0, 100.0)),
     // the sound
     ("/Speed", Num(0.5, 2.0)), ("/Semitones", Num(-12.0, 12.0)), ("/PitchFollows", Yes), ("/Reverb", Num(0.0, 100.0)), ("/Room", One(&["room", "hall", "space"])), ("/Orbit", Yes), ("/OrbitSeconds", Num(3.0, 30.0)),
-    ("/EqEnabled", Yes), ("/EqGains", Nums(5, -12.0, 12.0)), ("/SameLoudness", Yes), ("/LoudnessLevel", One(&["quiet", "normal", "loud"])), ("/PauseOnUnplug", Yes), ("/PlayOnReplug", Yes),
+    ("/EqEnabled", Yes), ("/EqGains", Bands), ("/Bass", Num(0.0, 100.0)), ("/Scene", One(&["", "water", "wall", "mall", "rain", "concert", "vinyl", "tape", "radio", "lofi", "hollow"])), ("/SceneMuch", Num(10.0, 100.0)), ("/SameLoudness", Yes), ("/LoudnessLevel", One(&["quiet", "normal", "loud"])), ("/PauseOnUnplug", Yes), ("/PlayOnReplug", Yes),
     // lyrics
     ("/SideLyrics/Size", Num(60.0, 160.0)), ("/SideLyrics/Gap", Num(20.0, 300.0)), ("/SideLyrics/Blur", Num(0.0, 200.0)), ("/CinemaLyrics/Size", Num(60.0, 160.0)), ("/CinemaLyrics/Gap", Num(20.0, 300.0)), ("/CinemaLyrics/Blur", Num(0.0, 200.0)),
-    ("/CinemaBarHides", Yes), ("/CinemaBarSeconds", Num(1.0, 15.0)), ("/CinemaCover", Num(50.0, 100.0)), ("/CinemaVideo", Yes), ("/CinemaVideoBlur", Num(0.0, 100.0)), ("/LyricsFirst", One(&["auto", "netease", "lrclib", "youtube"])),
+    ("/CinemaBarHides", Yes), ("/CinemaBarSeconds", Num(1.0, 15.0)), ("/CinemaCover", Num(50.0, 100.0)), ("/CinemaVideo", Yes), ("/CinemaVideoBlur", Num(0.0, 100.0)), ("/CinemaMotion", Yes), ("/LyricsFirst", One(&["auto", "netease", "lrclib", "youtube"])),
     // how it picks music
     ("/Taste/Fresh", Num(0.0, 100.0)), ("/Taste/Depth", Num(0.0, 100.0)), ("/Taste/Reach", One(&["close", "normal", "far"])), ("/Taste/Repeats", One(&["little", "normal", "lots"])), ("/Taste/Pace", One(&["slow", "normal", "quick"])), ("/Taste/MixLength", Whole(15, 100)),
     ("/Taste/NewPicks", One(&["daily", "start", "asked"])), ("/Taste/KeepPlaying", Yes), ("/Taste/FreshShuffle", Yes), ("/Taste/SmartShuffle", Yes), ("/Taste/SmartEvery", Whole(2, 4)),
@@ -106,7 +108,8 @@ impl Is {
                 }
                 Some(json!(out))
             }
-            Nums(count, from, to) => v.as_array().filter(|a| a.len() == *count)?.iter().map(|v| number(v, *from, *to)).collect::<Option<Vec<_>>>().map(Value::from),
+            // (Five from before 2026.12.29, ten since.)
+            Bands => v.as_array().filter(|a| [5, 10].contains(&a.len()))?.iter().map(|v| v.as_f64().filter(|n| n.is_finite())).collect::<Option<Vec<_>>>().map(|g| json!(crate::dsp::widen(&g))),
         }
     }
 }
@@ -141,7 +144,7 @@ pub struct Config {
 
 /// The ones that were saved, the ones kept when another was put on (the newest first), and what the last one that was put
 /// on is called.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Configs {
     saved: Vec<Config>,
@@ -349,6 +352,112 @@ impl Config {
     }
 }
 
+// ---------------------------------------------------------------- for another device of the same person
+
+/// What goes along then besides that: it's nobody else's business, but theirs on every device.
+const OWN: [&str; 24] = [
+    "/Language", "/ThemeId", "/OwnThemes", "/EqOwn", "/AudioQuality", "/Lossless", "/TranslateLyrics", "/TranslateTo", "/NewMusic", "/NewMusicFrom", "/HotList", "/RecentSearches", "/Taste", "/DownloadLyrics", "/ImportCheck",
+    "/DiscordRpc", "/DiscordShowSong", "/DiscordShowCover", "/DiscordShowProgress", "/DiscordShowAlbum", "/DiscordWhilePaused", "/DiscordButtons", "/DiscordStatus", "/DiscordShowArtist",
+];
+
+/// The settings, called as they are in the file: a phone knows most of them, too.
+pub fn to_take(s: &Settings) -> Value {
+    let all = values(s);
+    let mut out = Map::new();
+    for path in ALL.iter().map(|a| a.0).chain(OWN) {
+        if let Some(v) = all.pointer(path) {
+            put(&mut out, path, v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+/// The same as a config, which knows about the icons, the theme and the shortcuts, too.
+pub fn whole(s: &Settings) -> Value {
+    serde_json::to_value(Config::of(s, "")).unwrap_or_default()
+}
+
+/// All of somebody's own icons, and the sets they're in: also the ones that aren't on.
+pub fn icons_of(s: &Settings) -> Value {
+    let mut room = MOST as usize;
+    let files: BTreeMap<&str, File> = s.own_icons.iter().filter_map(|i| {
+        let f = File { name: i.name.clone(), ..read_icon(&i.file)? };
+        room = room.checked_sub(f.svg.len() + f.png.len())?;
+        Some((i.file.as_str(), f))
+    }).collect();
+    json!({ "sets": s.own_icon_sets, "files": files })
+}
+
+/// Puts them next to the ones here.
+fn take_icons(s: &mut Settings, v: &Value) {
+    let files: BTreeMap<String, File> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
+    let here = keep_icons(files.iter().take(1000));
+    for set in v["sets"].as_array().into_iter().flatten().filter_map(|x| serde_json::from_value::<IconSet>(x.clone()).ok()).take(200) {
+        let icons = icon_sets::BUTTONS.iter().map(|(button, _)| {
+            let icon = set.icons.get(*button).map_or("", |i| i);
+            let known = match icon.strip_prefix("own/") {
+                Some(file) => here.get(file).map(|i| format!("own/{}", i.file)),
+                None => icon_sets::known(icon).then(|| icon.to_string()),
+            };
+            (button.to_string(), known.unwrap_or_else(|| format!("yield/{button}")))
+        }).collect();
+        let set = IconSet { icons, name: clean(&set.name), ..set };
+        if !s.own_icon_sets.iter().any(|x| x.id == set.id || (&x.name, &x.icons, x.plain) == (&set.name, &set.icons, set.plain)) {
+            s.own_icon_sets.push(set);
+        }
+    }
+    let new: Vec<OwnIcon> = here.into_values().filter(|f| !s.own_icons.iter().any(|i| i.file == f.file)).collect();
+    s.own_icons.extend(new);
+}
+
+/// Those settings with the ones that came along on. (`config` and `icons` are only there if they come from a PC.)
+pub fn taken(s: &Settings, came: &Value, config: &Value, icons: &Value) -> Settings {
+    let mut s = s.clone();
+    take_icons(&mut s, icons);
+    // What's somebody's own comes first: by then a theme that's on has to be there. A theme or a curve that's only here stays.
+    let own = |mut all: Value, lists: bool| {
+        for path in OWN {
+            let (Some(v), Some(to)) = (came.pointer(path).filter(|v| !v.is_null()), all.pointer_mut(path)) else { continue };
+            if v.is_array() != lists {
+                continue;
+            }
+            let was = to.clone();
+            match (&mut *to, v) {
+                (Value::Array(to), Value::Array(v)) => {
+                    let named = |x: &Value| x.get("Id").or(x.get("Name")).cloned().unwrap_or_else(|| x.clone());
+                    let have: Vec<Value> = to.iter().map(named).collect();
+                    to.extend(v.iter().filter(|x| !have.contains(&named(x))).cloned());
+                }
+                (Value::Object(to), Value::Object(v)) => to.extend(v.clone()),
+                (to, v) => *to = v.clone(),
+            }
+            // (Something odd in one of them doesn't take the others with it.)
+            if serde_json::from_value::<Settings>(all.clone()).is_err() {
+                *all.pointer_mut(path).unwrap() = was;
+            }
+        }
+        all
+    };
+    let mut s = serde_json::from_value(own(values(&s), true)).unwrap_or(s);
+    s.recent_searches.truncate(8);
+    if let Some(c) = Some(config).filter(|c| c.is_object()).and_then(|c| Config::read(&c.to_string(), "")) {
+        s = c.on(&s, &bring(&c));
+    }
+    let mut all = values(&s);
+    for (path, is) in ALL {
+        if let (Some(v), Some(to)) = (came.pointer(path).and_then(|v| is.fit(v)), all.pointer_mut(path)) {
+            *to = v;
+        }
+    }
+    let (theme, all) = (s.theme_id.clone(), own(all, false));
+    let mut new = serde_json::from_value(all).unwrap_or(s);
+    if !new.theme_id.as_ref().is_some_and(|id| id == "dynamic" || crate::settings::THEMES.iter().any(|x| x.0 == *id) || new.own_themes.iter().any(|x| x.id == *id)) {
+        new.theme_id = theme;
+    }
+    new.from_before();
+    new
+}
+
 // ---------------------------------------------------------------- the icons in them
 
 fn read_icon(file: &str) -> Option<File> {
@@ -364,7 +473,11 @@ fn file_name(f: &File) -> Option<String> {
 
 /// Puts a config's icons in the folder with everybody's own. What can't be one is left out.
 fn bring(c: &Config) -> HashMap<String, OwnIcon> {
-    c.icons.iter().take(icon_sets::BUTTONS.len()).filter_map(|(file, f)| {
+    keep_icons(c.icons.iter().take(icon_sets::BUTTONS.len()))
+}
+
+fn keep_icons<'a>(all: impl Iterator<Item = (&'a String, &'a File)>) -> HashMap<String, OwnIcon> {
+    all.filter_map(|(file, f)| {
         let name = file_name(f).filter(|_| f.svg.len() + f.png.len() * 3 / 4 <= ICON)?;
         let svg = !f.svg.is_empty();
         let bytes = if svg { f.svg.clone().into_bytes() } else { hash::from_base64url(&f.png)? };
@@ -422,6 +535,22 @@ impl App {
             app.done(&tf("“{0}” is on", &[&c.title]));
             crate::fonts::say_missing(app);
         });
+    }
+
+    /// The configs somebody saved on another device of theirs, next to the ones here. What's on now is kept, too.
+    pub fn configs_from(&mut self, v: &Value) {
+        self.keep_now(t("Before moving"));
+        self.configs.on = String::new();
+        for c in v["saved"].as_array().into_iter().flatten().filter_map(|c| Config::read(&c.to_string(), "")).take(200) {
+            let kept = bring(&c);
+            let icons = kept.iter().filter_map(|(file, i)| Some((file.clone(), File { name: i.name.clone(), ..read_icon(&i.file)? }))).collect();
+            let mut c = Config { icons, shared: false, ..c };
+            if !self.configs.saved.iter().any(|x| x.title == c.title && x.same(&c)) {
+                c.title = self.configs.free(&c.title);
+                self.configs.saved.push(c);
+            }
+        }
+        self.configs_changed();
     }
 
     /// Keeps the settings as they are under that name, unless they are somewhere already.
@@ -487,7 +616,7 @@ impl App {
         self.configs_changed();
     }
 
-    fn configs_changed(&mut self) {
+    pub fn configs_changed(&mut self) {
         self.config_seen = Default::default();
         store::save(FILE, &self.configs);
     }
@@ -544,7 +673,7 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let p = ui.p;
     let f = Font::new(13.0, 600);
     r.card(ui);
-    r.row(ui, &icons::EDIT, "Your settings now", "Give them a name. Save keeps them here, Export makes a file to share", 0.0);
+    r.row(ui, &icons::EDIT, "Current settings", "Give them a name. Save keeps them here, Export makes a file to share", 0.0);
     let (save, export) = (ui.small_width(t("Save"), false), ui.small_width(t("Export"), false));
     let (x, y, right) = (r.x() + 69.0, r.y() - 2.0, r.x() + r.w() - 21.0);
     let mut name = std::mem::take(&mut app.config_name);
@@ -652,6 +781,7 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::EqCurve;
 
     fn none() -> HashMap<String, OwnIcon> {
         HashMap::new()
@@ -751,6 +881,49 @@ mod tests {
         assert_eq!(Config::picked(&s)["IconSet"], "solid");
     }
 
+    /// A new setting has to be in one of these: it goes along to another device of the same person, or stays.
+    #[test]
+    fn every_setting_goes_along_or_stays() {
+        // What belongs to the device: its windows, speakers, storage, files and way to the internet. And what's only remembered.
+        let stays = ["Volume", "WindowPlace", "WindowMaximized", "OutputDevice", "OutputName", "MiniLeft", "MiniTop", "OfflineMode", "ProxyMode", "Proxy", "ProxyOnlyYoutube", "UpdatesAuto", "SkippedUpdate", "CacheLimitMb", "PagesLimitMb", "CoversLimitMb", "CoversHeldMb",
+            "OwnFonts", "FontsGone", "ToldRunning", "Welcomed", "LastVersion"];
+        // What goes along with the icons, the library and the pictures.
+        let otherwise = ["IconSet", "OwnIconSets", "OwnIcons", "Shortcuts", "SavedCollections", "PinnedLibrary", "LibraryCustom", "MixOwn", "MixImage"];
+        let took = to_take(&Settings::default());
+        for name in values(&Settings::default()).as_object().unwrap().keys() {
+            let lists = [took.get(name).is_some(), stays.contains(&name.as_str()), otherwise.contains(&name.as_str())];
+            assert_eq!(lists.iter().filter(|l| **l).count(), 1, "{name}: {lists:?}");
+        }
+    }
+
+    #[test]
+    fn another_device_gets_all_of_it() {
+        let theme = |id: &str, name: &str, main: &str| ColorTheme { id: id.into(), name: name.into(), main: main.into(), second: "#445566".into(), is_own: true };
+        let curve = |name: &str, n: usize| EqCurve { name: name.into(), gains: vec![1.0; n] };
+        let set = |id: &str, name: &str, of: &str| IconSet { id: id.into(), name: name.into(), icons: icon_sets::BUTTONS.iter().map(|b| (b.0.to_string(), if b.0 == "Home" { "yield/heart".into() } else { format!("{of}/{}", b.0) })).collect(), plain: false };
+        let a = Settings {
+            look: "glass".into(), bar_size: 120.0, language: "fr".into(), lossless: true, discord_rpc: false, volume: 0.31, proxy: "socks5://me:secret@home".into(), output_name: Some("My headphones".into()),
+            own_themes: vec![theme("7", "Dusk", "#112233")], theme_id: Some("7".into()), eq_own: vec![curve("Mine", 5)], recent_searches: vec!["kanye".into()],
+            own_icon_sets: vec![set("1", "Off", "pixels"), set("2", "On", "solid")], icon_set: "2".into(), hot_list: Some("de".into()), ..Default::default()
+        };
+        let sent = [to_take(&a), whole(&a), icons_of(&a)];
+        assert!(!json!(sent).to_string().contains("secret") && !json!(sent).to_string().contains("headphones"));
+        let b = Settings { bar_size: 90.0, volume: 0.5, own_themes: vec![theme("8", "Dawn", "#998877")], theme_id: Some("8".into()), eq_own: vec![curve("Here", 10)], recent_searches: vec!["mbdtf".into()], proxy: "http://b".into(), ..Default::default() };
+        let got = taken(&b, &sent[0], &sent[1], &sent[2]);
+        assert_eq!((got.look.as_str(), got.bar_size, got.language.as_str(), got.lossless, got.discord_rpc, got.hot_list.as_deref()), ("glass", 120.0, "fr", true, false, Some("de")));
+        // What's the device's own stays, and so does everything that was only here.
+        assert_eq!((got.volume, got.proxy.as_str(), got.output_name.as_deref()), (0.5, "http://b", None));
+        let names = |s: &Settings| s.own_themes.iter().map(|x| x.name.clone()).chain(s.eq_own.iter().map(|c| format!("{} {}", c.name, c.gains.len()))).chain(s.own_icon_sets.iter().map(|x| x.name.clone())).collect::<Vec<_>>().join(", ");
+        assert_eq!((names(&got).as_str(), got.theme_id.as_deref(), got.icon_set.as_str()), ("Dawn, Dusk, Here 10, Mine 10, Off, On", Some("7"), "2"));
+        assert_eq!(got.recent_searches, ["mbdtf", "kanye"]);
+        // The same again changes nothing.
+        let again = taken(&got, &sent[0], &sent[1], &sent[2]);
+        assert_eq!(values(&again), values(&got));
+        // From a phone, which only knows some of them: the others stay as they are. And nonsense stays out.
+        let got = taken(&b, &json!({ "Look": "glass", "BarSize": "wide", "Language": 7, "ThemeId": "nobody's", "Taste": { "Fresh": 61.0 }, "OwnThemes": [7], "Volume": 1.0 }), &Value::Null, &Value::Null);
+        assert_eq!((got.look.as_str(), got.bar_size, got.language == b.language, got.theme_id.as_deref(), got.taste.fresh, got.own_themes.len(), got.volume), ("glass", 90.0, true, Some("8"), 61.0, 1, 0.5));
+    }
+
     #[test]
     fn nonsense_does_no_harm() {
         for bad in ["", "{}", "[]", "7", "\"Look\"", "{\"title\":\"x\"}", "{\"settings\":{}}", "{\"settings\":{\"Volume\":1}}", "{\"settings\":[{\"Look\":\"glass\"}]}", "not json", "{\"Look\":\"neither\"}"] {
@@ -760,7 +933,7 @@ mod tests {
         let c = Config::read(r##"{"title":["x"],"settings":{"Look":"glass","BarSize":1e300,"BarLine":-5,"SidebarWidth":"wide","MiniLyricLines":3.6,"EqGains":[99,0,0,0,-99],"LogoColors":["#GGGGGG"],"LogoColor":"dynamic1#12345","SidebarHidden":["Home","Home","Moon",4],"SideLyrics":7,"Taste":null,"Volume":1,"MixImage":"//server/share/x.png","OutputDevice":"x","DiscordRpc":true,"Shortcuts":{"play":{"Keys":"Ctrl+P"},"format c:":{"Keys":"A"},"next":{"Keys":"what"}}}}"##, " My \u{0007}file ").unwrap();
         assert_eq!(c.title, "My file");
         let s = c.on(&Settings { discord_rpc: false, volume: 0.2, ..Default::default() }, &none());
-        assert_eq!((s.bar_size, s.bar_line, s.sidebar_width, s.mini_lyric_lines, s.eq_gains.clone()), (150.0, 2.0, 72.0, 4, vec![12.0, 0.0, 0.0, 0.0, -12.0]));
+        assert_eq!((s.bar_size, s.bar_line, s.sidebar_width, s.mini_lyric_lines, s.eq_gains.clone()), (150.0, 2.0, 72.0, 4, crate::dsp::widen(&[99.0, 0.0, 0.0, 0.0, -99.0]).to_vec()));
         assert_eq!((s.logo_colors.len(), s.logo_color.as_str(), s.sidebar_hidden.clone(), s.side_lyrics.size), (0, "", vec!["Home".to_string()], 100.0));
         assert_eq!((s.volume, s.mix_image, s.output_device, s.discord_rpc, s.shortcuts.keys().cloned().collect::<Vec<_>>()), (0.2, None, None, false, vec!["play".to_string()]));
         // Somebody's whole settings do as well.

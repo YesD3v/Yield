@@ -8,6 +8,7 @@
 mod text;
 
 use crate::icons::{Icon, Part};
+use crate::space::Seen;
 use skia_safe::canvas::SaveLayerRec;
 use skia_safe::gpu::{self, Budgeted, DirectContext, Mipmapped};
 use skia_safe::gradient::{Colors, Gradient, Interpolation, shaders};
@@ -495,6 +496,19 @@ impl Gfx {
         }
     }
 
+    /// The same, this thick.
+    pub fn edge_fade_of(&self, r: Rect, radius: f32, width: f32, stops: &[(f32, Color)]) {
+        self.edge_across(r, radius, width, (0.0, r.y), (0.0, r.bottom()), stops);
+    }
+
+    /// An edge whose light goes from one point to another.
+    pub fn edge_across(&self, r: Rect, radius: f32, width: f32, from: (f32, f32), to: (f32, f32), stops: &[(f32, Color)]) {
+        if let Some(mut p) = self.gradient(from, to, stops) {
+            p.set_style(PaintStyle::Stroke).set_stroke_width(width);
+            self.canvas().draw_rrect(rounded(r.inset(width / 2.0), radius - width / 2.0), &p);
+        }
+    }
+
     /// Takes away what's outside of rounded corners.
     #[cfg_attr(windows, allow(dead_code))]
     pub fn round_off(&self, r: Rect, radius: f32) {
@@ -671,6 +685,22 @@ impl Gfx {
         self.picture(&img.image, m, opacity, |c, p| { if radius > 0.0 { c.draw_rrect(rounded(r, radius), p) } else { c.draw_rect(area(&r), p) }; });
     }
 
+    /// Fills a rounded shape with what a picture has there when it's spread over `over`.
+    pub fn image_at(&self, img: &Image, r: Rect, radius: f32, over: Rect, opacity: f32) {
+        let m = Matrix3x2 { m11: over.w / img.w, m12: 0.0, m21: 0.0, m22: over.h / img.h, m31: over.x, m32: over.y };
+        self.picture(&img.image, m, opacity, |c, p| { if radius > 0.0 { c.draw_rrect(rounded(r, radius), p) } else { c.draw_rect(area(&r), p) }; });
+    }
+
+    /// The same along an outline, in a line this wide.
+    pub fn image_along(&self, img: &Image, o: &Outline, width: f32, over: Rect, opacity: f32) {
+        let m = Matrix3x2 { m11: over.w / img.w, m12: 0.0, m21: 0.0, m22: over.h / img.h, m31: over.x, m32: over.y };
+        self.picture(&img.image, m, opacity, |c, p| {
+            let mut p = p.clone();
+            p.set_style(PaintStyle::Stroke).set_stroke_width(width);
+            c.draw_path(&o.0, &p);
+        });
+    }
+
     /// Fills all of `r` with a picture, cut to fit, and as soft as `sigma` (in points of the window). `bars` is how much of
     /// its height is left out, at the top and at the bottom.
     pub fn image_blurred(&mut self, img: &Image, r: Rect, bars: f32, sigma: f32, opacity: f32) {
@@ -691,6 +721,16 @@ impl Gfx {
     /// Stretched over everything, as smooth as can be (a tiny picture, as a background).
     pub fn image_smooth(&self, img: &Image, r: Rect, opacity: f32) {
         self.canvas().draw_image_rect_with_sampling_options(&img.image, None, area(&r), CubicResampler::mitchell(), &paint(Color::rgb(0.0, 0.0, 0.0).alpha(opacity)));
+    }
+
+    /// A tiny picture that hangs in space. (A soft one has nothing on it that would need more care.)
+    pub fn image_in_space(&self, img: &Image, seen: &Seen, soft: bool, opacity: f32) {
+        let (c, m, w, h) = (self.canvas(), &seen.0, img.w, img.h);
+        let how: SamplingOptions = if soft { SMOOTH } else { CubicResampler::mitchell().into() };
+        c.save();
+        c.concat(&sk::Matrix::new_all(m[0] / w, m[1] / h, m[2], m[3] / w, m[4] / h, m[5], m[6] / w, m[7] / h, m[8]));
+        c.draw_image_with_sampling_options(&img.image, (0.0, 0.0), how, Some(&paint(Color::rgb(0.0, 0.0, 0.0).alpha(opacity))));
+        c.restore();
     }
 
     // ---------------------------------------------------------------- words
@@ -810,13 +850,15 @@ impl Gfx {
 
     /// A sung word: lit up to `part` of it (0..1), with a soft edge.
     pub fn text_swept(&mut self, text: &str, x: f32, y: f32, f: &Font, dim: Color, lit: Color, part: f32) {
-        let l = self.lay(text, f, 0.0);
+        let back = rtl(text) == Some(true);
+        let l = self.lay(if back { text.trim_end() } else { text }, f, 0.0);
         if part <= 0.0 || part >= 1.0 {
             self.write(&l, x, y, &paint(if part <= 0.0 { dim } else { lit }));
             return;
         }
         let soft = (f.size * 0.55).min(l.w.max(8.0));
-        let edge = x - soft + (l.w + soft) * part;
+        // (It goes the way the word is read.)
+        let (edge, soft) = if back { (x + l.w + soft - (l.w + soft) * part, -soft) } else { (x - soft + (l.w + soft) * part, soft) };
         if let Some(p) = self.gradient((edge, 0.0), (edge + soft, 0.0), &[(0.0, lit), (1.0, dim)]) {
             self.write(&l, x, y, &p);
         }
@@ -863,6 +905,14 @@ impl Gfx {
     pub fn edge_outline(&self, o: &Outline, top: f32, bottom: f32, stops: &[(f32, Color)]) {
         if let Some(mut p) = self.gradient((0.0, top), (0.0, bottom), stops).filter(|_| !stops.is_empty()) {
             p.set_style(PaintStyle::Stroke).set_stroke_width(1.0);
+            self.canvas().draw_path(&o.0, &p);
+        }
+    }
+
+    /// The same, this wide.
+    pub fn edge_outline_of(&self, o: &Outline, top: f32, bottom: f32, width: f32, stops: &[(f32, Color)]) {
+        if let Some(mut p) = self.gradient((0.0, top), (0.0, bottom), stops).filter(|_| !stops.is_empty()) {
+            p.set_style(PaintStyle::Stroke).set_stroke_width(width);
             self.canvas().draw_path(&o.0, &p);
         }
     }

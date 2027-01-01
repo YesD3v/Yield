@@ -3,6 +3,7 @@
 
 //! Web requests, through Windows' own TLS (on Linux rustls). Everything here blocks: it runs on worker threads.
 
+use crate::proxy::Way;
 use serde_json::Value;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,20 +26,40 @@ pub enum Error {
     Other(String),
 }
 
+/// Why there's nothing to show, although there may well be something.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Silent {
+    /// Too much was asked from this connection: YouTube turns it away for a while.
+    Limited,
+    /// Nobody answered.
+    Down,
+}
+
 impl Error {
+    pub fn silent(&self) -> Silent {
+        if matches!(self, Error::Refused(_) | Error::Status(403 | 429)) { Silent::Limited } else { Silent::Down }
+    }
+
     /// The reason in a few plain words, when there's one worth saying.
     pub fn plain(&self) -> Option<&'static str> {
         Some(match self {
+            Error::Refused(_) if self.wants_sign_in() => "YouTube wants a sign-in from this connection",
             Error::Refused(_) => "YouTube is refusing right now. Try again in a few minutes, or without a VPN",
             Error::Status(403) => "the server refused, try again in a few minutes",
             Error::Status(429) => "too many requests, try again in a minute",
             Error::Status(404 | 410) => "it isn't there any more",
+            Error::Down(_) if crate::proxy::is_own() => "nothing came back through the proxy",
             Error::Down(_) | Error::Status(_) => "the server didn't answer",
             Error::Other(s) if s.contains("os error 2)") || s.contains("isn't there any more") => "the file is gone",
             Error::Other(s) if s.contains(if cfg!(windows) { "os error 5)" } else { "os error 13)" }) => crate::lang::here("Windows didn't allow it", "the system didn't allow it"),
             Error::Other(s) if s.contains("os error") => "the file is in use or the disk is full",
             _ => return None,
         })
+    }
+
+    /// YouTube takes this connection for one it doesn't trust, and wants to know who's asking.
+    pub fn wants_sign_in(&self) -> bool {
+        matches!(self, Error::Refused(s) if s.contains(crate::lookup::SIGN_IN))
     }
 
     /// YouTube said no to this step.
@@ -92,48 +113,69 @@ fn tls() -> TlsConfig {
 }
 
 /// No cookies: YouTube hands the same visitor back to whoever returns its cookie.
-pub static AGENT: Lines = Lines(Mutex::new(None), AtomicBool::new(false));
+pub static AGENT: Lines = Lines(Mutex::new(Vec::new()), AtomicBool::new(false));
 
-/// The connections to the internet, and when one was last used. They're shared, so the next request goes out at once.
+struct Line {
+    /// The proxy it goes through (see proxy.rs).
+    way: Option<Way>,
+    agent: ureq::Agent,
+    used: Instant,
+}
+
+/// The connections to the internet, and when they were last used. They're shared, so the next request goes out at once.
 /// Whether they're only over IPv4 comes last.
-pub struct Lines(Mutex<Option<(ureq::Agent, Instant)>>, AtomicBool);
+pub struct Lines(Mutex<Vec<Line>>, AtomicBool);
 
 impl Lines {
-    fn now(&self) -> ureq::Agent {
+    fn now(&self, url: &str) -> ureq::Agent {
+        let way = crate::proxy::way_for(url);
         let mut l = self.0.lock().unwrap();
-        let (agent, used) = l.get_or_insert_with(|| (lines(self.1.load(Ordering::Relaxed)), Instant::now()));
-        *used = Instant::now();
-        agent.clone()
+        if let Some(l) = l.iter_mut().find(|l| l.way == way) {
+            l.used = Instant::now();
+            return l.agent.clone();
+        }
+        let agent = agent(self.1.load(Ordering::Relaxed), way.as_ref());
+        l.push(Line { way, agent: agent.clone(), used: Instant::now() });
+        agent
     }
 
     pub fn get(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
-        self.now().get(url)
+        self.now(url).get(url)
     }
 
     pub fn post(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
-        self.now().post(url)
+        self.now(url).post(url)
     }
 
     /// Only IPv4 from now on, or whatever there is again. (What's under way goes on as it is.)
     pub fn only_four(&self, on: bool) {
         if self.1.swap(on, Ordering::Relaxed) != on {
-            let old = self.0.lock().unwrap().take();
-            drop(old);
+            self.forget();
         }
     }
 
-    /// Nothing was asked for in a while: what's still open is closed. (What's under way holds on to its own.)
+    /// The next request opens a new connection. (What's under way holds on to its own.)
+    pub fn forget(&self) {
+        let old = std::mem::take(&mut *self.0.lock().unwrap());
+        drop(old); // (nobody has to wait while they close)
+    }
+
+    /// Nothing was asked for in a while: what's still open is closed.
     pub fn rest(&self) {
         let mut l = self.0.lock().unwrap();
-        let old = if l.as_ref().is_some_and(|(_, used)| used.elapsed() > Duration::from_secs(25)) { l.take() } else { None };
-        drop(l); // (nobody has to wait while they close)
+        let old: Vec<Line> = l.extract_if(.., |l| l.used.elapsed() > Duration::from_secs(25)).collect();
+        if l.is_empty() {
+            *l = Vec::new();
+        }
+        drop(l);
         drop(old);
     }
 }
 
-fn lines(only_four: bool) -> ureq::Agent {
+pub fn agent(only_four: bool, way: Option<&Way>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .tls_config(tls())
+        .proxy(way.and_then(Way::made))
         .ip_family(if only_four { IpFamily::Ipv4Only } else { IpFamily::Any })
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -146,6 +188,14 @@ fn lines(only_four: bool) -> ureq::Agent {
         .max_idle_connections_per_host(4)
         .build()
         .new_agent()
+}
+
+/// Asks YouTube for a sign of life through a proxy. Returns how many milliseconds it took.
+pub fn through(way: &Way) -> Result<f64> {
+    allowed()?;
+    let since = Instant::now();
+    agent(false, Some(way)).get("https://www.youtube.com/generate_204").header("User-Agent", BROWSER).config().timeout_global(Some(Duration::from_secs(12))).build().call()?;
+    Ok(since.elapsed().as_secs_f64() * 1000.0)
 }
 
 fn read_all(mut resp: ureq::http::Response<ureq::Body>, limit: u64) -> Result<Vec<u8>> {
@@ -211,6 +261,17 @@ pub fn get_bytes(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>> {
 
 pub fn get_text(url: &str, headers: &[(&str, &str)]) -> Result<String> {
     Ok(String::from_utf8_lossy(&get_bytes(url, headers)?).into_owned())
+}
+
+/// Where a link ends up after all it was sent on to, what the server said there, and that page.
+pub fn follow(url: &str) -> Result<(String, u16, String)> {
+    use ureq::ResponseExt;
+    allowed()?;
+    let mut resp = AGENT.get(url).header("User-Agent", BROWSER).call()?;
+    let (at, status) = (resp.get_uri().to_string(), resp.status().as_u16());
+    let mut page = Vec::new();
+    resp.body_mut().as_reader().take(16 << 20).read_to_end(&mut page)?;
+    Ok((at, status, String::from_utf8_lossy(&page).into_owned()))
 }
 
 pub fn get_json(url: &str, headers: &[(&str, &str)]) -> Result<Value> {
@@ -301,7 +362,9 @@ pub fn watch(said: fn(bool)) {
     *DOUBT.lock().unwrap() = Some(send.clone());
     std::thread::spawn(move || {
         link::tell(send);
-        let test = std::env::var_os("YIELD_OFFSCREEN").is_some();
+        // (A test that pulls the plug wants it noticed at once. One that measures, YIELD_OFFSCREEN=calm, wants nothing that
+        // isn't there otherwise: asking four times a second was most of what Yield did while it had nothing to do.)
+        let test = std::env::var_os("YIELD_OFFSCREEN").is_some_and(|v| v != "calm");
         let (mut was, mut try_it) = (None, false);
         loop {
             // The system knows when there's no network. When it says there's only a local one it may be wrong (with a VPN,
@@ -473,6 +536,16 @@ pub fn find<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn turned_away_is_not_the_same_as_no_answer() {
+        for e in [Error::Refused("Vision".into()), Error::Status(403), Error::Status(429)] {
+            assert_eq!(e.silent(), Silent::Limited);
+        }
+        for e in [Error::Down("no route".into()), Error::Status(500), Error::Other("expected value at line 1".into())] {
+            assert_eq!(e.silent(), Silent::Down);
+        }
+    }
 
     #[test]
     fn a_403_goes_around() {

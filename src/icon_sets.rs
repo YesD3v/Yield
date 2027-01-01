@@ -399,7 +399,7 @@ pub fn draw_now(app: &mut App, ui: &mut Ui, look: Look, r: Rect, size: f32, c: C
             let full = app.set.own_icons.iter().any(|i| i.file == file && i.full);
             let path = folder().join(file).to_string_lossy().into_owned();
             // (Asked for a little larger than it's drawn, so it stays sharp.)
-            let Some((img, shown)) = app.images.get(&ui.g, &path, size * 2.0, ui.now) else { return };
+            let Some((img, shown)) = app.images.get(&ui.g, &path, size * 2.0) else { return };
             ui.busy |= shown < 1.0;
             let side = size * 1.25;
             if full {

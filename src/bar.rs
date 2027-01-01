@@ -3,13 +3,13 @@
 
 //! The player bar at the bottom, in the size and with the line people gave it, and the page in Settings where that's set.
 
-use crate::app::{App, Overlay, Repeat, Settings};
+use crate::app::{App, Overlay, Settings};
 use crate::gfx::*;
 use crate::icon_sets::{self, IconLook, Inks, Look, round_button};
 use crate::icons;
 use crate::lang::t;
 use crate::model::clock;
-use crate::screens::{heart_now, play_button, seek_line_of, song_cover, volume};
+use crate::screens::{CIRCLES, circle, heart_now, play_button, seek_line_of, song_cover, volume};
 use crate::settings::Rows;
 use crate::ui::{Cursor, Scroll, Ui, id};
 
@@ -74,6 +74,15 @@ impl Keys {
     }
 }
 
+/// A round button whose sign moves by itself (see `turns`). Its color goes over to the accent's when it's on.
+pub fn turning(ui: &mut Ui, i: crate::ui::Id, r: Rect, tip: &str, on: bool, draw: impl FnOnce(&mut Ui, crate::ui::Id, Color)) -> bool {
+    let lit = ui.glide(i ^ 0x2A, if on { 1.0 } else { 0.0 }, 300.0);
+    ui.button_with(i, r, tip, r.h / 2.0, |ui, h| {
+        let p = ui.p;
+        draw(ui, i ^ 0x1C0, p.subtle.mix(p.text, h).mix(p.accent, lit));
+    })
+}
+
 /// Shuffle, back, play, on and repeat, around `x`.
 pub fn transport(app: &mut App, ui: &mut Ui, (x, y): (f32, f32), k: &Keys, key: &str) {
     let p = ui.p;
@@ -82,12 +91,9 @@ pub fn transport(app: &mut App, ui: &mut Ui, (x, y): (f32, f32), k: &Keys, key: 
     let b = at(x - two, k.small);
     let (small, step) = ((k.icon, k.thick), (k.step_icon, k.thick));
     ui.slide(id((key, "transport")), (x, y), p.hover, true);
-    if round_button(ui, id((key, "shuffle")), &icons::SHUFFLE, b, small, t(if app.smart { "Smart shuffle: songs like these are mixed in. Click to stop shuffling" } else if app.shuffle && app.set.taste.smart_shuffle { "Shuffle is on. Click again for smart shuffle, which mixes in songs like these" } else { "Shuffle (songs you haven't heard lately come first)" }), app.shuffle) {
+    let (on, smart) = (app.shuffle, app.smart);
+    if turning(ui, id((key, "shuffle")), b, t(if app.smart { "Smart shuffle: songs like these are mixed in. Click to stop shuffling" } else if app.shuffle && app.set.taste.smart_shuffle { "Shuffle is on. Click again for smart shuffle, which mixes in songs like these" } else { "Shuffle (songs you haven't heard lately come first)" }), app.shuffle, |ui, i, c| crate::turns::shuffle(ui, i, b, small, (on, smart), c)) {
         app.toggle_shuffle();
-    }
-    if app.smart {
-        let s = if k.bright { 1.0 } else { k.small / 36.0 };
-        ui.g.icon(&icons::SPARKLE, rect(b.right() - 12.0 * s, b.y + 4.0 * s, 8.0 * s, 8.0 * s), 6.4 * s, p.accent);
     }
     let jump = |ui: &mut Ui, i: u64, icon: &icons::Icon, cx: f32, tip: &str| {
         if k.bright { ui.icon_button_in(i, icon, at(cx, k.step), k.step_icon, tip, p.text, k.step / 2.0) } else { round_button(ui, i, icon, at(cx, k.step), step, tip, false) }
@@ -99,8 +105,8 @@ pub fn transport(app: &mut App, ui: &mut Ui, (x, y): (f32, f32), k: &Keys, key: 
     if jump(ui, id((key, "on")), &icons::NEXT, x + one, t("Next")) {
         app.skip(true);
     }
-    let icon = if app.repeat == Repeat::One { &icons::REPEAT_ONE } else { &icons::REPEAT };
-    if round_button(ui, id((key, "repeat")), icon, at(x + two, k.small), small, t("Repeat"), app.repeat != Repeat::Off) {
+    let (b, how) = (at(x + two, k.small), app.repeat as u8);
+    if turning(ui, id((key, "repeat")), b, t("Repeat"), how > 0, |ui, i, c| crate::turns::repeat(ui, i, b, small, how, c)) {
         app.cycle_repeat();
     }
     ui.slide_end();
@@ -180,7 +186,8 @@ pub fn still(app: &mut App, ui: &mut Ui, r: Rect, (title, who, before, cover): (
     for (x, icon, size) in [(-two, &icons::SHUFFLE, keys.icon), (-one, &icons::PREVIOUS, keys.step_icon), (one, &icons::NEXT, keys.step_icon), (two, &icons::REPEAT, keys.icon)] {
         icon_sets::yields(ui, icon, rect(cx + x - 20.0, y - 20.0, 40.0, 40.0), size, p.subtle, 0.0, keys.thick);
     }
-    ui.g.circle(cx, y, keys.big / 2.0, p.play);
+    let part = ui.glide(id("still play"), circle(&app.set), 160.0);
+    ui.g.circle(cx, y, keys.big / 2.0 * part, p.play);
     ui.g.icon(&icons::PAUSE, rect(cx - 20.0, y - 20.0, 40.0, 40.0), keys.play, p.on_accent);
     if !whole {
         let b = rect(cx - w / 2.0, y + keys.big / 2.0 + gap + line / 2.0 - thick / 2.0, w, thick);
@@ -229,6 +236,10 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
         let x = c.right() + 14.0 * k;
         let room = (left - 120.0 * k).min(260.0 * k);
         let (mark, ai) = ui.marks(&s);
+        // (Only while that's wanted, and only when it's true.)
+        let whole = crate::local::lossless(&s);
+        let plain = mark;
+        let mark = mark + if whole.is_some() { crate::ui::LOSSLESS + 6.0 } else { 0.0 };
         // A new song's words come in from the side.
         let key = id(("bar words", s.key()));
         let fresh = ui.glide(id("bar song"), (key % 9973) as f32, 1.0) != (key % 9973) as f32;
@@ -248,8 +259,12 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
         if got.clicked {
             app.open_album(&s);
         }
-        if mark > 0.0 {
+        if plain > 0.0 {
             ui.draw_marks(&s, ai, tb.x + tw + 6.0, tb.y + line / 2.0 - 6.5);
+        }
+        if let Some(w) = whole {
+            let own = crate::sound::changed(&app.set) || app.set.fx().eq_works() || app.set.bass > 0.0;
+            ui.lossless_mark(tb.x + tw + plain + 6.0, tb.y + line / 2.0 - 6.5, &s.key(), &w.words(), own);
         }
         // Everyone on it, with their photos.
         let aw = crate::artists::line(app, ui, "bar", &s, rect(x + 14.0 * v, mid + 2.0 * words, room, line), 12.0 * words, 1.0 - v);
@@ -370,20 +385,21 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let mut hit = false;
     r.card(ui);
     hit |= r.slide(ui, &icons::FULL_SCREEN, "Bar size", "Everything in it grows and shrinks along", &mut s.bar_size, SIZES, |v| format!("{v:.0}%"));
-    hit |= r.switch(ui, &icons::TASKBAR, "The whole bar is the progress bar", "Double-click it to skip to a moment. Hold the second click to drag it there", &mut s.bar_fills);
+    hit |= r.switch(ui, &icons::TASKBAR, "Use the whole bar as progress bar", "Double-click it to skip to a moment. Hold the second click to drag it there", &mut s.bar_fills);
+    hit |= r.slide(ui, &icons::PLAY, "Play button circle", "How large the circle behind the play icon is", &mut s.play_circle, CIRCLES, |v| format!("{v:.0}%"));
     let lined = !s.bar_fills;
     hit |= r.only(ui, lined).slide(ui, &icons::EQUALIZER, "Progress bar thickness", "", &mut s.bar_line, LINES, |v| format!("{v:.0}"));
 
     r.card(ui);
-    if r.button(ui, &icons::GRID, "Its buttons", "How big and how thick they are is set on the page Icons", (None, "Open")) {
+    if r.button(ui, &icons::GRID, "Player buttons", "How big and how thick they are is set on the page Icons", (None, "Open")) {
         app.settings_page = "icons".into();
     }
 
     r.card(ui);
     let came = Settings::default();
-    let changed = (s.bar_size, s.bar_line, s.bar_fills) != (came.bar_size, came.bar_line, came.bar_fills);
-    if r.only(ui, changed).sure(ui, &icons::UNDO, "Start over", "Everything here goes back to how it came", (Some(&icons::UNDO), "Reset"), "Sure?") {
-        (s.bar_size, s.bar_line, s.bar_fills) = (came.bar_size, came.bar_line, came.bar_fills);
+    let changed = (s.bar_size, s.bar_line, s.bar_fills, s.play_circle) != (came.bar_size, came.bar_line, came.bar_fills, came.play_circle);
+    if r.only(ui, changed).sure(ui, &icons::UNDO, "Reset to default", "Everything here goes back to how it came", (Some(&icons::UNDO), "Reset"), "Sure?") {
+        (s.bar_size, s.bar_line, s.bar_fills, s.play_circle) = (came.bar_size, came.bar_line, came.bar_fills, came.play_circle);
         hit = true;
     }
     if hit {

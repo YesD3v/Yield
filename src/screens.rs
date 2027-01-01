@@ -4,7 +4,9 @@
 //! What the window shows: the background, the sidebar, the pages, the player bar.
 
 use crate::app::{App, Item, Overlay, Tone, View, WindowAction};
+use crate::app::Settings;
 use crate::gfx::*;
+use crate::glass::{self, Shape};
 use crate::icon_sets::{self, Inks};
 use crate::icons::{self, Icon};
 use crate::lang::{t, tf};
@@ -24,8 +26,38 @@ const TILE_H: f32 = 231.0;
 struct Back {
     url: String,
     image: Image,
+    /// Only made once it turns.
+    turning: Option<Turning>,
     colors: [Color; 3],
     since: f64,
+}
+
+/// The same picture in stronger colors, and once more, soft and without a border; and how bright they are.
+struct Turning {
+    large: (Pixels, Image),
+    soft: (Pixels, Image),
+    light: f32,
+}
+
+impl Turning {
+    fn of(g: &Gfx, blur: &Pixels) -> Option<Turning> {
+        let (large, light) = crate::space::lively(blur);
+        let soft = crate::space::soften(&large);
+        let (a, b) = (g.upload(&large)?, g.upload(&soft)?);
+        Some(Turning { large: (large, a), soft: (soft, b), light })
+    }
+}
+
+impl Back {
+    /// How much darker it has to be while it turns.
+    fn veil(&self) -> f32 {
+        self.turning.as_ref().map_or(0.0, |t| crate::space::veil(t.light))
+    }
+
+    /// The cover it's from. (Other colors taken from it make it another background.)
+    fn cover(&self) -> &str {
+        self.url.split(' ').next().unwrap_or_default()
+    }
 }
 
 /// Halftone's light behind a page. It's see-through, so one laid over another would be too bright until the lower one goes:
@@ -133,7 +165,7 @@ pub fn cover(app: &mut App, ui: &mut Ui, url: Option<&str>, r: Rect, radius: f32
     if let Some(own) = url.filter(|u| u.starts_with("wave:")) {
         return crate::presets::cover(app, ui, own, r, radius);
     }
-    let found = url.and_then(|u| app.images.get(&ui.g, u, r.w.max(r.h), ui.now));
+    let found = url.and_then(|u| app.images.get(&ui.g, u, r.w.max(r.h)));
     let shown = found.as_ref().map_or(0.0, |f| f.1);
     if shown < 1.0 {
         ui.note(r, radius, r.h * 0.34);
@@ -150,7 +182,7 @@ pub fn cover(app: &mut App, ui: &mut Ui, url: Option<&str>, r: Rect, radius: f32
 pub fn cover_there(app: &mut App, ui: &Ui, url: Option<&str>, r: Rect) -> f32 {
     match url {
         Some(u) if u.starts_with("wave:") => 1.0,
-        Some(u) => app.images.get(&ui.g, u, r.w.max(r.h), ui.now).map_or(0.0, |i| i.1),
+        Some(u) => app.images.get(&ui.g, u, r.w.max(r.h)).map_or(0.0, |i| i.1),
         None => 0.0,
     }
 }
@@ -184,6 +216,8 @@ pub fn draw(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     (ui.cover, ui.three) = ([a, b], [c, d, e]);
     ui.p = palette(halftone, light, accent);
     ui.dark = palette(halftone, false, if light { dark_want } else { accent });
+    ui.glass.set = (!halftone).then(|| crate::glass::Set::of(&app.set));
+    look::take(&app.set.cover_color, app.set.cover_colorful, app.set.cover_bright);
     let white = Color::rgb(1.0, 1.0, 1.0);
     ui.tint = if halftone {
         ui.p.floor.mix(accent, if light { 0.10 } else { 0.14 })
@@ -226,7 +260,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, st: &mut Stage) {
             ui.wall(rect(0.0, 0.0, ui.w, ui.h));
         }
         let p = ui.p;
-        ui.p = ui.dark;
+        ui.p = in_cinema(app, ui);
         ui.g.push_opacity(rect(0.0, 0.0, ui.w, ui.h), cinema);
         ui.g.push_move(scaled(1.0 + if app.cinema { 0.04 } else { 0.03 } * (1.0 - cinema), ui.w / 2.0, ui.h / 2.0));
         if cinema < 1.0 {
@@ -246,7 +280,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     }
     if cinema > 0.0 {
         let (p, mouse) = (ui.p, ui.mouse);
-        ui.p = ui.dark;
+        ui.p = in_cinema(app, ui);
         if app.overlay != Overlay::None || app.menu.is_some() {
             ui.mouse = (-1.0, -1.0);
         }
@@ -255,6 +289,15 @@ pub fn draw(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     }
     overlays::draw(app, ui, shade);
     app.images.tidy();
+    if let Some(s) = app.images.wait() {
+        ui.later(s);
+    }
+}
+
+/// The colors in Cinema. Halftone's are made for its own dark ground: while a cover turns behind them, or a video plays, they
+/// are Liquid Glass's instead, buttons and all.
+fn in_cinema(app: &App, ui: &Ui) -> look::Palette {
+    ui.dark.toward(&palette(false, false, ui.dark.accent), app.over_picture)
 }
 
 fn background(app: &mut App, ui: &mut Ui, st: &mut Stage, cinema: f32) {
@@ -262,18 +305,29 @@ fn background(app: &mut App, ui: &mut Ui, st: &mut Stage, cinema: f32) {
     // (Until a new cover's colors are known it's still the last one's: what's drawn goes by the cover it's from.)
     let has = app.mood().is_some();
     let url = if has { app.mood_shown.clone() } else { app.backdrop_url().unwrap_or_default() };
+    // (The same cover with other colors taken from it is another background.)
+    let url = app.mood().map_or(url.clone(), |m| if m.taken == look::Taking::AS_IT_IS { url } else { format!("{url} {:?}", m.taken) });
     let halftone = app.set.halftone();
     if let Some(m) = app.mood() {
         if st.back.last().is_none_or(|b| b.url != url) {
             if let Some(image) = ui.g.upload(&m.blur) {
                 let since = if st.back.is_empty() { ui.now - 10.0 } else { ui.now };
-                st.back.push(Back { url: url.clone(), image, colors: [m.a, m.c, m.b], since });
+                st.back.push(Back { url: url.clone(), image, turning: None, colors: [m.a, m.c, m.b], since });
             }
         }
     }
     let now = ui.now;
     let fade = |since: f64, secs: f64| crate::ui::ease_out(((now - since) / secs) as f32);
-    let dark = halftone && cinema < 1.0;
+    let part = |on: bool| if on { 1.0 } else { 0.0 };
+    // Whether the cover turns in space behind the window, and behind cinema. Cinema has it in Halftone too, and in place of a
+    // theme's two colors.
+    let covers = !halftone && app.plain_back().is_none();
+    let here = ui.glide(id("backdrop turns"), part(app.set.backdrop_motion && covers), 900.0);
+    let there = ui.glide(id("cinema turns"), part(app.set.cinema_motion), 900.0) * cinema;
+    let turns = if covers { here * (1.0 - cinema) + there } else { there };
+    // (A video hides all of it.)
+    let hidden = cinema >= 1.0 && app.set.cinema_video && app.video.seen >= 1.0;
+    let time = if turns > 0.0 && !hidden { turning(app, ui) } else { 0.0 };
     if halftone {
         let p = if cinema > 0.5 { ui.dark } else { ui.p };
         ui.g.fill(all, 0.0, p.window);
@@ -298,7 +352,7 @@ fn background(app: &mut App, ui: &mut Ui, st: &mut Stage, cinema: f32) {
             }
             ui.busy = true;
         }
-        if cinema > 0.0 {
+        if cinema > 0.0 && there < 1.0 {
             if let Some(w) = &st.wash {
                 ui.g.image_smooth(&w.image, all, cinema * 0.7);
             }
@@ -311,40 +365,26 @@ fn background(app: &mut App, ui: &mut Ui, st: &mut Stage, cinema: f32) {
         ui.g.fill_fade(all, 0.0, (0.0, 0.0), (ui.w, ui.h), &[(0.0, a), (1.0, b)]);
         let d = (100.0 - app.set.backdrop_brightness as f32) / 100.0;
         ui.g.fill(all, 0.0, if ui.p.light { Color::hex(0xFFFCFCFE).alpha(0.25 * (1.0 - d)) } else { Color::rgb(0.0, 0.0, 0.0).alpha(0.4 * d) });
-    } else if !dark && !halftone {
-        let tint = app.set.backdrop_tint as f32 / 100.0;
-        for b in &st.back {
-            let o = fade(b.since, 0.8);
-            // With motion it's a little larger, and wanders.
-            let moving = app.set.backdrop_motion;
-            let r = all.inset(if moving { -140.0 } else { -60.0 });
-            let side = r.w.max(r.h);
-            let now = ui.now as f32;
-            let (dx, dy) = if moving { ((now * 0.11).sin() * 70.0, (now * 0.083).cos() * 60.0) } else { (0.0, 0.0) };
-            if moving {
-                ui.later(1.0 / app.set.backdrop_motion_fps.clamp(5.0, 120.0));
-            }
-            ui.g.image_smooth(&b.image, rect(r.x, r.y, side, side).shift(dx, dy), o);
-            ui.g.fill_fade(all, 0.0, (0.0, 0.0), (ui.w, ui.h), &[(0.0, b.colors[0].alpha(tint * o)), (0.5, b.colors[1].alpha(tint * o)), (1.0, b.colors[2].alpha(tint * o))]);
-        }
-        let bright = app.set.backdrop_brightness as f32;
+    } else if covers && !hidden {
         let light = ui.p.light && cinema < 0.5;
-        if light {
-            ui.g.fill(all, 0.0, Color::hex(0xFFFCFCFE).alpha((0.6 + (bright - 50.0) / 50.0 * 0.3).clamp(0.3, 0.9)));
-        } else {
-            let d = ((100.0 - bright) / 50.0).clamp(0.0, 1.0);
-            let black = |a: f32| Color::rgb(0.0, 0.0, 0.0).alpha(a * d);
-            ui.g.fill_fade(all, 0.0, (0.0, 0.0), (0.0, ui.h), &[(0.0, black(0.08)), (0.5, black(0.18)), (1.0, black(0.42))]);
-            if bright < 50.0 {
-                ui.g.fill(all, 0.0, Color::rgb(0.0, 0.0, 0.0).alpha((50.0 - bright) / 50.0 * 0.65));
-            }
-        }
+        covers_behind(app, ui, st, turns, time, light, (app.set.backdrop_tint, app.set.backdrop_brightness));
     }
+    if !covers && there > 0.0 && !hidden {
+        // (How strong its tint is and how bright it is belongs to Liquid Glass: here nobody could see where that's set.)
+        ui.g.push_opacity(all, there);
+        covers_behind(app, ui, st, 1.0, time, false, (50.0, 50.0));
+        ui.g.pop_layer();
+    }
+    // (All that's made of glass is gone behind cinema.)
+    if halftone || cinema >= 1.0 { ui.glass.forget() } else { glass_ground(app, ui, st, turns, time) }
+    app.over_picture = if halftone { there } else { 0.0 };
+    app.cover_turns = there;
     if cinema > 0.0 && app.set.cinema_video {
         if let Some(s) = app.current.clone() {
             let mut video = std::mem::take(&mut app.video);
             video.draw(ui, &s, app.position(), app.playing(), app.set.cinema_video_blur, cinema);
             app.video = video;
+            app.over_picture = app.over_picture.max(app.video.seen);
             if app.playing() && app.length - app.position() < 40.0 {
                 if let Some((next, ..)) = app.coming(1).pop() {
                     crate::video::look_ahead(&next);
@@ -363,6 +403,103 @@ fn background(app: &mut App, ui: &mut Ui, st: &mut Stage, cinema: f32) {
     }
 }
 
+/// What time it is for a background that turns: it goes on in as many steps a second as that's set to, and asks for the next.
+fn turning(app: &App, ui: &mut Ui) -> f64 {
+    let step = 1.0 / app.set.backdrop_motion_fps.clamp(5.0, 120.0);
+    let time = (ui.now / step).floor() * step;
+    ui.later((time + step - ui.now).max(0.001));
+    time
+}
+
+/// How large one that stands still is, and where.
+fn still(ui: &Ui) -> Rect {
+    let r = rect(0.0, 0.0, ui.w, ui.h).inset(-60.0);
+    let side = r.w.max(r.h);
+    rect(r.x, r.y, side, side)
+}
+
+/// The covers behind everything, tinted and lit that much (in percent): standing still, or turning in space. `turns` is how
+/// much of that is there, `time` when it is. One that turns has stronger colors, less tint and less shade over it, and is
+/// only as dark as it has to be: or nobody would see it turn.
+fn covers_behind(app: &App, ui: &mut Ui, st: &mut Stage, turns: f32, time: f64, light: bool, (tint, bright): (f64, f64)) {
+    let all = rect(0.0, 0.0, ui.w, ui.h);
+    let (tint, bright) = (tint as f32 / 100.0 * (1.0 - LESS_TINT * turns), bright as f32);
+    let (still, hung) = (still(ui), crate::space::hung((ui.w, ui.h), time));
+    let d = ((100.0 - bright) / 50.0).clamp(0.0, 1.0);
+    let black = |a: f32| Color::rgb(0.0, 0.0, 0.0).alpha(a);
+    for b in &mut st.back {
+        let o = crate::ui::ease_out(((ui.now - b.since) / 0.8) as f32);
+        if turns < 1.0 {
+            ui.g.image_smooth(&b.image, still, o);
+        }
+        if turns > 0.0 {
+            if b.turning.is_none() {
+                let mood = app.moods.get(b.cover()).and_then(|m| m.as_ref());
+                b.turning = mood.and_then(|m| Turning::of(&ui.g, &m.blur));
+            }
+            for (soft, seen, much) in &hung {
+                // (Until its colors are here, or if they're gone already, it's the plain one.)
+                let image = match &b.turning {
+                    Some(t) => Some(if *soft { &t.soft.1 } else { &t.large.1 }),
+                    None => (!soft).then_some(&b.image),
+                };
+                if let Some(i) = image {
+                    ui.g.image_in_space(i, seen, *soft, much * o * turns);
+                }
+            }
+        }
+        ui.g.fill_fade(all, 0.0, (0.0, 0.0), (ui.w, ui.h), &[(0.0, b.colors[0].alpha(tint * o)), (0.5, b.colors[1].alpha(tint * o)), (1.0, b.colors[2].alpha(tint * o))]);
+        if !light {
+            ui.g.fill(all, 0.0, black(b.veil() * d * turns * o));
+        }
+    }
+    if light {
+        ui.g.fill(all, 0.0, Color::hex(0xFFFCFCFE).alpha((0.6 + (bright - 50.0) / 50.0 * 0.3).clamp(0.3, 0.9)));
+    } else {
+        let d = d * (1.0 - LESS_SHADE * turns);
+        ui.g.fill_fade(all, 0.0, (0.0, 0.0), (0.0, ui.h), &[(0.0, black(0.08 * d)), (0.5, black(0.18 * d)), (1.0, black(0.42 * d))]);
+        if bright < 50.0 {
+            ui.g.fill(all, 0.0, black((50.0 - bright) / 50.0 * 0.65));
+        }
+    }
+}
+
+/// How much less tint and shade there is over a cover that turns.
+const LESS_TINT: f32 = 0.6;
+const LESS_SHADE: f32 = 0.2;
+
+/// Tells the glass what's behind it, when that has changed.
+fn glass_ground(app: &mut App, ui: &mut Ui, st: &Stage, turns: f32, time: f64) {
+    let (tint, bright) = (app.set.backdrop_tint as f32 / 100.0, app.set.backdrop_brightness as f32 / 100.0);
+    let (plain, light, now, size) = (app.plain_back(), ui.p.light, ui.now, (ui.w, ui.h));
+    let there = |b: &Back| crate::ui::ease_out(((now - b.since) / 0.8) as f32);
+    let backs: Vec<(&str, f32)> = st.back.iter().map(|b| (b.url.as_str(), there(b))).collect();
+    let bits = |v: f32| v.to_bits();
+    // (While it turns, a new one fifteen times a second is plenty for something seen through glass.)
+    let time = if turns > 0.0 { (time * 15.0).floor() / 15.0 } else { 0.0 };
+    let key = id((&backs.iter().map(|b| (b.0, (b.1 * 40.0) as u32)).collect::<Vec<_>>(), bits(tint), bits(bright), light, bits(ui.w), bits(ui.h), ((turns * 40.0) as u32, time.to_bits()), plain.map(|(a, b)| (look::hex_of(a), look::hex_of(b)))));
+    if ui.glass.is(key) {
+        return;
+    }
+    let (still, hung) = (crate::space::Seen::flat(still(ui)).back(), crate::space::hung(size, time).map(|(soft, seen, much)| (soft, seen.back(), much)));
+    // (A cover's colors may be gone by the time the next one has faded in: then it's only the new one.)
+    let layers = st.back.iter().filter_map(|b| {
+        let (mood, o) = (app.moods.get(b.cover())?.as_ref()?, there(b));
+        let mut all = vec![];
+        if turns < 1.0 {
+            all.push((&mood.blur, still, o));
+        }
+        if let (Some(t), true) = (&b.turning, turns > 0.0) {
+            all.extend(hung.iter().map(|(soft, back, much)| (if *soft { &t.soft.0 } else { &t.large.0 }, *back, much * o * turns)));
+        }
+        let veil = if light { 0.0 } else { b.veil() * ((1.0 - bright) * 2.0).clamp(0.0, 1.0) * turns };
+        Some(crate::glass::Layer { colors: b.colors, there: o, hung: all, tint: tint * (1.0 - LESS_TINT * turns), veil })
+    }).collect();
+    let plain = plain.map(|(a, b)| if light { (a.mix(Color::hex(0xFFFFFFFF), 0.58), b.mix(Color::hex(0xFFFFFFFF), 0.74)) } else { (a, b) });
+    let ground = crate::glass::Ground { layers, plain, bright, light, shade: 1.0 - LESS_SHADE * turns };
+    ui.glass.learn(&ui.g, key, size, &ground);
+}
+
 fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     title_bar(app, ui);
     let open = ui.glide(id("sidebar"), if app.set.sidebar_collapsed { 0.0 } else { 1.0 }, 340.0);
@@ -376,7 +513,16 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     if !has {
         app.sound_open = false;
     }
-    sidebar::draw(app, ui, st, rect(8.0, TITLE, side - 8.0, ui.h - TITLE - low), open);
+    let round = ui.glass.set.map_or(16.0, |g| g.round);
+    let left = rect(8.0, TITLE, side - 8.0, ui.h - TITLE - low);
+    if ui.glass.set.is_some() {
+        // In Liquid Glass it's a pane of its own.
+        glass::pane(ui, Shape::Box(left, round), ui.p.panel);
+        sidebar::draw(app, ui, st, left, open);
+        glass::rim(ui, Shape::Box(left, round));
+    } else {
+        sidebar::draw(app, ui, st, left, open);
+    }
 
     // (Without a song there's nothing to show there.)
     let open = (app.set.show_queue || app.set.show_lyrics) && has;
@@ -392,7 +538,7 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     // and the page makes room. Without a side panel, the window's edge is in its place.
     let wall = rect(ui.w - right, TITLE, wide, main.h);
     let part = ui.drift(id("sound open"), if app.sound_open { 1.0 } else { 0.0 }, if app.sound_open { 460.0 } else { 360.0 });
-    let corner = crate::outline::Corner { main, side: wall, bar, size: if part > 0.0 { crate::sound::size(app, ui, main.h - 56.0) } else { (0.0, 0.0) }, part };
+    let corner = crate::outline::Corner { main, side: wall, bar, size: if part > 0.0 { crate::sound::size(app, ui, main.h - 56.0) } else { (0.0, 0.0) }, part, round };
     if part <= 0.0 {
         st.tiles = None;
     } else if st.tiles.as_ref().is_none_or(|t| t.0 != corner || t.1 != ui.h) {
@@ -422,12 +568,12 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     let tiles = st.tiles.take();
     match &tiles {
         Some((_, _, t)) => {
-            ui.g.fill_outline(&t.page[0], main.y, main.bottom(), &[(0.0, p.main), (1.0, p.main)]);
+            if p.glass { glass::pane(ui, Shape::Joined(main, &t.page[0]), p.main) } else { ui.g.fill_outline(&t.page[0], main.y, main.bottom(), &[(0.0, p.main), (1.0, p.main)]) }
             ui.g.push_outline(inner, &t.page[0]);
         }
         None => {
-            ui.g.fill(inner, 15.0, p.main);
-            ui.g.push_round(inner, 15.0, 1.0);
+            if p.glass { glass::pane(ui, Shape::Box(main, round), p.main) } else { ui.g.fill(inner, 15.0, p.main) }
+            ui.g.push_round(inner, round - 1.0, 1.0);
         }
     }
     if app.set.halftone() {
@@ -470,7 +616,12 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     ui.unclip();
     ui.g.pop_layer();
     ui.mouse = mouse;
-    if let Some((_, _, t)) = &tiles {
+    if let (Some((_, _, t)), true) = (&tiles, p.glass) {
+        glass::rim(ui, Shape::Joined(main, &t.page[1]));
+        let all = rect(bar.x, wall.y, bar.w.max(wall.right() - bar.x), bar.bottom() - wall.y);
+        glass::pane(ui, Shape::Joined(all, &t.joined[0]), p.panel.mix(p.bar, 0.5));
+        glass::rim(ui, Shape::Joined(all, &t.joined[1]));
+    } else if let Some((_, _, t)) = &tiles {
         ui.g.edge_outline(&t.page[1], main.y, main.bottom(), &p.edge());
         // One color over all three, from the panel's to the bar's; the edge's light goes on from one to the other.
         let (top, long) = (wall.y, bar.bottom() - wall.y);
@@ -484,6 +635,8 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
             debug_assert_eq!(first.0, 0.0);
         }
         ui.g.edge_outline(&t.joined[1], top, bar.bottom(), &light);
+    } else if p.glass {
+        glass::rim(ui, Shape::Box(main, round));
     } else {
         ui.pane_edge(main, 16.0);
     }
@@ -491,7 +644,10 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     if shown > 0.0 {
         let r = wall;
         let inner = r.inset(1.0);
-        if tiles.is_none() {
+        if tiles.is_none() && p.glass {
+            glass::pane(ui, Shape::Box(r, round), p.panel);
+            glass::rim(ui, Shape::Box(r, round));
+        } else if tiles.is_none() {
             ui.g.fill(inner, 15.0, p.panel);
             ui.pane_edge(r, 16.0);
         }
@@ -514,7 +670,10 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
             app.save_settings();
         }
     }
-    if tiles.is_none() {
+    if tiles.is_none() && p.glass {
+        glass::pane(ui, Shape::Box(bar, round), p.bar);
+        glass::rim(ui, Shape::Box(bar, round));
+    } else if tiles.is_none() {
         ui.g.fill(bar.inset(1.0), 15.0, p.bar);
         ui.pane_edge(bar, 16.0);
     }
@@ -642,7 +801,7 @@ fn tile(app: &mut App, ui: &mut Ui, tl: &Tile, key: u64, r: Rect) {
     }
     if got.hover && tl.kind == TileKind::Track {
         if let Some(s) = tl.tracks.get(tl.index) {
-            crate::yt::YT.warm(s.clone());
+            crate::yt::YT.looked_at(s);
         }
     }
 }
@@ -924,10 +1083,12 @@ fn home(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
             }
         }
         let b = rect(r.right() - 26.0 - 44.0, top + 46.0, 44.0, 36.0);
-        if app.home_busy {
-            let ink = ui.quiet(b, 12.0, 0.0, 1.0);
-            ui.spinner(b.mid().0, b.mid().1, 7.5, ink);
-        } else if ui.glass_button(id("new picks"), &icons::ROUND, b, t("Get new picks"), false) {
+        let busy = app.home_busy;
+        let hit = ui.button_with(id("new picks"), b, if busy { "" } else { t("Get new picks") }, 12.0, |ui, h| {
+            let ink = ui.quiet(b, 12.0, if busy { 0.0 } else { h }, 1.0);
+            crate::turns::refresh(ui, id("new picks sign"), b, 16.0, busy, ink);
+        });
+        if hit && !busy {
             app.build_home_from(crate::app::dice());
         }
     }
@@ -1244,7 +1405,7 @@ fn shelf_row(app: &mut App, ui: &mut Ui, s: &Song, note: &str, (shelf, n): (u64,
     }
     let more = over && ui.icon_button(id((shelf, n, "more")), &icons::MORE, rect(b.right() - 36.0, b.y + 14.0, 28.0, 28.0), 13.0, t("More"), false);
     if got.hover {
-        crate::yt::YT.warm(s.clone());
+        crate::yt::YT.looked_at(s);
     }
     if got.clicked && !app.stays_silent(s) {
         app.play_list(all.to_vec(), Some(n), true);
@@ -1540,7 +1701,9 @@ fn library(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
         let room = if room < 280.0 { (room / 2.0).clamp(140.0, 260.0) } else { room };
         if rx - 10.0 - room > cx {
             let mut e = std::mem::take(&mut app.library_search);
-            ui.input_quiet(id("library search"), rect(rx - 8.0 - room, cy, room, 34.0), &mut e, t("Search library"), 13.0, Some(&icons::SEARCH));
+            // (Where it's too long for the box, one word says it as well.)
+            let long = ui.g.measure(t("Search library"), &Font::new(13.0, 500), 0.0).0 > room - 48.0;
+            ui.input_quiet(id("library search"), rect(rx - 8.0 - room, cy, room, 34.0), &mut e, t(if long { "Search" } else { "Search library" }), 13.0, Some(&icons::SEARCH));
             app.library_search = e;
         }
     }
@@ -1733,7 +1896,7 @@ fn song_row(app: &mut App, ui: &mut Ui, s: &Song, n: usize, r: Rect, place: &str
         if got.double { app.double_click(all, at) } else if !app.stays_silent(s) { app.play_list(all, Some(at), false) }
     }
     if over && ui.glide(k ^ 6, 1.0, 1.0) > 0.0 && h > 0.97 {
-        crate::yt::YT.warm(s.clone());
+        crate::yt::YT.looked_at(s);
     }
 }
 
@@ -1893,7 +2056,7 @@ fn page_view(app: &mut App, ui: &mut Ui, r: Rect) {
             }
             y += 6.0;
             let total = seconds;
-            let long = if total >= 3600.0 { format!("{}h {}m", total as u64 / 3600, total as u64 / 60 % 60) } else { format!("{}m", (total / 60.0).round() as u64) };
+            let long = if total >= 3600.0 { tf("{0}h {1}m", &[&(total as u64 / 3600), &(total as u64 / 60 % 60)]) } else { tf("{0}m", &[&((total / 60.0).round() as u64)]) };
             let count = match app.open.progress {
                 Some((a, b)) if app.open.loading => tf("loading songs… {0} of {1}", &[&a, &b]),
                 _ => if page.songs.len() == 1 { t("1 track").into() } else { tf("{0} tracks", &[&page.songs.len()]) },
@@ -2081,7 +2244,7 @@ fn about_artist(app: &mut App, ui: &mut Ui, page: &Page, r: Rect) {
 fn artist_head(app: &mut App, ui: &mut Ui, page: &Page, r: Rect, top: f32) {
     let p = ui.p;
     let b = rect(r.x, top, r.w, 396.0);
-    if let Some((img, o)) = page.banner.as_deref().and_then(|u| app.images.get(&ui.g, u, r.w, ui.now)) {
+    if let Some((img, o)) = page.banner.as_deref().and_then(|u| app.images.get(&ui.g, u, r.w)) {
         ui.g.push_fade(b, false, 0.0, 240.0);
         ui.g.image(&img, b, 0.0, o);
         ui.g.pop_layer();
@@ -2224,10 +2387,19 @@ fn page_buttons(app: &mut App, ui: &mut Ui, page: &Page, songs: &[Song], mine: &
 // ---------------------------------------------------------------- the player bar
 
 /// Play and pause, in a circle.
+/// How big the circle behind play is, against the button.
+pub fn circle(s: &Settings) -> f32 {
+    (s.play_circle.clamp(CIRCLES.0, CIRCLES.1) / 100.0) as f32
+}
+pub const CIRCLES: (f64, f64, f64) = (55.0, 120.0, 5.0);
+
 pub fn play_button(app: &mut App, ui: &mut Ui, i: u64, b: Rect, size: f32) {
     let p = ui.p;
     let (x, y) = b.mid();
     let got = ui.press(i, b);
+    // How much of the button its circle takes. The sign on it stays as it is.
+    let part = ui.glide(i ^ 6, circle(&app.set), 160.0);
+    let b = rect(x - b.w / 2.0 * part, y - b.h / 2.0 * part, b.w * part, b.h * part);
     let h = ui.glide(i, if got.hover { 1.0 } else { 0.0 }, 180.0);
     let d = ui.glide(i ^ 1, if got.down && got.hover { 1.0 } else { 0.0 }, if got.down { 90.0 } else { 320.0 });
     ui.g.push_move(scaled((1.0 + 0.06 * h) * (1.0 - (5.0 / b.w).clamp(0.006, 0.1) * d), x, y));

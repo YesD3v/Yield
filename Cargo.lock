@@ -3914,6 +3914,7 @@ dependencies = [
  "openh264",
  "raw-window-handle",
  "regex-lite",
+ "ring",
  "rustybuzz",
  "serde",
  "serde_json",

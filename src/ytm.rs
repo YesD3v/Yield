@@ -334,40 +334,50 @@ pub fn search_official(query: &str) -> Result<Vec<crate::yt::Candidate>> {
     }).take(12).collect())
 }
 
-fn search_tiles(query: &str, filter: &str, kind: TileKind, max: usize) -> Vec<Tile> {
-    let Ok(v) = search_raw(query, filter) else { return vec![] };
+fn ask_tiles(query: &str, filter: &str, kind: TileKind, max: usize) -> Result<Vec<Tile>> {
+    let v = search_raw(query, filter)?;
     let mut seen = HashSet::new();
-    find_all(&v, "musicResponsiveListItemRenderer").into_iter().filter_map(|n| to_tile("musicResponsiveListItemRenderer", n))
-        .filter(|t| t.kind == kind && seen.insert(t.id.clone())).take(max).collect()
+    Ok(find_all(&v, "musicResponsiveListItemRenderer").into_iter().filter_map(|n| to_tile("musicResponsiveListItemRenderer", n))
+        .filter(|t| t.kind == kind && seen.insert(t.id.clone())).take(max).collect())
 }
 
-pub fn search_artists(query: &str) -> Vec<Tile> {
-    search_tiles(query, ARTISTS, TileKind::Artist, 12)
+pub fn search_artists(query: &str) -> Result<Vec<Tile>> {
+    ask_tiles(query, ARTISTS, TileKind::Artist, 12)
 }
 
-pub fn search_albums(query: &str) -> Vec<Tile> {
-    search_tiles(query, ALBUMS, TileKind::Album, 16)
+pub fn search_albums(query: &str) -> Result<Vec<Tile>> {
+    ask_tiles(query, ALBUMS, TileKind::Album, 16)
 }
 
-pub fn search_playlists(query: &str) -> Vec<Tile> {
-    let mut found = search_tiles(query, FEATURED, TileKind::Playlist, 10);
-    for t in community(query) {
+pub fn search_playlists(query: &str) -> Result<Vec<Tile>> {
+    let (own, made) = (ask_tiles(query, FEATURED, TileKind::Playlist, 10), ask_tiles(query, COMMUNITY, TileKind::Playlist, 16));
+    // (One of them is enough to show something.)
+    let (mut found, made) = match (own, made) {
+        (Err(e), Err(_)) => return Err(e),
+        (own, made) => (own.unwrap_or_default(), made.unwrap_or_default()),
+    };
+    for t in made {
         if !found.iter().any(|f| f.id == t.id) {
             found.push(t);
         }
     }
-    found
+    Ok(found)
 }
 
 /// Playlists made by listeners.
 pub fn community(query: &str) -> Vec<Tile> {
-    search_tiles(query, COMMUNITY, TileKind::Playlist, 16)
+    ask_tiles(query, COMMUNITY, TileKind::Playlist, 16).unwrap_or_default()
 }
 
 /// The artist with this name.
 pub fn find_artist(name: &str) -> Option<Tile> {
-    let found = search_artists(name);
-    found.iter().find(|a| squash(&a.title) == squash(name)).or(found.first()).cloned()
+    the_artist(name).ok()?
+}
+
+/// The same, for their page: when nothing answers, that's said, and not that there's no such artist.
+pub fn the_artist(name: &str) -> Result<Option<Tile>> {
+    let found = ask_tiles(name, ARTISTS, TileKind::Artist, 12)?;
+    Ok(found.iter().find(|a| squash(&a.title) == squash(name)).or(found.first()).cloned())
 }
 
 /// An album title without edition tags: "(Deluxe Edition)", "[Explicit]", " - Remastered".
@@ -385,12 +395,12 @@ fn album_base(title: &str) -> String {
 }
 
 /// The album with this title by this artist. Never one that only contains the name: "Yeezus 2" isn't "Yeezus".
-pub fn find_album(album: &str, artist: &str) -> Option<Tile> {
-    let found = search_albums(&format!("{artist} {album}"));
+pub fn find_album(album: &str, artist: &str) -> Result<Option<Tile>> {
+    let found = search_albums(&format!("{artist} {album}"))?;
     let who = squash(artist);
     let by = |t: &&Tile| who.is_empty() || squash(&t.subtitle).contains(&who);
     let base = album_base(album);
-    found.iter().filter(by).find(|t| squash(&t.title) == squash(album)).or_else(|| found.iter().filter(by).find(|t| !base.is_empty() && album_base(&t.title) == base)).cloned()
+    Ok(found.iter().filter(by).find(|t| squash(&t.title) == squash(album)).or_else(|| found.iter().filter(by).find(|t| !base.is_empty() && album_base(&t.title) == base)).cloned())
 }
 
 // ---------------------------------------------------------------- pages
@@ -406,6 +416,17 @@ pub fn releases(channel: &str) -> Result<Vec<Section>> {
 }
 
 pub fn artist(channel: &str) -> Result<Page> {
+    let mut page = artist_alone(channel)?;
+    let shown: HashSet<_> = page.sections.iter().flat_map(|s| &s.items).filter_map(|t| t.id.clone()).collect();
+    let made: Vec<Tile> = community(&page.title).into_iter().filter(|t| t.id.as_ref().is_some_and(|i| !shown.contains(i))).collect();
+    if !made.is_empty() {
+        page.sections.push(Section { title: "Community playlists".into(), subtitle: "Made by listeners".into(), items: made, ..Default::default() });
+    }
+    Ok(page)
+}
+
+/// What's on their own page, without the playlists other people made with them.
+pub fn artist_alone(channel: &str) -> Result<Page> {
     let v = browse_raw(channel, None)?;
     let h = &v["header"];
     let header = if h["musicImmersiveHeaderRenderer"].is_null() { &h["musicVisualHeaderRenderer"] } else { &h["musicImmersiveHeaderRenderer"] };
@@ -432,11 +453,6 @@ pub fn artist(channel: &str) -> Result<Page> {
         page.songs = rows(&shelf["contents"], &Around { artist: page.title.clone(), artist_id: Some(channel.into()), ..Default::default() });
     }
     page.sections = sections(&v);
-    let shown: HashSet<_> = page.sections.iter().flat_map(|s| &s.items).filter_map(|t| t.id.clone()).collect();
-    let made: Vec<Tile> = community(&page.title).into_iter().filter(|t| t.id.as_ref().is_some_and(|i| !shown.contains(i))).collect();
-    if !made.is_empty() {
-        page.sections.push(Section { title: "Community playlists".into(), subtitle: "Made by listeners".into(), items: made, ..Default::default() });
-    }
     Ok(page)
 }
 

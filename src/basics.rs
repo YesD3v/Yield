@@ -407,3 +407,9 @@ pub fn parse(path: &str, pen: &mut impl Pen) {
         pen.end(false);
     }
 }
+
+/// Whether it's read from right to left, by its first letter, as Unicode has it. (None: there's no letter in it.)
+pub fn rtl(text: &str) -> Option<bool> {
+    let from_right = |c: char| matches!(c, '\u{5BE}'..='\u{5F4}' | '\u{608}'..='\u{65F}' | '\u{66E}'..='\u{6EF}' | '\u{6FA}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}' | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}');
+    text.chars().filter(|c| c.is_alphabetic()).map(from_right).next()
+}

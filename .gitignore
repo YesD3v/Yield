@@ -5,3 +5,4 @@
 *.AppImage
 *.deb
 __pycache__
+*.pkg.tar.zst

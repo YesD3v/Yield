@@ -6,6 +6,7 @@
 //! exactly what a whole frame would have there, as every piece that touches those places is drawn again, in order.
 
 use crate::gfx::*;
+use crate::space::Seen;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use windows::Win32::Graphics::Direct2D::*;
@@ -50,6 +51,8 @@ pub enum Op {
     Picture(ID2D1Bitmap1, Rect, f32, D2D1_INTERPOLATION_MODE),
     /// A picture made soft, over everything.
     Soft(ID2D1Bitmap1, f32),
+    /// One that hangs in space, and how much of it is there.
+    Space(ID2D1Bitmap1, Seen, f32, D2D1_INTERPOLATION_MODE),
     Clip(Rect),
     Unclip,
     Layer(Rect, Mask, f32, Option<Paint>),
@@ -162,6 +165,7 @@ impl Op {
                 area(h, *r);
             }
             Op::Soft(b, sigma) => (b.as_raw() as usize, sigma.to_bits()).hash(h),
+            Op::Space(b, seen, o, how) => (b.as_raw() as usize, seen.0.map(f32::to_bits), o.to_bits(), how.0).hash(h),
             Op::Clip(r) => area(h, *r),
             Op::Layer(r, mask, o, p) => {
                 area(h, *r);
@@ -199,6 +203,7 @@ impl Op {
             Op::Lines(all, Err(to), _) => around(&mut all.iter().chain(&[(all[0].0, *to)])),
             Op::Blocks(all, pen, _) => around(&mut all.iter().flatten()).inset(-pen / 2.0),
             Op::Fill(_, r, ..) => *r,
+            Op::Space(_, seen, ..) => seen.reach(),
             // (A pen that isn't round can have long corners.)
             Op::Draw(_, r, width, round, ..) => r.inset(-width * if *round { 0.5 } else { 5.0 }),
             Op::Words(l, at, ..) => l.ink()?.shift(at.0, at.1),

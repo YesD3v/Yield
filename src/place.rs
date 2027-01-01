@@ -229,6 +229,11 @@ pub fn has(video: &str) -> bool {
     ["m4a", "webm"].iter().any(|e| CACHE.join(format!("{video}.{e}")).is_file())
 }
 
+/// When a song last came into the cache, or went.
+pub fn cache_changed() -> Option<SystemTime> {
+    fs::metadata(&*CACHE).ok()?.modified().ok()
+}
+
 /// Every song that's kept whole, the one heard last first.
 pub fn all_cached() -> Vec<String> {
     let mut all: Vec<(SystemTime, String)> = fs::read_dir(&*CACHE).into_iter().flatten().flatten().filter_map(|e| {

@@ -15,7 +15,10 @@ use windows::core::{HSTRING, Result as WinResult, w};
 pub struct Output {
     client: IAudioClient,
     render: IAudioRenderClient,
-    volume: IAudioStreamVolume,
+    /// The system's own volume for this sound. Some devices don't have one that works: then it's `gain`.
+    volume: Option<IAudioStreamVolume>,
+    /// What Yield turns the sound down to by itself.
+    gain: f32,
     event: HANDLE,
     frames: u32,
     pub rate: u32,
@@ -24,6 +27,8 @@ pub struct Output {
     pub delay: f64,
     pub running: bool,
     pub set_volume: f32,
+    /// What waits and is louder than full scale: until which sample, and how loud.
+    pub peaks: std::collections::VecDeque<(u64, f32)>,
 }
 
 /// The thread that hands over the sound goes before others.
@@ -57,8 +62,26 @@ impl Output {
         unsafe { self.client.Start() }.map_err(plain)
     }
 
+    /// (A volume that can't be set is no reason not to play. It used to count as speakers that went away: some devices, mostly
+    /// ones with virtual surround, want another number of volumes than the two sides of a song. Every song stood still at 0:00.)
     pub fn volume(&mut self, v: f32) -> Result<(), String> {
-        unsafe { self.volume.SetAllVolumes(&[v, v]) }.map_err(plain)
+        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
+        let set = |s: &IAudioStreamVolume| unsafe {
+            let n = s.GetChannelCount()?.clamp(1, 32) as usize;
+            s.SetAllVolumes(&vec![v; n])
+        };
+        match self.volume.as_ref().map(set) {
+            Some(Ok(())) => self.gain = 1.0,
+            tried => {
+                if let Some(Err(e)) = tried {
+                    // (Speakers that are really gone say so to whatever is asked next.)
+                    crate::store::log(&format!("audio: the system's volume doesn't work here, so it's done in Yield: {e}"));
+                    self.volume = None;
+                }
+                self.gain = v;
+            }
+        }
+        Ok(())
     }
 
     /// How many samples (of each side) were handed over and not heard yet.
@@ -75,7 +98,11 @@ impl Output {
         let n = stereo.len() as u32 / 2;
         unsafe {
             let to = self.render.GetBuffer(n).map_err(plain)?;
-            std::ptr::copy_nonoverlapping(stereo.as_ptr(), to as *mut f32, stereo.len());
+            if self.gain == 1.0 {
+                std::ptr::copy_nonoverlapping(stereo.as_ptr(), to as *mut f32, stereo.len());
+            } else {
+                std::slice::from_raw_parts_mut(to as *mut f32, stereo.len()).iter_mut().zip(stereo).for_each(|(t, s)| *t = s * self.gain);
+            }
             self.render.ReleaseBuffer(n, 0).map_err(plain)
         }
     }
@@ -158,7 +185,8 @@ fn open(device: Option<&str>, rate: u32) -> WinResult<Output> {
         Ok(Output {
             frames: client.GetBufferSize()?,
             render: client.GetService()?,
-            volume: client.GetService()?,
+            volume: client.GetService().ok(),
+            gain: 1.0,
             delay: client.GetStreamLatency().unwrap_or(0) as f64 / 1e7,
             id: id_of(&device),
             client,
@@ -166,10 +194,96 @@ fn open(device: Option<&str>, rate: u32) -> WinResult<Output> {
             rate,
             running: false,
             set_volume: -1.0,
+            peaks: Default::default(),
         })
     }
 }
 
 pub fn default_id() -> Option<String> {
     unsafe { devices().ok()?.GetDefaultAudioEndpoint(eRender, eMultimedia).ok().map(|d| id_of(&d)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether sound that's louder than full scale survives until the system has turned it down: some drivers' own effects come
+    /// before that. Plays a tone nobody can hear, and listens to what arrives.
+    #[test]
+    #[ignore]
+    fn louder_than_full_scale() {
+        ready_thread();
+        // (The last one is cut off here, to see that this would be noticed.)
+        for (loud, cut) in [(0.5f32, 9.0f32), (4.0, 9.0), (8.0, 9.0), (4.0, 1.0)] {
+            let mut o = Output::open(None, 48000).unwrap();
+            let v = 1.0e-4f32;
+            o.volume(v / loud).unwrap();
+            let heard = unsafe {
+                let device = devices().unwrap().GetDefaultAudioEndpoint(eRender, eMultimedia).unwrap();
+                let c: IAudioClient = device.Activate(CLSCTX_ALL, None).unwrap();
+                let format = c.GetMixFormat().unwrap();
+                let (n, rate) = ((*format).nChannels as usize, (*format).nSamplesPerSec as f64);
+                c.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 5_000_000, 0, format, None).unwrap();
+                let get: IAudioCaptureClient = c.GetService().unwrap();
+                let (mut at, mut out) = (0u64, Vec::<f32>::new());
+                let mut feed = |o: &mut Output| {
+                    let w = o.waiting().unwrap();
+                    let block: Vec<f32> = (0..o.room(w)).flat_map(|_| { at += 1; [((std::f64::consts::TAU * 7000.0 * at as f64 / 48000.0).sin() as f32 * loud).clamp(-cut, cut); 2] }).collect();
+                    o.write(&block).unwrap();
+                };
+                feed(&mut o);
+                o.start().unwrap();
+                c.Start().unwrap();
+                let since = std::time::Instant::now();
+                while since.elapsed().as_millis() < 2500 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    feed(&mut o);
+                    while get.GetNextPacketSize().unwrap() > 0 {
+                        let (mut p, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
+                        get.GetBuffer(&mut p, &mut frames, &mut flags, None, None).unwrap();
+                        let all = std::slice::from_raw_parts(p as *const f32, frames as usize * n);
+                        out.extend(all.iter().step_by(n));
+                        get.ReleaseBuffer(frames).unwrap();
+                    }
+                }
+                c.Stop().unwrap();
+                (out, rate)
+            };
+            let (s, rate) = heard;
+            let s = &s[s.len() / 3..];
+            let part = |hz: f64| {
+                let (mut re, mut im) = (0.0, 0.0);
+                for (i, x) in s.iter().enumerate() {
+                    let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / s.len() as f64).cos();
+                    let (sin, cos) = (std::f64::consts::TAU * hz * i as f64 / rate).sin_cos();
+                    (re, im) = (re + *x as f64 * w * cos, im + *x as f64 * w * sin);
+                }
+                (re * re + im * im).sqrt() * 4.0 / s.len() as f64
+            };
+            // (Other music may be playing: up there it has nothing. A third of the tone's own pitch only comes from something that cuts it off.)
+            println!("{loud} (cut at {cut}): its third at 21 kHz {:.1} % of the tone; next to it {:.1} % ({} samples at {rate})", 100.0 * part(21000.0) / v as f64, 100.0 * part(20900.0) / v as f64, s.len());
+        }
+    }
+
+    /// On the real speakers of this PC, without a sound. (Where there are none, there's nothing to test.)
+    #[test]
+    fn plays_with_and_without_the_systems_volume() {
+        ready_thread();
+        let Ok(mut o) = Output::open(None, 48000) else { return };
+        for v in [0.0, 0.3, 1.0, 7.0, f32::NAN] {
+            o.volume(v).unwrap();
+            assert!(o.volume.is_some() && o.gain == 1.0, "{v}");
+        }
+        o.volume = None;
+        o.volume(0.0).unwrap();
+        assert_eq!(o.gain, 0.0);
+        let waits = o.waiting().unwrap();
+        let room = o.room(waits);
+        assert!(room > 0);
+        o.write(&vec![0.5; room * 2]).unwrap(); // (times nothing: silence)
+        o.start().unwrap();
+        o.wait();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        assert!((o.waiting().unwrap() as usize) < room, "nothing was played");
+    }
 }

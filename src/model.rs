@@ -110,6 +110,11 @@ const ONE: [&str; 22] = [
 
 /// "A, B & C feat. D" as its names.
 pub fn names(line: &str) -> Vec<String> {
+    names_between(line, &[", ", " & ", " feat. ", " ft. "])
+}
+
+/// The names on a line that has these between them.
+pub fn names_between(line: &str, marks: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut rest = line.trim();
     while !rest.is_empty() {
@@ -118,8 +123,8 @@ pub fn names(line: &str) -> Vec<String> {
         let whole = ONE.iter().find(|o| low.starts_with(**o) && rest.is_char_boundary(o.len()) && !rest[o.len()..].starts_with(char::is_alphanumeric)).map(|o| o.len());
         let band = |at: usize| low.get(at + 3..).is_some_and(|r| r.starts_with("the ") || r.starts_with("his ") || r.starts_with("her "));
         let from = whole.unwrap_or(0);
-        let cut = [", ", " & ", " feat. ", " ft. "].iter().filter_map(|m| {
-            let at = low.get(from..)?.match_indices(m).map(|f| f.0 + from).find(|at| *m != " & " || !band(*at))?;
+        let cut = marks.iter().filter_map(|m| {
+            let at = low.get(from..)?.match_indices(*m).map(|f| f.0 + from).find(|at| *m != " & " || !band(*at))?;
             Some((at, m.len()))
         }).min().filter(|c| low.len() == rest.len() && rest.is_char_boundary(c.0) && rest.is_char_boundary(c.0 + c.1));
         let (name, more) = match cut {
@@ -312,7 +317,8 @@ pub struct Section {
 }
 
 /// A page: a playlist, an album, an artist, a genre...
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Page {
     pub title: String,
     pub subtitle: String,

@@ -377,6 +377,28 @@ fn change(f: impl FnOnce(&mut Data)) {
     store::save("not-interested.json", &n.0);
 }
 
+/// What somebody turned down on another device of theirs is turned down here, too.
+pub fn bring(v: &serde_json::Value) {
+    let Ok(more) = serde_json::from_value::<Data>(v.clone()) else { return };
+    change(|d| {
+        for e in more.entries {
+            if !d.entries.iter().any(|x| x.is(&e)) {
+                d.entries.push(e);
+            }
+        }
+        d.songs.extend(more.songs);
+    });
+}
+
+/// All of it as it is now, and as it was before.
+pub fn all() -> serde_json::Value {
+    serde_json::to_value(&TURNED_DOWN.lock().unwrap().0).unwrap_or_default()
+}
+
+pub fn put_back(v: serde_json::Value) {
+    change(|d| *d = serde_json::from_value(v).unwrap_or_default());
+}
+
 fn add(e: &Entry) {
     change(|d| {
         d.entries.retain(|x| !x.is(e));

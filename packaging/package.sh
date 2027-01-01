@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-FileCopyrightText: 2026 YesD3v
 # SPDX-License-Identifier: LicenseRef-Yield-1.0
-# Makes Yield.AppImage and yield.deb: package.sh <the built program> <folder for them> <the AppImage runtime>
-# Needs: imagemagick, librsvg or rsvg for the icons (they're drawn from the mark), squashfs-tools, fakeroot, dpkg.
+# Makes Yield.AppImage, yield.deb and yield.pkg.tar.zst (for Arch): package.sh <the built program> <folder for them> <the AppImage runtime>
+# Needs: imagemagick, librsvg or rsvg for the icons (they're drawn from the mark), squashfs-tools, fakeroot, dpkg, zstd.
 set -euo pipefail
 exe=$(realpath "$1"); out=$(realpath -m "$2"); runtime=$(realpath "$3")
 here=$(cd "$(dirname "$0")" && pwd); root=$(dirname "$here")
@@ -49,15 +49,36 @@ Description: All your music in one small app
 END
 fakeroot dpkg-deb --build -Zxz "$deb" "$out/yield.deb" > /dev/null
 
+# ---- for Arch and what's made from it: pacman -U yield.pkg.tar.zst
+arch="$work/arch"; cp -r "$tree" "$arch"; mkdir -p "$arch/usr/share/licenses"; mv "$arch/usr/share/doc/yield" "$arch/usr/share/licenses/yield"; rmdir "$arch/usr/share/doc"
+cat > "$arch/.PKGINFO" <<END
+pkgname = yield
+pkgbase = yield
+pkgver = $version-1
+pkgdesc = All your music in one small app
+url = https://yesdev.net/yield/
+builddate = $(date +%s)
+packager = YesD3v <yesd3v@users.noreply.github.com>
+size = $(du -sb "$arch/usr" | cut -f1)
+arch = x86_64
+license = LicenseRef-Yield-1.0
+$(for d in 'glibc>=2.35' gcc-libs fontconfig freetype2 libpulse libx11 libxcursor libxi libxcb libxkbcommon libxkbcommon-x11 libglvnd; do echo "depend = $d"; done)
+optdepend = mesa: draws with the graphics card
+optdepend = xdg-desktop-portal: picks files and folders
+optdepend = xdg-utils: opens links
+optdepend = noto-fonts-cjk: Chinese, Japanese and Korean
+END
+(cd "$arch" && tar --owner=0 --group=0 --numeric-owner --sort=name -cf - .PKGINFO usr | zstd -19 -q -f -o "$out/yield.pkg.tar.zst")
+
 # ---- the AppImage: a small program that mounts what's packed behind it
 app="$work/Yield.AppDir"; cp -r "$tree" "$app"
 ln -s usr/bin/yield "$app/AppRun"
 cp "$here/yield.desktop" "$app/yield.desktop"
 cp "$icons/256x256/apps/yield.png" "$app/yield.png"; ln -s yield.png "$app/.DirIcon"
-# (Some desktops do without this one. The program looks next to itself first, see build.rs.)
-mkdir -p "$app/usr/lib"
-for l in libxkbcommon-x11.so.0 libxcb-xkb.so.1 libxkbcommon.so.0; do cp -L "/usr/lib/x86_64-linux-gnu/$l" "$app/usr/lib/"; done
+# (Some desktops do without these. The program takes them only where the system doesn't have them, see src/linux/fell.rs.)
+mkdir -p "$app/usr/lib/yield"
+for l in libxkbcommon-x11.so.0 libxcb-xkb.so.1 libxkbcommon.so.0; do cp -L "/usr/lib/x86_64-linux-gnu/$l" "$app/usr/lib/yield/"; done
 mksquashfs "$app" "$work/app.sqfs" -root-owned -noappend -comp zstd -Xcompression-level 19 -b 256K -quiet -no-progress
 cat "$runtime" "$work/app.sqfs" > "$out/Yield.AppImage"
-chmod 755 "$out/Yield.AppImage"
-ls -l "$out"/yield.deb "$out"/Yield.AppImage
+chmod 755 "$out/Yield.AppImage"; chmod 644 "$out/yield.pkg.tar.zst"
+ls -l "$out"/yield.deb "$out"/yield.pkg.tar.zst "$out"/Yield.AppImage
