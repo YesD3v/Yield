@@ -189,13 +189,13 @@ impl App {
             "play" => self.toggle_play(),
             "next" => self.skip(true),
             "previous" => self.previous(),
-            "forward" => self.seek((self.position() + 10.0).min(self.length.max(0.0))),
+            "forward" => self.seek((self.position() + 10.0).min(self.now_length().max(0.0))),
             "back" => self.seek((self.position() - 10.0).max(0.0)),
-            "louder" => self.set_volume(self.set.volume + 0.05),
-            "quieter" => self.set_volume(self.set.volume - 0.05),
+            "louder" => self.set_volume(self.now_volume() + 0.05),
+            "quieter" => self.set_volume(self.now_volume() - 0.05),
             "mute" => self.mute(),
             "like" => {
-                if let Some(s) = self.current.clone() {
+                if let Some(s) = self.now_song() {
                     self.toggle_like(&s);
                 }
             }

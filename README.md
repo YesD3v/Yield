@@ -9,7 +9,7 @@
   <a href="https://discord.gg/P2DFbPX3Qh">Discord</a>
 </p>
 
-A native music player for Windows and Linux, in one file of about 10 MB.
+A native music player for Windows and Linux, in one file of about 12 MB.
 
 All of YouTube Music, and your playlists from Spotify, Apple Music, YouTube Music, Amazon Music, SoundCloud and Deezer. No
 account, no ads, unlimited skips. The interface is drawn with Direct2D (Skia on Linux), songs are decoded with Symphonia and played through
@@ -20,6 +20,13 @@ WASAPI (PulseAudio or PipeWire on Linux). No web view, no runtime to install.
 | Liquid glass | The queue |
 |---|---|
 | ![Home in the Liquid glass look](docs/2.webp) | ![The queue beside Home](docs/4.webp) |
+
+**Device Sync:** attach your PC and your phones once, and your likes, playlists and history stay the same on all of them, and your look too if you want.
+Every device can also control every other one: what plays, the queue and the volume. It goes straight from device to device in your own Wi-Fi,
+encrypted, without a server and without an account. Works with [Yield for Android](https://github.com/YesD3v/yield-android) and
+[for iPhone](https://github.com/YesD3v/yield-ios).
+
+Yield learns from what you play, like and skip, and all of that stays on your devices: there's no telemetry.
 
 ## Getting it
 

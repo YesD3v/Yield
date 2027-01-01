@@ -27,6 +27,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub const PORT: u16 = 48317;
+/// Where devices that are attached to each other meet (link.rs), and where they get to know each other first. (Two places, so a third one can be
+/// added while the first two are connected.)
+pub const SYNC: u16 = 48318;
+pub const ATTACH: u16 = 48319;
 /// The largest package that's taken, and the largest piece of one. What's said before anything is agreed on is short.
 pub const MOST: usize = 64 << 20;
 const PIECE: usize = 64 << 10;
@@ -45,6 +49,8 @@ pub struct Who {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Device {
     pub who: Who,
+    /// Whose it is, when it's about attaching devices: two phones can have the same name.
+    pub from: String,
     id: String,
     at: SocketAddr,
 }
@@ -52,7 +58,7 @@ pub struct Device {
 impl Device {
     /// For test pictures.
     pub fn pretend(name: &str, system: &str) -> Device {
-        Device { who: Who { name: name.into(), system: system.into() }, id: name.into(), at: (Ipv4Addr::LOCALHOST, 9).into() }
+        Device { who: Who { name: name.into(), system: system.into() }, from: String::new(), id: name.into(), at: (Ipv4Addr::LOCALHOST, 9).into() }
     }
 }
 
@@ -85,6 +91,11 @@ pub enum Broke {
 
 pub type Result<T> = std::result::Result<T, Broke>;
 
+/// Something random to call oneself by, or a key.
+pub fn random() -> Option<[u8; 32]> {
+    seal::random::<32>().ok()
+}
+
 /// How somebody who began it can have a say in it.
 #[derive(Default)]
 pub struct Talk {
@@ -114,30 +125,59 @@ impl Talk {
 #[derive(Clone)]
 pub struct Net {
     /// This device's own addresses, one for each network it's in.
-    homes: Vec<Ipv4Addr>,
-    port: u16,
+    pub homes: Vec<Ipv4Addr>,
+    pub port: u16,
     /// Only for tests, where both are on one device: who else there is.
-    others: Vec<SocketAddr>,
+    pub others: Vec<SocketAddr>,
+    /// What it's about: "yield-data" hands something over, "yield-attach" makes two devices know each other.
+    word: &'static str,
+    /// Who calls, so nobody finds themself when they look and wait at once.
+    from: String,
 }
 
 impl Net {
     pub fn real() -> Net {
-        // (A test stays on this PC: `YIELD_NEARBY=its port,the other one's`. It would have Windows ask about the firewall.)
-        if let Some((a, b)) = std::env::var("YIELD_NEARBY").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))) {
-            return Net::here(a, b);
+        // (A test stays on this PC: `YIELD_NEARBY=its port,the other ones'`. It would have Windows ask about the firewall.)
+        let ports: Vec<u16> = std::env::var("YIELD_NEARBY").map(|v| v.split(',').filter_map(|p| p.parse().ok()).collect()).unwrap_or_default();
+        if let [mine, first, more @ ..] = &ports[..] {
+            let mut net = Net::here(*mine, *first);
+            net.others.extend(more.iter().map(|p| SocketAddr::from((Ipv4Addr::LOCALHOST, *p))));
+            return net;
         }
-        Net { homes: if std::env::var_os("YIELD_OFFSCREEN").is_some() { vec![Ipv4Addr::LOCALHOST] } else { homes() }, port: PORT, others: vec![] }
+        Net { homes: if std::env::var_os("YIELD_OFFSCREEN").is_some() { vec![Ipv4Addr::LOCALHOST] } else { homes() }, port: PORT, others: vec![], word: "yield-data", from: String::new() }
+    }
+
+    /// The same for devices that are attached, or want to be. (For a test they're one port further.)
+    pub fn attached(me: &str) -> Net {
+        Net::beside(me, SYNC, 20)
+    }
+
+    /// The same for the page where devices are added.
+    pub fn attaching(me: &str) -> Net {
+        Net::beside(me, ATTACH, 40)
+    }
+
+    /// (`more`: while it's tried out on one computer, the ports are somewhere else, and these are that much further on.)
+    fn beside(me: &str, port: u16, more: u16) -> Net {
+        let n = Net::real();
+        let port = if n.others.is_empty() { port } else { n.port + more };
+        Net { port, others: n.others.iter().map(|o| SocketAddr::new(o.ip(), o.port() + more)).collect(), word: "yield-attach", from: me.into(), ..n }
     }
 
     pub fn here(port: u16, other: u16) -> Net {
-        Net { homes: vec![Ipv4Addr::LOCALHOST], port, others: vec![(Ipv4Addr::LOCALHOST, other).into()] }
+        Net { homes: vec![Ipv4Addr::LOCALHOST], port, others: vec![(Ipv4Addr::LOCALHOST, other).into()], word: "yield-data", from: String::new() }
     }
 
-    fn alone(&self) -> bool {
+    #[cfg(test)]
+    pub fn about(self, word: &'static str, from: &str) -> Net {
+        Net { word, from: from.into(), ..self }
+    }
+
+    pub fn alone(&self) -> bool {
         self.homes == [Ipv4Addr::LOCALHOST]
     }
 
-    fn any(&self) -> Ipv4Addr {
+    pub fn any(&self) -> Ipv4Addr {
         if self.alone() { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED }
     }
 }
@@ -193,12 +233,14 @@ struct Shout<'a> {
     /// It has something to send; the other kind waits for it.
     sends: bool,
     port: u16,
+    word: &'static str,
+    from: &'a str,
 }
 
 impl Shout<'_> {
     /// `answer`: to somebody who called; that isn't answered again. `call`: that one should connect here itself.
     fn text(&self, answer: bool, call: Option<&str>) -> Vec<u8> {
-        let mut v = json!({ "yield-data": 1, "id": self.id, "name": self.me.name, "system": self.me.system, "role": if self.sends { "send" } else { "receive" }, "port": self.port });
+        let mut v = json!({ self.word: 1, "from": self.from, "id": self.id, "name": self.me.name, "system": self.me.system, "role": if self.sends { "send" } else { "receive" }, "port": self.port });
         if answer {
             v["answer"] = true.into();
         }
@@ -233,7 +275,11 @@ struct Finder {
 impl Finder {
     fn new(net: &Net) -> Finder {
         let quiet = |s: UdpSocket| s.set_nonblocking(true).map(|_| s).ok();
-        let door = UdpSocket::bind((net.any(), net.port)).ok().and_then(quiet);
+        // (Somebody else here may have it for a moment.)
+        let door = (0..10).find_map(|n| {
+            std::thread::sleep(Duration::from_millis(if n == 0 { 0 } else { 60 }));
+            UdpSocket::bind((net.any(), net.port)).ok()
+        }).and_then(quiet);
         let calls = net.homes.iter().filter_map(|home| {
             let s = UdpSocket::bind((*home, 0)).ok().and_then(quiet)?;
             let to = if net.alone() {
@@ -241,7 +287,7 @@ impl Finder {
             } else {
                 let _ = s.set_broadcast(true);
                 let [a, b, c, _] = home.octets();
-                vec![(Ipv4Addr::BROADCAST, PORT).into(), (Ipv4Addr::new(a, b, c, 255), PORT).into()]
+                vec![(Ipv4Addr::BROADCAST, net.port).into(), (Ipv4Addr::new(a, b, c, 255), net.port).into()]
             };
             Some((s, to))
         }).collect();
@@ -263,9 +309,9 @@ impl Finder {
             // (Not forever, however much comes in.)
             for _ in 0..64 {
                 let Ok((n, from)) = s.recv_from(&mut buffer) else { break };
-                let Some(v) = serde_json::from_slice::<Value>(&buffer[..n]).ok().filter(|v| v["yield-data"].is_u64()) else { continue };
+                let Some(v) = serde_json::from_slice::<Value>(&buffer[..n]).ok().filter(|v| v[me.word].is_u64()) else { continue };
                 let (Some(id), Some(port), Some(role)) = (v["id"].as_str().filter(|i| !i.is_empty() && i.len() <= 32), v["port"].as_u64().and_then(|p| u16::try_from(p).ok()), v["role"].as_str()) else { continue };
-                if id == me.id || (role == "send") == me.sends {
+                if id == me.id || (role == "send") == me.sends || !me.from.is_empty() && v["from"] == me.from {
                     continue; // itself, or somebody who wants the same
                 }
                 if v["answer"] != true {
@@ -275,7 +321,7 @@ impl Finder {
                 if !me.sends && v["call"].as_str() == Some(me.id) {
                     call = Some(at);
                 }
-                let d = Device { who: who(&v), id: id.into(), at };
+                let d = Device { who: who(&v), from: v["from"].as_str().unwrap_or_default().chars().take(60).collect(), id: id.into(), at };
                 match self.seen.iter().position(|s| s.0.id == d.id) {
                     Some(n) => {
                         news |= self.seen[n].0 != d;
@@ -399,7 +445,7 @@ pub fn send(net: Net, me: Who, about: Value, package: Vec<u8>, tell: impl Fn(Eve
     let talk = Arc::new(Talk::default());
     let t = talk.clone();
     let _ = std::thread::Builder::new().name("nearby".into()).spawn(move || {
-        match reach(&net, &me, &t, &tell).and_then(|(stream, to)| hand_over(stream, &t, &me, &to, &about, &package, &tell)) {
+        match reach(&net, &me, &t, &tell).and_then(|(stream, to)| hand_over(stream, net.word, &t, &me, &to, &about, &package, &tell)) {
             Ok(()) => tell(Event::Sent),
             Err(_) if t.stopped() => {}
             Err(e) => tell(Event::Failed(e)),
@@ -413,13 +459,17 @@ fn reach(net: &Net, me: &Who, talk: &Talk, tell: &impl Fn(Event)) -> Result<(Tcp
     let door = listen(net)?;
     let port = door.local_addr().map_err(|e| Broke::Network(e.to_string()))?.port();
     let (id, mut finder) = (name_of_its_own()?, Finder::new(net));
+    if !net.from.is_empty() {
+        // (This device waits as well, and that's who needs the door: here the answers are enough.)
+        finder.door = None;
+    }
     let (went, came) = std::sync::mpsc::channel::<TcpStream>();
     let mut picked: Option<(Device, Instant)> = None;
     loop {
         if talk.stopped() {
             return Err(Broke::Gone);
         }
-        let shout = Shout { id: &id, me, sends: true, port };
+        let shout = Shout { id: &id, me, sends: true, port, word: net.word, from: &net.from };
         let (news, _) = finder.look(&shout, picked.as_ref().map(|p| p.0.id.as_str()));
         match &picked {
             None => {
@@ -453,13 +503,14 @@ fn name_of_its_own() -> Result<String> {
     Ok(base64url(&seal::random::<9>().map_err(oops)?))
 }
 
-fn hand_over(stream: TcpStream, talk: &Talk, me: &Who, to: &Who, about: &Value, package: &[u8], tell: &impl Fn(Event)) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn hand_over(stream: TcpStream, word: &str, talk: &Talk, me: &Who, to: &Who, about: &Value, package: &[u8], tell: &impl Fn(Event)) -> Result<()> {
     let mut line = Line::new(stream, talk)?;
     let (key, nonce) = (Key::new().map_err(oops)?, seal::random::<16>().map_err(oops)?);
     let public = key.public().map_err(oops)?;
-    line.say(&json!({ "yield-data": 1, "name": me.name, "system": me.system, "promise": base64url(&seal::promise(&public, &nonce)) }))?;
+    line.say(&json!({ word: 1, "name": me.name, "system": me.system, "promise": base64url(&seal::promise(&public, &nonce)) }))?;
     let v = line.hear()?;
-    if v["yield-data"] != 1 {
+    if v[word] != 1 {
         return Err(Broke::Other);
     }
     let (theirs, their_nonce) = (bytes(&v, "key")?, bytes(&v, "nonce")?);
@@ -505,14 +556,14 @@ pub fn receive(net: Net, me: Who, tell: impl Fn(Event) + Send + Sync + 'static) 
                 if t.stopped() {
                     return Ok(None);
                 }
-                let (_, call) = finder.look(&Shout { id: &id, me: &me, sends: false, port }, None);
+                let (_, call) = finder.look(&Shout { id: &id, me: &me, sends: false, port, word: net.word, from: &net.from }, None);
                 let mut stream = door.accept().ok().map(|s| s.0);
                 if let (None, Some(at)) = (&stream, call.filter(|at| called.is_none_or(|c| c.0 != *at || c.1.elapsed() > Duration::from_secs(10)))) {
                     called = Some((at, Instant::now()));
                     stream = TcpStream::connect_timeout(&at, Duration::from_secs(3)).ok();
                 }
                 if let Some(s) = stream {
-                    match take(s, &t, &me, &tell) {
+                    match take(s, net.word, &t, &me, &tell) {
                         Ok(got) => return Ok(Some(got)),
                         Err((true, e)) => return Err(e),
                         Err((false, _)) => {}
@@ -532,7 +583,7 @@ pub fn receive(net: Net, me: Who, tell: impl Fn(Event) + Send + Sync + 'static) 
 }
 
 /// (Whether somebody was asked already, and what went wrong.)
-fn take(stream: TcpStream, talk: &Talk, me: &Who, tell: &impl Fn(Event)) -> std::result::Result<Vec<u8>, (bool, Broke)> {
+fn take(stream: TcpStream, word: &str, talk: &Talk, me: &Who, tell: &impl Fn(Event)) -> std::result::Result<Vec<u8>, (bool, Broke)> {
     let early = |e: Broke| (false, e);
     let late = |e: Broke| (true, e);
     let mut line = Line::new(stream, talk).map_err(early)?;
@@ -541,8 +592,8 @@ fn take(stream: TcpStream, talk: &Talk, me: &Who, tell: &impl Fn(Event)) -> std:
     let from = who(&v);
     let (key, nonce) = (Key::new().map_err(oops).map_err(early)?, seal::random::<16>().map_err(oops).map_err(early)?);
     let public = key.public().map_err(oops).map_err(early)?;
-    line.say(&json!({ "yield-data": 1, "name": me.name, "system": me.system, "key": base64url(&public), "nonce": base64url(&nonce) })).map_err(early)?;
-    if v["yield-data"] != 1 {
+    line.say(&json!({ word: 1, "name": me.name, "system": me.system, "key": base64url(&public), "nonce": base64url(&nonce) })).map_err(early)?;
+    if v[word] != 1 {
         return Err((false, Broke::Other)); // (a newer one: it's been told which one this is)
     }
     let v = line.hear().map_err(early)?;
@@ -690,9 +741,9 @@ mod tests {
         std::thread::spawn(move || {
             let mut finder = Finder::new(&net);
             loop {
-                let (_, call) = finder.look(&Shout { id: "waits", me: &me_r, sends: false, port: 1 }, None);
+                let (_, call) = finder.look(&Shout { id: "waits", me: &me_r, sends: false, port: 1, word: "yield-data", from: "" }, None);
                 if let Some(s) = call.and_then(|at| TcpStream::connect_timeout(&at, Duration::from_secs(2)).ok()) {
-                    let _ = c.send(take(s, &talk, &me_r, &|e| if matches!(e, Event::Met(..)) { talk.answer(true) }).map_err(|e| e.1));
+                    let _ = c.send(take(s, "yield-data", &talk, &me_r, &|e| if matches!(e, Event::Met(..)) { talk.answer(true) }).map_err(|e| e.1));
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(30));

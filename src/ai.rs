@@ -605,7 +605,7 @@ impl App {
             self.drop_from_picks();
             self.drop_from_queue(&crate::taste::rules());
             // The song that has only just started gives way. (One that's been on for a while may end.)
-            if self.current.as_ref().is_some_and(|s| hides(s)) && self.playing() && self.position() < 15.0 {
+            if self.current.as_ref().is_some_and(|s| hides(s)) && self.playing_here() && self.position_here() < 15.0 {
                 self.pass_over();
             }
         }

@@ -18,7 +18,20 @@ struct News {
     fixed: &'static [&'static str],
 }
 
-const ALL: [News; 10] = [
+const ALL: [News; 11] = [
+    News {
+        version: "2027.1.1",
+        added: &[
+            "Device Sync: your library, your look and a remote control, straight between your devices", "Recommendations learn from what you skip, and only on your device",
+            "Crossfade: the next song fades in while the last one fades out", "A waveform progress bar that shows where a song is loud",
+            "A separate equalizer for each pair of headphones and speakers", "Your month as a short show, with a picture to share, in Settings under You",
+            "Check for problems in Settings tries everything Yield needs, and says what helps", "Songs fly into the queue when you add them",
+            "Choose which buttons are at the bottom right, and in which order",
+            "Liquid Glass Slop, a second config from me, in Settings and in the welcome tour",
+        ],
+        changes: &["The play button without its circle on Liquid Glass, or with it, as you like", "YesDev's config is up to date"],
+        fixed: &["Translated lyrics are at the right line in songs that start with a break"],
+    },
     News {
         version: "2026.12.31",
         added: &[

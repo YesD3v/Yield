@@ -64,7 +64,7 @@ fn fit(s: &str) -> Option<String> {
 pub fn activity(app: &App, now_ms: i64) -> Option<Value> {
     let (set, t) = (&app.set, app.current.as_ref()?);
     // (A song that's still loading counts: it's about to play.)
-    let playing = app.playing() || app.resolving && !app.hold;
+    let playing = app.playing_here() || app.resolving && !app.hold;
     if !set.discord_rpc || !playing && !set.discord_while_paused {
         return None;
     }
@@ -93,10 +93,10 @@ pub fn activity(app: &App, now_ms: i64) -> Option<Value> {
         a["status_display_type"] = match set.discord_status.as_str() { "artist" => 1, "song" => 2, _ => 0 }.into();
     }
     // Until it runs there's no telling where it is.
-    if set.discord_show_progress && app.playing() && app.length > 0.0 {
+    if set.discord_show_progress && app.playing_here() && app.length > 0.0 {
         // Discord counts in real time: at another speed the song takes longer or shorter.
         let speed = set.speed.clamp(0.5, 2.0);
-        let start = now_ms - (app.position() / speed * 1000.0) as i64;
+        let start = now_ms - (app.position_here() / speed * 1000.0) as i64;
         a["timestamps"] = json!({"start": start, "end": start + (app.length / speed * 1000.0) as i64});
     }
     if set.discord_buttons {

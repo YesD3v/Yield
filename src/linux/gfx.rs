@@ -223,6 +223,11 @@ const SMOOTH: SamplingOptions = SamplingOptions { max_aniso: 0, use_cubic: false
 const PLAIN: SamplingOptions = SamplingOptions { filter: FilterMode::Nearest, ..SMOOTH };
 
 impl Gfx {
+    /// What draws, and whether that's only the processor. (What the card is called isn't asked here.)
+    pub fn card(&self) -> (String, bool) {
+        (String::new(), self.device.card.is_none())
+    }
+
     pub fn new() -> Result<Gfx> {
         Ok(Self::on(Rc::new(Device::new()), Rc::new(RefCell::new(Fonts::new()))))
     }

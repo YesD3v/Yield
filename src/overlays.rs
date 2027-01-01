@@ -36,6 +36,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, shade: f32) {
             Overlay::Review => review(app, ui),
             Overlay::Update => crate::update::draw(app, ui),
             Overlay::News => crate::news::draw(app, ui),
+            Overlay::Month => crate::month::draw(app, ui),
             Overlay::Welcome | Overlay::None => {}
         }
         ui.g.pop_layer();

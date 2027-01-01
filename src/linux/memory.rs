@@ -26,6 +26,9 @@ pub fn give_back(_quiet: bool) {
     trim();
 }
 
+/// (Linux shares its time out well enough by itself, and what's done here rests now and then.)
+pub fn step_back() {}
+
 /// What was needed for a moment (a page coming in, a song before this one) goes back, once things have calmed down; not
 /// on the window's thread.
 pub fn tidy() {

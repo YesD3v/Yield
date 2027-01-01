@@ -81,6 +81,19 @@ pub fn problem(dir: &Path) -> Option<String> {
     free(dir).is_some_and(|f| f < need + (200 << 20)).then(|| tf("There isn't enough room: it needs {0} GB", &[&format!("{:.1}", need as f64 / (1u64 << 30) as f64)]))
 }
 
+/// Whether what Yield keeps can be written down at all.
+pub fn writes() -> bool {
+    let test = DATA.join(".try");
+    let ok = fs::create_dir_all(&*DATA).and_then(|_| fs::write(&test, "1")).is_ok() && fs::read(&test).is_ok_and(|b| b == b"1");
+    let _ = fs::remove_file(test);
+    ok
+}
+
+/// How much room is left for songs.
+pub fn left() -> Option<u64> {
+    free(if CACHE.exists() { &CACHE } else { &DATA })
+}
+
 /// How much room is left there.
 fn free(dir: &Path) -> Option<u64> {
     #[cfg(windows)]

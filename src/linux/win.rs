@@ -111,6 +111,12 @@ fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Option<T>) -> Op
     now.as_mut().and_then(f)
 }
 
+/// A picture to paste somewhere else.
+pub fn copy_picture(p: &gfx::Pixels) -> bool {
+    let rgba: Vec<u8> = p.data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    with_clipboard(|c| c.set_image(arboard::ImageData { width: p.w as usize, height: p.h as usize, bytes: rgba.into() }).ok()).is_some()
+}
+
 pub fn copy(text: &str) {
     with_clipboard(|c| c.set_text(text).ok());
 }
@@ -512,7 +518,7 @@ impl Yield {
     }
 
     fn title(&self) -> String {
-        self.app.current.as_ref().map_or("Yield".into(), |s| format!("{} · {}", s.title, s.artist))
+        self.app.now_song().as_ref().map_or("Yield".into(), |s| format!("{} · {}", s.title, s.artist))
     }
 
     /// Draws a frame if one is needed. True if another one is wanted right after.
@@ -780,6 +786,16 @@ impl Yield {
                     let name = self.app.config_out.as_ref().map(|c| c.0.clone()).unwrap_or_default();
                     desktop::save(name, owner, |app, f| app.write_data(&f));
                 }
+                WindowAction::SavePicture => desktop::save(self.app.month_name(), owner, |app, f| {
+                    app.picture_to = Some(f);
+                    app.actions.push(WindowAction::WritePicture);
+                }),
+                WindowAction::WritePicture => {
+                    if let Some(f) = self.app.picture_to.take() {
+                        self.app.save_month(&mut self.ui, &f);
+                    }
+                }
+                WindowAction::CopyPicture => self.app.copy_month(&mut self.ui),
                 WindowAction::PickMix => desktop::pick(desktop::Pick::Picture, owner, |app, mut f| {
                     (app.set.mix_image, app.set.mix_own) = (f.pop(), true);
                     app.save_settings();
@@ -827,7 +843,7 @@ impl Yield {
                 }
             }
         }
-        if (self.now.mini, self.now.volume, self.now.shuffle, self.now.repeat) != (self.app.mini, self.app.set.volume, self.app.shuffle, self.app.repeat) {
+        if (self.now.mini, self.now.volume, self.now.shuffle, self.now.repeat) != (self.app.mini, self.app.now_volume(), self.app.now_shuffle(), self.app.now_repeat()) {
             self.show_media(false);
         }
     }
@@ -949,15 +965,15 @@ impl Yield {
             position: app.position(),
             at: Some(Instant::now()),
             speed: app.set.speed,
-            playing: app.playing() || app.resolving && !app.hold,
-            shuffle: app.shuffle,
-            repeat: app.repeat,
-            volume: app.set.volume,
+            playing: app.playing() || app.now_loading(),
+            shuffle: app.now_shuffle(),
+            repeat: app.now_repeat(),
+            volume: app.now_volume(),
             mini: app.mini,
-            length: app.length,
+            length: app.now_length(),
             ..Default::default()
         };
-        if let Some(s) = &app.current {
+        if let Some(s) = &app.now_song() {
             let key = id(s.key());
             (now.key, now.title, now.artist, now.album) = (Some(key), s.title.clone(), s.artist.clone(), s.album.clone());
             let cover = links::cover(s);
@@ -1155,7 +1171,7 @@ impl Yield {
             m.busy = None;
             m.settle(app, area);
         }
-        m.dirty |= app.playing() || app.resolving && !app.hold || m.wake.take_if(|w| *w <= Instant::now()).is_some();
+        m.dirty |= app.playing() || app.now_loading() || m.wake.take_if(|w| *w <= Instant::now()).is_some();
     }
 
     fn on_mini(&mut self, events: &ActiveEventLoop, e: WindowEvent) {
@@ -1226,8 +1242,8 @@ impl Yield {
                     MouseScrollDelta::PixelDelta(p) => (p.y / scale / 40.0) as f32,
                 };
                 if y != 0.0 {
-                    app.set_volume(((app.set.volume + (y.signum() * y.abs().min(1.0)) as f64 * 0.05) * 100.0).round() / 100.0);
-                    m.state.note = Some((crate::lang::tf("Volume {0}%", &[&((app.set.volume * 100.0).round() as i32)]), m.ui.now + 1.1));
+                    app.set_volume(((app.now_volume() + (y.signum() * y.abs().min(1.0)) as f64 * 0.05) * 100.0).round() / 100.0);
+                    m.state.note = Some((crate::lang::tf("Volume {0}%", &[&((app.now_volume() * 100.0).round() as i32)]), m.ui.now + 1.1));
                 }
             }
             WindowEvent::RedrawRequested | WindowEvent::ScaleFactorChanged { .. } => {}

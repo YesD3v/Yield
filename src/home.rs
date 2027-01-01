@@ -16,7 +16,7 @@ use crate::covers::{self, Picture};
 use crate::lang::{t, tf};
 use crate::model::*;
 use crate::net::{self, Error, Result};
-use crate::{images, links, store, taste, ytm};
+use crate::{habits, images, links, store, taste, ytm};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -80,6 +80,8 @@ pub struct Taste {
     pub use_playlists: bool,
     /// Types of music to play more or less of: "more" or "less". (None at all is a thing turned down, see taste.rs.)
     pub styles: std::collections::BTreeMap<String, String>,
+    /// Songs and artists that were skipped too often and got another chance, and when (see habits.rs).
+    pub again: std::collections::BTreeMap<String, String>,
     pub hidden_rows: Vec<String>,
     pub new_picks: String,
     pub charts: String,
@@ -108,6 +110,7 @@ impl Default for Taste {
             use_liked: true,
             use_playlists: true,
             styles: Default::default(),
+            again: Default::default(),
             hidden_rows: vec![],
             new_picks: "daily".into(),
             charts: String::new(),
@@ -146,14 +149,15 @@ impl Taste {
         if self.depth == 50.0 || listeners <= 0 { 1.0 } else { (listeners as f64 / 2e6).powf((50.0 - self.depth) / 50.0 * 0.35).clamp(0.15, 6.0) }
     }
     pub fn allows(&self, s: &Track) -> bool {
-        (self.explicit || s.is_explicit != Some(true)) && !taste::rules().song(s) && !crate::ai::hides(s)
+        (self.explicit || s.is_explicit != Some(true)) && !taste::rules().song(s) && !crate::ai::hides(s) && !(self.use_skips && habits::now().out(s))
     }
     /// More, less or as usual of an artist, by the type of music they make; 0 if that or the artist was turned down.
     fn weight(&self, artist: &str) -> f64 {
         if taste::rules().artist(artist) {
             return 0.0;
         }
-        match taste::style_of(artist).and_then(|s| self.styles.get(s)).map(String::as_str) {
+        let skipped = if self.use_skips { habits::now().artist(artist) } else { 1.0 };
+        skipped * match taste::style_of(artist).and_then(|s| self.styles.get(s)).map(String::as_str) {
             Some("more") => 3.0,
             Some("less") => 0.3,
             _ => 1.0,
@@ -734,12 +738,20 @@ fn learn(heard: &[Listen], liked: &[Song], library: &[Song], rules: &Taste) -> K
     let life = rules.by(&rules.pace, 75.0, 6.0, 21.0);
     // (What's liked or in the library knows more about a song than a play of it does.)
     liked.iter().chain(library).for_each(|s| known.know(s));
+    // How much of each artist is skipped: a skip counts that much against them. (Nearly nothing for the one you hear all day.)
+    let mut shares: HashMap<String, (f64, f64)> = HashMap::new();
+    for l in heard {
+        let c = shares.entry(people(&song_of(l)).into_iter().next().unwrap_or_default().to_lowercase()).or_default();
+        if l.fraction < 0.4 && l.seconds < 30.0 { c.0 += 1.0 } else { c.1 += 1.0 }
+    }
     for l in heard {
         let s = song_of(l);
         let signal = if l.fraction >= 0.8 { 1.0 } else if l.fraction >= 0.4 { 0.5 } else if l.seconds < 30.0 { -0.4 } else { 0.1 };
         if if signal > 0.0 { rules.use_plays } else { rules.use_skips } {
             let w = signal * 0.5f64.powf(days_since(&l.at_utc) / life);
-            known.credit(people(&s), w);
+            let who = people(&s);
+            let share = who.first().and_then(|a| shares.get(&a.to_lowercase())).map_or(1.0, |c| c.0 / (c.0 + c.1));
+            known.credit(who, if w < 0.0 { w * 1.6 * share } else { w });
             *known.tracks.entry(l.key.clone()).or_default() += w;
         }
         known.know(&s);

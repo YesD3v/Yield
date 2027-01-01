@@ -1,6 +1,6 @@
 {
   "title": "YesDev's",
-  "yield_version": "2026.12.27.2",
+  "yield_version": "2027.1.1",
   "settings": {
     "BackdropBrightness": 50.0,
     "BackdropColor1": "#6F6F67",
@@ -10,8 +10,11 @@
     "BackdropMotionFps": 30.0,
     "BackdropTint": 79.0,
     "BarFills": false,
-    "BarLine": 6.0,
+    "BarHidden": [],
+    "BarLine": 7.0,
+    "BarOrder": [],
     "BarSize": 115.0,
+    "BarWave": false,
     "Bass": 0.0,
     "CinemaBarHides": true,
     "CinemaBarSeconds": 1.0,
@@ -19,11 +22,11 @@
     "CinemaLyrics": {
       "Blur": 200.0,
       "Gap": 300.0,
-      "Size": 100.0
+      "Size": 135.0
     },
+    "CinemaMotion": true,
     "CinemaVideo": true,
     "CinemaVideoBlur": 15.0,
-    "CinemaMotion": false,
     "CloseToTray": false,
     "ControlIcons": {
       "Size": 100.0,
@@ -32,9 +35,15 @@
     "CoverBright": 0.0,
     "CoverColor": "most",
     "CoverColorful": 100.0,
+    "Crossfade": 0.0,
     "DoubleClick": "play",
     "EqEnabled": true,
     "EqGains": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
       0.0,
       0.0,
       0.0,
@@ -71,7 +80,7 @@
     "LogoFadeRest": 0.0,
     "LogoFadeTo": "",
     "LogoFadeWay": "slant",
-    "LogoFill": "fade",
+    "LogoFill": "flat",
     "LogoSize": 130.0,
     "Look": "halftone",
     "LookColor": "#F2F2F0",
@@ -105,13 +114,14 @@
     "PauseOnUnplug": true,
     "PitchFollows": false,
     "PlayCircle": 100.0,
+    "PlayLook": "auto",
     "PlayOnReplug": false,
     "PlayerIcons": {
-      "Back": "dynamic1#FFA8A9",
-      "Color": "dynamic1",
+      "Back": "",
+      "Color": "",
       "FadeTo": "dynamic2",
       "Fill": "flat",
-      "On": "dynamic1",
+      "On": "",
       "Size": 130.0,
       "Weight": 100.0
     },
@@ -136,7 +146,7 @@
     "SideLyrics": {
       "Blur": 200.0,
       "Gap": 200.0,
-      "Size": 100.0
+      "Size": 135.0
     },
     "SidebarCollapsed": true,
     "SidebarHidden": [

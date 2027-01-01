@@ -1028,7 +1028,7 @@ fn look_panel(app: &mut App, ui: &mut Ui, r: Rect, sound: f32) {
 /// The song: its cover, words and controls. They're laid out 420 wide; `o` and `k` are where that is and how big.
 fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k: f32) {
     let p = ui.p;
-    let Some(s) = app.current.clone() else { return };
+    let Some(s) = app.now_song() else { return };
     let at = |x: f32, y: f32| (o.0 + x * k, o.1 + y * k);
     let c = rect(o.0, o.1, w * k, w * k);
     // A new cover fades in over the old one, once it's there.
@@ -1047,7 +1047,7 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
         }
     }
     // Paused, the cover steps back; when the music goes on it comes forward again.
-    let plays = app.playing() || app.resolving && !app.hold;
+    let plays = app.playing() || app.now_loading();
     let near = ui.drift(id("cinema near"), if plays { 1.0 } else { 0.0 }, 620.0);
     ui.g.push_move(scaled(0.84 + 0.16 * near, c.mid().0, c.mid().1));
     let shown = v.cover.clone().unwrap_or_else(|| s.clone());
@@ -1090,7 +1090,7 @@ fn song(app: &mut App, ui: &mut Ui, v: &mut LyricView, w: f32, o: (f32, f32), k:
     let shown = screens::seek_line(app, ui, rect(lx, ly, w * k, 16.0), "cinema");
     let f = Font::new(12.0 * k.clamp(0.9, 1.3), 600);
     ui.g.text(&crate::model::clock(shown), rect(lx, ly + 19.0, 80.0, 20.0), &f, p.subtle);
-    ui.g.text(&crate::model::clock(app.length), rect(lx + w * k - 80.0, ly + 19.0, 80.0, 20.0), &f.right(), p.subtle);
+    ui.g.text(&crate::model::clock(app.now_length()), rect(lx + w * k - 80.0, ly + 19.0, 80.0, 20.0), &f.right(), p.subtle);
     let (px, py) = at(w / 2.0, w + 190.0);
     crate::bar::transport(app, ui, (px, py.max(ly + 70.0)), &crate::bar::Keys::usual(if k > 0.7 { 1.5 * k.max(0.8) } else { 1.0 }), "cinema");
     let (_, vy) = at(0.0, w + 250.0);

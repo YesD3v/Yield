@@ -156,13 +156,13 @@ impl Player {
     fn seek(&self, by: i64) {
         app::post(move |a| {
             let to = a.position() + by as f64 / 1e6;
-            if to >= a.length && a.length > 0.0 { a.skip(true) } else { a.seek(to.max(0.0)) }
+            if to >= a.now_length() && a.now_length() > 0.0 { a.skip(true) } else { a.seek(to.max(0.0)) }
         });
     }
     fn set_position(&self, which: ObjectPath<'_>, to: i64) {
         // (Meant for a song that's over by now: left alone.)
         if self.now().key.is_some_and(|k| track(k) == which) {
-            app::post(move |a| if (0.0..=a.length).contains(&(to as f64 / 1e6)) { a.seek(to as f64 / 1e6) });
+            app::post(move |a| if (0.0..=a.now_length()).contains(&(to as f64 / 1e6)) { a.seek(to as f64 / 1e6) });
         }
     }
     fn open_uri(&self, _uri: String) {}
@@ -184,7 +184,7 @@ impl Player {
         };
         app::post(move |a| {
             for _ in 0..3 {
-                if a.repeat != to {
+                if a.now_repeat() != to {
                     a.cycle_repeat();
                 }
             }
@@ -324,7 +324,7 @@ impl ksni::Tray for Icon {
     }
     fn scroll(&mut self, by: i32, way: ksni::Orientation) {
         if matches!(way, ksni::Orientation::Vertical) {
-            app::post(move |a| a.set_volume(((a.set.volume + if by > 0 { -0.05 } else { 0.05 }) * 100.0).round() / 100.0));
+            app::post(move |a| a.set_volume(((a.now_volume() + if by > 0 { -0.05 } else { 0.05 }) * 100.0).round() / 100.0));
         }
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -518,10 +518,11 @@ pub fn pick(what: Pick, owner: Option<u32>, then: impl FnOnce(&mut App, Vec<Stri
 
 /// Asks where a file goes that would be called `name`.
 pub fn save(name: String, owner: Option<u32>, then: impl FnOnce(&mut App, String) + Send + 'static) {
-    ask(Pick::Save, name, owner, |app, mut f| {
+    let end = if name.ends_with(".png") { ".png" } else { ".json" };
+    ask(Pick::Save, name, owner, move |app, mut f| {
         if let Some(f) = f.pop() {
             // (These windows don't add it by themselves.)
-            then(app, if f.to_lowercase().ends_with(".json") { f } else { f + ".json" });
+            then(app, if f.to_lowercase().ends_with(end) { f } else { f + end });
         }
     });
 }

@@ -108,6 +108,18 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         app.set.bass = bass;
         sound = true;
     }
+    let about = match app.output_called.as_ref().filter(|o| app.set.sound_by_device && app.output.as_ref() == Some(&o.0)) {
+        Some(o) => tf("Now set: {0}", &[&o.1]),
+        None => t("Equalizer and bass switch along with your headphones and speakers").into(),
+    };
+    let mut each = app.set.sound_by_device;
+    if r.switch(ui, &icons::HEADPHONES, "Separate for each device", &about, &mut each) {
+        app.set.sound_by_device = each;
+        if each {
+            app.look_at_output();
+        }
+        sound = true;
+    }
     r.line(ui, 20.0);
     sound |= presets(app, ui, r, &gains);
     let own = app.set.eq_own.iter().position(|c| same(&c.gains));

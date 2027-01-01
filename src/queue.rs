@@ -120,7 +120,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
     let now = ui.now;
     let coming = app.coming(400);
     let played: Vec<Song> = app.history.iter().rev().cloned().collect();
-    let current = app.current.clone();
+    let current = app.now_song();
 
     // Everything in it, from the top: each under a name that stays with it while others come and go.
     let mut rows: Vec<Row> = Vec::with_capacity(played.len() + coming.len() + 4);
@@ -257,7 +257,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, v: &mut QueueView, r: Rect) {
     label(ui, if finding || app.comes_picked() { "Songs you might like" } else { "Up next" }, x + 6.0, y + 20.0);
     if !coming.is_empty() {
         if ui.icon_button(id("queue save"), &icons::PLAYLIST, rect(x + w - 60.0, y + 12.0, 28.0, 28.0), 13.0, t("Save the queue as a playlist"), false) {
-            let all = app.current.iter().cloned().chain(coming.iter().map(|c| c.0.clone())).collect();
+            let all = app.now_song().iter().cloned().chain(coming.iter().map(|c| c.0.clone())).collect();
             app.edit_playlist(None, all);
         }
         if ui.icon_button(id("queue clear"), &icons::REMOVE, rect(x + w - 30.0, y + 12.0, 28.0, 28.0), 13.0, t("Clear the queue"), false) {

@@ -128,6 +128,8 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         return;
     }
 
+    app.month_row(ui, r);
+
     // The artists: the first one is the largest.
     r.label(ui, "Top artists");
     r.card(ui);
@@ -241,7 +243,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: &mut Rows) {
 }
 
 /// "2026-10-27T…" as "October 2026".
-fn month(iso: &str) -> String {
+pub fn month(iso: &str) -> String {
     const NAMES: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     let mut parts = iso.split('-');
     let (Some(y), Some(m)) = (parts.next(), parts.next().and_then(|m| m.parse::<usize>().ok())) else { return String::new() };

@@ -42,7 +42,7 @@ const FILLS: &[&str] = &["flat", "fade"];
 const ALL: &[(&str, Is)] = &[
     // the window
     ("/ShowLyrics", Yes), ("/ShowQueue", Yes), ("/RightPanelWidth", Num(280.0, 640.0)), ("/SidebarCollapsed", Yes), ("/SidebarOrder", Names(SIDE)), ("/SidebarHidden", Names(SIDE)),
-    ("/SidebarWidth", Num(48.0, 120.0)), ("/BarSize", Num(70.0, 150.0)), ("/BarLine", Num(2.0, 14.0)), ("/BarFills", Yes), ("/LibraryOrder", One(&["own", "az", "added"])), ("/LibraryList", Yes),
+    ("/SidebarWidth", Num(48.0, 120.0)), ("/BarSize", Num(70.0, 150.0)), ("/BarLine", Num(2.0, 14.0)), ("/BarFills", Yes), ("/BarWave", Yes), ("/BarOrder", Names(crate::bar::RIGHT)), ("/BarHidden", Names(crate::bar::RIGHT)), ("/PlayLook", One(&["auto", "circle", "plain"])), ("/LibraryOrder", One(&["own", "az", "added"])), ("/LibraryList", Yes),
     ("/ShowStats", Yes), ("/CloseToTray", Yes), ("/DoubleClick", One(&["play", "only", "next", "queue"])),
     // icons and the logo
     ("/SidebarIcons/Size", Num(80.0, 150.0)), ("/SidebarIcons/Weight", Num(40.0, 150.0)), ("/SidebarIcons/Fill", One(FILLS)), ("/SidebarIcons/Color", Paint), ("/SidebarIcons/FadeTo", Paint), ("/SidebarIcons/On", Paint), ("/SidebarIcons/Back", Paint),
@@ -65,7 +65,7 @@ const ALL: &[(&str, Is)] = &[
     ("/CoverColor", One(&["most", "vivid", "bright", "deep"])), ("/CoverColorful", Num(0.0, 200.0)), ("/CoverBright", Num(-100.0, 100.0)),
     // the sound
     ("/Speed", Num(0.5, 2.0)), ("/Semitones", Num(-12.0, 12.0)), ("/PitchFollows", Yes), ("/Reverb", Num(0.0, 100.0)), ("/Room", One(&["room", "hall", "space"])), ("/Orbit", Yes), ("/OrbitSeconds", Num(3.0, 30.0)),
-    ("/EqEnabled", Yes), ("/EqGains", Bands), ("/Bass", Num(0.0, 100.0)), ("/Scene", One(&["", "water", "wall", "mall", "rain", "concert", "vinyl", "tape", "radio", "lofi", "hollow"])), ("/SceneMuch", Num(10.0, 100.0)), ("/SameLoudness", Yes), ("/LoudnessLevel", One(&["quiet", "normal", "loud"])), ("/PauseOnUnplug", Yes), ("/PlayOnReplug", Yes),
+    ("/EqEnabled", Yes), ("/EqGains", Bands), ("/Bass", Num(0.0, 100.0)), ("/Crossfade", Num(0.0, 12.0)), ("/Scene", One(&["", "water", "wall", "mall", "rain", "concert", "vinyl", "tape", "radio", "lofi", "hollow"])), ("/SceneMuch", Num(10.0, 100.0)), ("/SameLoudness", Yes), ("/LoudnessLevel", One(&["quiet", "normal", "loud"])), ("/PauseOnUnplug", Yes), ("/PlayOnReplug", Yes),
     // lyrics
     ("/SideLyrics/Size", Num(60.0, 160.0)), ("/SideLyrics/Gap", Num(20.0, 300.0)), ("/SideLyrics/Blur", Num(0.0, 200.0)), ("/CinemaLyrics/Size", Num(60.0, 160.0)), ("/CinemaLyrics/Gap", Num(20.0, 300.0)), ("/CinemaLyrics/Blur", Num(0.0, 200.0)),
     ("/CinemaBarHides", Yes), ("/CinemaBarSeconds", Num(1.0, 15.0)), ("/CinemaCover", Num(50.0, 100.0)), ("/CinemaVideo", Yes), ("/CinemaVideoBlur", Num(0.0, 100.0)), ("/CinemaMotion", Yes), ("/LyricsFirst", One(&["auto", "netease", "lrclib", "youtube"])),
@@ -160,16 +160,20 @@ const LONG: usize = 40;
 const MOST: u64 = 16 << 20;
 const ICON: usize = 1 << 20;
 
-/// The ones everybody has: the one of the person who makes Yield, and Yield as it comes.
-fn everyones() -> &'static [Config; 2] {
-    static ALL: std::sync::LazyLock<[Config; 2]> = std::sync::LazyLock::new(|| {
-        [serde_json::from_str(include_str!("../assets/configs/yesdev.json")).expect("a config"), Config { title: "Yield".into(), ..Default::default() }]
+/// How many of the ones everybody has are from the one who makes Yield.
+pub const MAKERS: usize = 2;
+
+/// The ones everybody has: those of the person who makes Yield, and Yield as it comes.
+fn everyones() -> &'static [Config; MAKERS + 1] {
+    static ALL: std::sync::LazyLock<[Config; MAKERS + 1]> = std::sync::LazyLock::new(|| {
+        let read = |text: &str| serde_json::from_str::<Config>(text).expect("a config");
+        [read(include_str!("../assets/configs/yesdev.json")), read(include_str!("../assets/configs/liquid-glass-slop.json")), Config { title: "Yield".into(), ..Default::default() }]
     });
     &ALL
 }
 
-/// Those settings with the config of the one who makes Yield on, and the way Yield comes. (Neither has icons of its own.)
-pub fn with_everyones(s: &Settings) -> [Settings; 2] {
+/// Those settings with each config of the one who makes Yield on, and the way Yield comes. (None has icons of its own.)
+pub fn with_everyones(s: &Settings) -> [Settings; MAKERS + 1] {
     everyones().each_ref().map(|c| c.on(s, &HashMap::new()))
 }
 
@@ -180,7 +184,7 @@ fn clean(name: &str) -> String {
 }
 
 /// Puts a value where `path` says, with what's around it.
-fn put(all: &mut Map<String, Value>, path: &str, v: Value) {
+pub fn put(all: &mut Map<String, Value>, path: &str, v: Value) {
     match path[1..].split_once('/') {
         Some((group, name)) => {
             if let Some(g) = all.entry(group).or_insert_with(|| json!({})).as_object_mut() {
@@ -562,23 +566,24 @@ impl App {
         }
     }
 
-    /// Whether the config of the one who makes Yield is on.
-    pub fn has_yesdevs(&self) -> bool {
-        everyones()[0].same(&self.config_now(""))
+    /// Which config of the one who makes Yield is on, if any.
+    pub fn makers_config(&self) -> Option<usize> {
+        let now = self.config_now("");
+        everyones()[..MAKERS].iter().position(|c| c.same(&now))
     }
 
-    /// Puts it on, for the tour: that shows what it does, so nothing is said about it. What was there is kept as always.
-    pub fn take_yesdevs(&mut self) {
-        let title = &everyones()[0].title;
+    /// Puts that one on, for the tour: that shows what it does, so nothing is said about it. What was there is kept as always.
+    pub fn take_makers(&mut self, n: usize) {
+        let title = &everyones()[n].title;
         self.keep_now(&tf("Before {0}", &[title]));
         self.configs.on = title.clone();
         self.configs_changed();
-        let [new, _] = with_everyones(&self.usual_settings());
-        self.take_settings(new);
+        let new = with_everyones(&self.usual_settings()).into_iter().nth(n);
+        self.take_settings(new.unwrap_or_default());
     }
 
     /// Goes back from it to these, as if nothing had been.
-    pub fn leave_yesdevs(&mut self, to: Settings) {
+    pub fn leave_makers(&mut self, to: Settings) {
         let now = Config::of(&to, "");
         self.configs.on = everyones().iter().chain(&self.configs.saved).find(|c| c.same(&now)).map_or(String::new(), |c| c.title.clone());
         if self.configs.before.first().is_some_and(|b| b.same(&now)) {
@@ -714,7 +719,7 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
             let on = on.next().unwrap_or(false);
             let last = c.title == app.configs.on && !matches!(w, Which::Before(_));
             let (icon, about) = match w {
-                Which::Everyones(0) => (&icons::SPARK, "From the one who makes Yield"),
+                Which::Everyones(0..MAKERS) => (&icons::SPARK, "From the one who makes Yield"),
                 Which::Everyones(_) => (&icons::UNDO, "The way it comes"),
                 Which::Saved(_) if c.shared => (&icons::DOWNLOAD, "Imported"),
                 Which::Saved(_) => (&icons::ARTIST, "Yours"),
@@ -788,13 +793,16 @@ mod tests {
     }
 
     #[test]
-    fn the_tour_can_take_yesdevs_and_go_back() {
+    fn the_tour_can_take_the_makers_and_go_back() {
         let mine = Settings { icon_set: "thin".into(), bar_size: 90.0, language: "de".into(), volume: 0.31, ..Default::default() };
-        let [yesdevs, came] = with_everyones(&mine);
-        assert!(everyones()[0].same(&Config::of(&yesdevs, "")) && !everyones()[0].same(&Config::of(&mine, "")));
+        let [yesdevs, slop, came] = with_everyones(&mine);
+        assert!(everyones()[0].same(&Config::of(&yesdevs, "")) && !everyones()[0].same(&Config::of(&mine, "")) && !everyones()[0].same(&Config::of(&slop, "")));
         assert_eq!((yesdevs.icon_set.as_str(), yesdevs.bar_size, came.icon_set.as_str(), came.bar_size), ("solid", 115.0, "yield", 100.0));
+        assert_eq!((yesdevs.look.as_str(), slop.look.as_str(), slop.bar_fills), ("halftone", "glass", true));
+        // One after the other is the same as going there right away.
+        assert!(everyones()[1].same(&Config::of(&with_everyones(&yesdevs)[1], "")) && everyones()[0].same(&Config::of(&with_everyones(&slop)[0], "")));
         // (What's only theirs stays.)
-        assert!([&yesdevs, &came].iter().all(|s| s.language == "de" && s.volume == 0.31));
+        assert!([&yesdevs, &slop, &came].iter().all(|s| s.language == "de" && s.volume == 0.31));
     }
 
     /// Every setting is one that could have been set by hand.
@@ -845,14 +853,16 @@ mod tests {
 
     #[test]
     fn the_ones_everybody_has() {
-        let [mine, plain] = everyones();
-        assert_eq!((mine.title.as_str(), plain.title.as_str()), ("YesDev's", "Yield"));
+        let [mine, slop, plain] = everyones();
+        assert_eq!((mine.title.as_str(), slop.title.as_str(), plain.title.as_str()), ("YesDev's", "Liquid Glass Slop", "Yield"));
         let s = mine.on(&Settings::default(), &none());
         assert!(sound(&s) && s.icon_set == "solid" && s.bar_size == 115.0 && !mine.same(plain));
+        assert!(sound(&slop.on(&Settings::default(), &none())) && !slop.same(plain) && !slop.same(mine));
         assert!(plain.same(&Config::of(&Settings::default(), "")));
         // Everything in it is known, and nothing is missing.
-        let all = Value::Object(mine.settings.clone());
-        assert!(ALL.iter().all(|(path, is)| all.pointer(path).is_some_and(|v| is.fit(v).is_some())));
+        for all in [mine, slop].map(|c| Value::Object(c.settings.clone())) {
+            assert!(ALL.iter().all(|(path, is)| all.pointer(path).is_some_and(|v| is.fit(v).is_some())));
+        }
     }
 
     #[test]
@@ -885,7 +895,7 @@ mod tests {
     #[test]
     fn every_setting_goes_along_or_stays() {
         // What belongs to the device: its windows, speakers, storage, files and way to the internet. And what's only remembered.
-        let stays = ["Volume", "WindowPlace", "WindowMaximized", "OutputDevice", "OutputName", "MiniLeft", "MiniTop", "OfflineMode", "ProxyMode", "Proxy", "ProxyOnlyYoutube", "UpdatesAuto", "SkippedUpdate", "CacheLimitMb", "PagesLimitMb", "CoversLimitMb", "CoversHeldMb",
+        let stays = ["Volume", "WindowPlace", "WindowMaximized", "OutputDevice", "OutputName", "SoundByDevice", "DeviceSounds", "MiniLeft", "MiniTop", "OfflineMode", "ProxyMode", "Proxy", "ProxyOnlyYoutube", "UpdatesAuto", "SkippedUpdate", "CacheLimitMb", "PagesLimitMb", "CoversLimitMb", "CoversHeldMb",
             "OwnFonts", "FontsGone", "ToldRunning", "Welcomed", "LastVersion"];
         // What goes along with the icons, the library and the pictures.
         let otherwise = ["IconSet", "OwnIconSets", "OwnIcons", "Shortcuts", "SavedCollections", "PinnedLibrary", "LibraryCustom", "MixOwn", "MixImage"];

@@ -60,6 +60,19 @@ pub fn agree(mine: Key, theirs: &[u8], first: (&[u8], &[u8]), second: (&[u8], &[
     Ok(Agreed { first: Seal::new(derive(&all, &secret, "first"))?, second: Seal::new(derive(&all, &secret, "second"))?, number: format!("{:03} {:03}", n / 1000, n % 1000) })
 }
 
+/// Shows that somebody has this key, without showing it: only who has it, too, can make the same out of these.
+pub fn tag(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    hmac(key, parts)
+}
+
+/// Two that know each other (they have the key `pair`) agree on new ones for this once. What was said stays secret even if
+/// somebody gets hold of `pair` later. The first seal is for the one that began.
+pub fn agree_again(mine: Key, theirs: &[u8], pair: &[u8], first: (&[u8], &[u8]), second: (&[u8], &[u8])) -> Result<(Seal, Seal)> {
+    let secret = [&mine.with(theirs)?[..], pair].concat();
+    let all = sha256(&[b"yield sync 1", first.0, first.1, second.0, second.1].concat());
+    Ok((Seal::new(derive(&all, &secret, "first"))?, Seal::new(derive(&all, &secret, "second"))?))
+}
+
 /// Seals what goes one way, or opens it at the other end. Every piece has its number: none can be left out, said twice, or put
 /// in another place.
 pub struct Seal {

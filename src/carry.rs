@@ -59,7 +59,7 @@ fn about(v: &Value) -> Value {
 }
 
 /// Every part of a list that can be read. (One odd song doesn't take the others with it.)
-fn each<T: DeserializeOwned>(v: &Value) -> Vec<T> {
+pub fn each<T: DeserializeOwned>(v: &Value) -> Vec<T> {
     v.as_array().into_iter().flatten().filter_map(|x| serde_json::from_value(x.clone()).ok()).collect()
 }
 
@@ -75,16 +75,21 @@ fn is_here(path: &str) -> bool {
 }
 
 /// A picture's address, if it's one that works everywhere.
-fn picture(url: Option<String>) -> Option<String> {
+pub fn picture(url: Option<String>) -> Option<String> {
     url.filter(|u| u.starts_with("https://") || u.starts_with("http://") || crate::images::is_drawn(u))
 }
 
 /// Songs as they came. One that was a file over there is looked for like any other, unless that file is here too.
-fn songs(v: &Value) -> Vec<Song> {
+pub fn songs(v: &Value) -> Vec<Song> {
     // (One that Spotify took down has no name any more, but still its place in a list.)
     each::<Track>(v).into_iter().filter(|s| !s.title.trim().is_empty() || s.spotify_id.is_some()).map(|s| {
         Arc::new(Track { image_url: picture(s.image_url), local_path: s.local_path.filter(|p| is_here(p)), ..s })
     }).collect()
+}
+
+/// One of them.
+pub fn song(v: &Value) -> Option<Song> {
+    songs(&json!([v])).pop()
 }
 
 /// Adds the songs that aren't there yet, after the ones that are. Returns how many those were.
@@ -106,7 +111,7 @@ fn add_playlists(mine: &mut Vec<UserPlaylist>, theirs: Vec<UserPlaylist>) -> usi
 }
 
 /// The latest first, as many as are kept.
-fn add_history(mine: &mut Vec<Listen>, theirs: Vec<Listen>) -> usize {
+pub fn add_history(mine: &mut Vec<Listen>, theirs: Vec<Listen>) -> usize {
     let mut have: HashSet<(String, String)> = mine.iter().map(|l| (l.key.clone(), l.at_utc.clone())).collect();
     let before = mine.len();
     mine.extend(theirs.into_iter().filter(|l| !l.at_utc.is_empty() && have.insert((l.key.clone(), l.at_utc.clone()))));
@@ -172,7 +177,7 @@ pub struct Carry {
 
 impl App {
     /// Everything there is to take along.
-    fn package(&self) -> Value {
+    pub fn package(&self) -> Value {
         let mut pictures = Map::new();
         let mut room = PICTURES;
         for path in self.playlists.iter().filter_map(|p| p.cover_path.as_ref()).chain(&self.set.mix_image).filter(|c| !crate::images::is_drawn(c)) {
@@ -542,7 +547,7 @@ impl App {
 }
 
 /// A picture that came along becomes a file, called after what's in it.
-fn keep_picture(text: &str) -> Option<String> {
+pub fn keep_picture(text: &str) -> Option<String> {
     let b = hash::from_base64url(text).filter(|b| b.len() as u64 <= PICTURE)?;
     let end = match b.get(..4)? { [0x89, b'P', b'N', b'G'] => "png", [0xFF, 0xD8, ..] => "jpg", [b'R', b'I', b'F', b'F'] => "webp", _ => return None };
     let dir = store::DATA.join("pictures");
@@ -556,18 +561,18 @@ fn keep_picture(text: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- the page
 
-fn picture_of(system: &str) -> &'static Icon {
+pub fn picture_of(system: &str) -> &'static Icon {
     if matches!(system, "android" | "ios") { &icons::PHONE } else { &icons::COMPUTER }
 }
 
-fn called(system: &str) -> &'static str {
+pub fn called(system: &str) -> &'static str {
     match system { "windows" => t("Windows PC"), "linux" => t("Linux PC"), "android" => t("Android phone"), "ios" => t("iPhone"), _ => "" }
 }
 
 const LEAD: f32 = 69.0;
 
 /// The number both show, large enough to compare it across the table.
-fn the_number(ui: &mut Ui, r: &mut Rows, number: &str) {
+pub fn the_number(ui: &mut Ui, r: &mut Rows, number: &str) {
     let p = ui.p;
     let b = rect(r.x() + LEAD, r.y() - 4.0, r.w() - LEAD - 21.0, 56.0);
     ui.g.fill(b, 14.0, p.text.alpha(0.05));
@@ -591,15 +596,19 @@ fn list(ui: &mut Ui, r: &mut Rows, what: &Counts) {
 
 /// Two buttons at the end of a card: the one that goes on, and the one that doesn't.
 fn two(app: &mut App, ui: &mut Ui, r: &mut Rows, yes: &str, no: &str) {
+    if let Some(go) = two_of(ui, r, yes, no) {
+        app.carry_answer(go);
+    }
+}
+
+pub fn two_of(ui: &mut Ui, r: &mut Rows, yes: &str, no: &str) -> Option<bool> {
     let (a, b) = (ui.small_width(t(yes), false), ui.small_width(t(no), false));
     let right = r.x() + r.w() - 21.0;
     let y = r.y() + 2.0;
     let go = ui.small(id("carry yes"), t(yes), None, rect(right - a, y, a, 36.0), true, false);
     let not = ui.small(id("carry no"), t(no), None, rect(right - a - 8.0 - b, y, b, 36.0), false, false);
     r.go(52.0);
-    if go || not {
-        app.carry_answer(go);
-    }
+    (go || not).then_some(go)
 }
 
 fn progress(ui: &mut Ui, r: &mut Rows, part: f32) {

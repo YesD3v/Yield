@@ -69,6 +69,7 @@ fn read_large<T: DeserializeOwned>(path: &Path) -> Option<serde_json::Result<T>>
 }
 
 pub fn save<T: Serialize + ?Sized>(name: &str, value: &T) {
+    crate::sync::stir(name);
     let _ = fs::create_dir_all(&*DATA);
     let tmp = DATA.join(format!("{name}.tmp"));
     if write(&tmp, value).is_ok() {
@@ -96,6 +97,23 @@ pub fn log(line: &str) {
     }
     if std::env::var_os("YIELD_LOG").is_some() {
         eprintln!("{line}");
+    }
+}
+
+/// How many seconds the clock on the wall is ahead of the one everybody shares.
+pub fn ahead() -> i64 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        let mut z = TIME_ZONE_INFORMATION::default();
+        // (2: it's summer time.)
+        let which = unsafe { GetTimeZoneInformation(&mut z) };
+        -60 * (z.Bias + if which == 2 { z.DaylightBias } else { z.StandardBias }) as i64
+    }
+    #[cfg(unix)]
+    unsafe {
+        let (now, mut there): (libc::time_t, libc::tm) = (now_secs() as _, std::mem::zeroed());
+        if libc::localtime_r(&now, &mut there).is_null() { 0 } else { there.tm_gmtoff as i64 }
     }
 }
 

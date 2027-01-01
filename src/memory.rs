@@ -10,7 +10,7 @@ use std::time::Duration;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::ProcessStatus::{EmptyWorkingSet, PSAPI_WORKING_SET_EX_INFORMATION, QueryWorkingSetEx};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
 
 /// `quiet`: no music plays. (Only then is everything let go of at once: while a song plays, what it needs would have to
 /// be read back in, which can be heard on a PC that's short of memory.)
@@ -24,6 +24,11 @@ pub fn give_back(quiet: bool) {
             let _ = EmptyWorkingSet(GetCurrentProcess());
         }
     }
+}
+
+/// This thread does something nobody waits for: everything else goes first.
+pub fn step_back() {
+    unsafe { let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); }
 }
 
 /// What was needed for a moment (a page coming in, a song before this one) goes back to Windows. Nothing that's in use

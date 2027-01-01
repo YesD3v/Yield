@@ -32,7 +32,7 @@ pub struct Tray {
 const ITEMS: [(&Icon, &str); 3] = [(&icons::OPEN, "Open Yield"), (&icons::MINI, "Miniplayer"), (&icons::SETTINGS, "Settings")];
 
 fn player_height(app: &App) -> f32 {
-    if app.current.is_some() { PAD + 56.0 + 12.0 + 16.0 + 16.0 + 8.0 + 42.0 + 14.0 } else { PAD + 44.0 + 12.0 }
+    if app.now_song().is_some() { PAD + 56.0 + 12.0 + 16.0 + 16.0 + 8.0 + 42.0 + 14.0 } else { PAD + 44.0 + 12.0 }
 }
 
 pub fn height(app: &App) -> f32 {
@@ -191,7 +191,7 @@ fn choose(app: &mut App, m: &mut Tray, n: usize) {
 /// The playing song, its line and the media keys, as in the player bar.
 fn player(app: &mut App, ui: &mut Ui, r: Rect) {
     let p = ui.p;
-    let Some(s) = app.current.clone() else {
+    let Some(s) = app.now_song() else {
         ui.note(rect(r.x, r.y, 44.0, 44.0), 9.0, 15.0);
         ui.g.text_mid(t("Nothing playing"), rect(r.x + 58.0, r.y, r.w - 58.0, 44.0), &Font::new(14.0, 600), p.subtle);
         return;
@@ -222,6 +222,6 @@ fn player(app: &mut App, ui: &mut Ui, r: Rect) {
     let at = screens::seek_line(app, ui, rect(r.x, y, r.w, 16.0), "tray");
     let f = Font::new(11.0, 500);
     ui.g.text(&clock(at), rect(r.x, y + 16.0, 60.0, 15.0), &f, p.subtle);
-    ui.g.text(&clock(app.length), rect(r.right() - 60.0, y + 16.0, 60.0, 15.0), &f.right(), p.subtle);
+    ui.g.text(&clock(app.now_length()), rect(r.right() - 60.0, y + 16.0, 60.0, 15.0), &f.right(), p.subtle);
     crate::bar::transport(app, ui, (r.mid().0, y + 16.0 + 16.0 + 8.0 + 21.0), &crate::bar::Keys::usual(1.0), "tray");
 }

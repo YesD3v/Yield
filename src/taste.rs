@@ -390,6 +390,18 @@ pub fn bring(v: &serde_json::Value) {
     });
 }
 
+/// One thing that was turned down on another device, or allowed again. (`name`: its kind and its key.)
+pub fn one(name: &str, v: Option<&serde_json::Value>) {
+    let is = |e: &Entry| format!("{}|{}", e.kind as u8, e.key.to_lowercase()) == name;
+    let new = v.and_then(|v| serde_json::from_value::<Entry>(v.clone()).ok()).filter(|e| is(e));
+    change(|d| {
+        d.entries.retain(|e| !is(e));
+        if let Some(e) = new {
+            d.entries.insert(0, e);
+        }
+    });
+}
+
 /// All of it as it is now, and as it was before.
 pub fn all() -> serde_json::Value {
     serde_json::to_value(&TURNED_DOWN.lock().unwrap().0).unwrap_or_default()

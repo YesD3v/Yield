@@ -614,6 +614,15 @@ impl YouTube {
         if out.len() < want { Err(Error::Down("only some of it came".into())) } else { Ok(out) }
     }
 
+    /// Whether a song would play: where its files are is asked anew, and the start of one is fetched. Says what it is.
+    pub fn try_out(&self, id: &str) -> Result<String> {
+        self.streams.forget(&id.to_string());
+        let all = self.streams(id)?;
+        let s = all.iter().find(|s| s.itag == 140).or(all.first()).ok_or(Error::Other("no audio for this video".into()))?;
+        self.piece(&s.url, 0, 2047)?;
+        Ok(format!("itag {}, {} kbps", s.itag, s.bitrate / 1000))
+    }
+
     /// What's heard in a video, in its smallest file.
     pub fn sound_of(&self, id: &str) -> Result<Source> {
         let all = self.streams(id)?;
@@ -994,6 +1003,20 @@ impl YouTube {
     pub fn choose(&self, key: &str, video: &str) {
         let mut all = self.picked.lock().unwrap();
         all.insert(key.into(), video.into());
+        store::save("picked.json", &*all);
+    }
+
+    pub fn all_picked(&self) -> HashMap<String, String> {
+        self.picked.lock().unwrap().clone()
+    }
+
+    /// One that was picked on another device, or isn't any more.
+    pub fn take_pick(&self, key: &str, video: Option<&str>) {
+        let mut all = self.picked.lock().unwrap();
+        match video.filter(|v| v.len() <= 20 && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))) {
+            Some(v) => drop(all.insert(key.into(), v.into())),
+            None => drop(all.remove(key)),
+        }
         store::save("picked.json", &*all);
     }
 

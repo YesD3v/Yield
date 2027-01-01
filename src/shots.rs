@@ -278,9 +278,33 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                     Err(_) => app.play_all(songs, with == "shuffle"),
                 }
             }
+            "shape" => app.pretend_shape(),
+            // What's heard right now, and whether the song before still is.
+            "heard" => {
+                let loud = |p: &crate::audio::Player| p.heard().map_or(0.0, |(s, _)| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt());
+                let now = app.current.as_ref().map_or(String::new(), |s| s.title.clone());
+                let shape = app.current.as_ref().and_then(|s| app.shape(s)).map(|s| (s.from, s.to));
+                println!("heard: {now} at {:.1}, {:.3}; before {:?}; shape {shape:?}; plays on {:?}, bass {}", app.position(), loud(&app.player), app.before.as_ref().filter(|b| b.loaded()).map(|b| (b.position(), loud(b))), app.output_called.as_ref().map(|o| &o.1), app.set.bass);
+            }
+            "month" => {
+                let (part, secs) = with.split_once(',').unwrap_or((with, "9"));
+                app.pretend_month(part.parse().unwrap_or(5), secs.parse().unwrap_or(9.0));
+            }
+            "poster" => app.save_month(&mut ui, with),
+            "sync" => {
+                app.pretend_sync(with);
+                if with != "drive" {
+                    (app.overlay, app.settings_page) = (Overlay::Settings, "sync".into());
+                }
+            }
+            "try-sync" => app.sync_try(with),
+            "check" => app.pretend_check(with == "bad"),
             "enqueue" => {
                 let songs = app.open.page.songs.clone();
                 app.queue(with.split(';').filter_map(|n| songs.get(n.parse::<usize>().ok()?).cloned()).collect(), true);
+                if steps.iter().any(|s| s.starts_with("film=")) {
+                    continue; // (they're seen on their way)
+                }
             }
             "skip" => app.skip(true),
             "back" => app.previous(),

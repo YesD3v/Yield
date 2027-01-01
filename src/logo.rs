@@ -162,7 +162,7 @@ pub struct Covers {
 /// The playing song's cover. The last one's stays until it's there, and then fades into it.
 fn song(app: &mut App, ui: &mut Ui, r: Rect) {
     const LONG: f64 = 0.5;
-    let Some(s) = app.current.clone() else { return };
+    let Some(s) = app.now_song() else { return };
     let Some(url) = crate::links::cover(&s) else { return app.want_cover(&s) };
     let new = app.images.get(&ui.g, &url, r.w).is_some();
     let c = &mut app.logo_covers;
@@ -232,7 +232,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, style: &str, r: Rect) {
                 ui.g.fill(b, 0.0, ink.at(b.mid().0, b.mid().1));
             }
         }
-        "cover" if app.current.is_some() => {
+        "cover" if app.now_song().is_some() => {
             ui.g.push_mark(MARK, r);
             ui.g.fill(area, 0.0, p.accent);
             song(app, ui, area.center(area.w, area.w));

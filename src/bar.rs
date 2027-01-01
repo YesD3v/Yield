@@ -7,9 +7,9 @@ use crate::app::{App, Overlay, Settings};
 use crate::gfx::*;
 use crate::icon_sets::{self, IconLook, Inks, Look, round_button};
 use crate::icons;
-use crate::lang::t;
+use crate::lang::{t, tf};
 use crate::model::clock;
-use crate::screens::{CIRCLES, circle, heart_now, play_button, seek_line_of, song_cover, volume};
+use crate::screens::{CIRCLES, circle, heart_now, plain_play, play_button, seek_line_of, song_cover, volume};
 use crate::settings::Rows;
 use crate::ui::{Cursor, Scroll, Ui, id};
 
@@ -91,8 +91,8 @@ pub fn transport(app: &mut App, ui: &mut Ui, (x, y): (f32, f32), k: &Keys, key: 
     let b = at(x - two, k.small);
     let (small, step) = ((k.icon, k.thick), (k.step_icon, k.thick));
     ui.slide(id((key, "transport")), (x, y), p.hover, true);
-    let (on, smart) = (app.shuffle, app.smart);
-    if turning(ui, id((key, "shuffle")), b, t(if app.smart { "Smart shuffle: songs like these are mixed in. Click to stop shuffling" } else if app.shuffle && app.set.taste.smart_shuffle { "Shuffle is on. Click again for smart shuffle, which mixes in songs like these" } else { "Shuffle (songs you haven't heard lately come first)" }), app.shuffle, |ui, i, c| crate::turns::shuffle(ui, i, b, small, (on, smart), c)) {
+    let (on, smart) = (app.now_shuffle(), app.now_smart());
+    if turning(ui, id((key, "shuffle")), b, t(if app.now_smart() { "Smart shuffle: songs like these are mixed in. Click to stop shuffling" } else if app.now_shuffle() && app.set.taste.smart_shuffle { "Shuffle is on. Click again for smart shuffle, which mixes in songs like these" } else { "Shuffle (songs you haven't heard lately come first)" }), app.now_shuffle(), |ui, i, c| crate::turns::shuffle(ui, i, b, small, (on, smart), c)) {
         app.toggle_shuffle();
     }
     let jump = |ui: &mut Ui, i: u64, icon: &icons::Icon, cx: f32, tip: &str| {
@@ -105,7 +105,7 @@ pub fn transport(app: &mut App, ui: &mut Ui, (x, y): (f32, f32), k: &Keys, key: 
     if jump(ui, id((key, "on")), &icons::NEXT, x + one, t("Next")) {
         app.skip(true);
     }
-    let (b, how) = (at(x + two, k.small), app.repeat as u8);
+    let (b, how) = (at(x + two, k.small), app.now_repeat() as u8);
     if turning(ui, id((key, "repeat")), b, t("Repeat"), how > 0, |ui, i, c| crate::turns::repeat(ui, i, b, small, how, c)) {
         app.cycle_repeat();
     }
@@ -114,12 +114,22 @@ pub fn transport(app: &mut App, ui: &mut Ui, (x, y): (f32, f32), k: &Keys, key: 
 
 // ---------------------------------------------------------------- the bar
 
+/// The buttons at its right end. (The volume comes last, in any case.)
+pub const RIGHT: &[&str] = &["Lyrics", "Queue", "Cinema", "Mini", "Sound", "Devices", "Volume"];
+const MOVES: &[&str] = &["Lyrics", "Queue", "Cinema", "Mini", "Sound", "Devices"];
+
+/// The ones that are wanted, in their order. `dragged`: as it would be, while one of them is moved in Settings.
+fn right(set: &Settings, others: bool, dragged: Option<&Vec<&'static str>>) -> Vec<&'static str> {
+    let all = dragged.filter(|d| d.iter().all(|k| MOVES.contains(k))).cloned().unwrap_or_else(|| crate::sidebar::in_order(&set.bar_order, MOVES));
+    all.into_iter().filter(|k| !set.bar_hidden.iter().any(|h| h == k) && (*k != "Devices" || others)).collect()
+}
+
 /// The bar as one large progress bar: a double-click goes to a moment, and with the second click held it can be dragged
 /// there. (A single one does nothing: it's too easy to click there by accident.) Returns the moment shown.
 fn fills(app: &mut App, ui: &mut Ui, r: Rect) -> f64 {
     let i = id("bar fills");
     let got = ui.hit(i, r);
-    let length = app.length.max(0.001);
+    let length = app.now_length().max(0.001);
     let at = |x: f32| ((x - r.x) / r.w).clamp(0.0, 1.0);
     let mut moment = app.position();
     if got.double || got.down && ui.scrolls.contains_key(&i) {
@@ -187,18 +197,24 @@ pub fn still(app: &mut App, ui: &mut Ui, r: Rect, (title, who, before, cover): (
         icon_sets::yields(ui, icon, rect(cx + x - 20.0, y - 20.0, 40.0, 40.0), size, p.subtle, 0.0, keys.thick);
     }
     let part = ui.glide(id("still play"), circle(&app.set), 160.0);
-    ui.g.circle(cx, y, keys.big / 2.0 * part, p.play);
-    ui.g.icon(&icons::PAUSE, rect(cx - 20.0, y - 20.0, 40.0, 40.0), keys.play, p.on_accent);
+    let plain = ui.glide(id("still plain"), if plain_play(&app.set) { 1.0 } else { 0.0 }, 220.0);
+    ui.g.circle(cx, y, keys.big / 2.0 * part, p.play.fade(1.0 - plain));
+    ui.g.icon(&icons::PAUSE, rect(cx - 20.0, y - 20.0, 40.0, 40.0), keys.play * (1.0 + 0.3 * plain), p.on_accent.mix(p.subtle, plain));
     if !whole {
         let b = rect(cx - w / 2.0, y + keys.big / 2.0 + gap + line / 2.0 - thick / 2.0, w, thick);
-        ui.g.fill(b, thick / 2.0, p.rail);
-        ui.g.fill(rect(b.x, b.y, b.w * part, b.h), thick / 2.0, p.accent);
+        if app.set.bar_wave {
+            crate::shape::still(ui, rect(b.x, b.mid().1 - line / 2.0 - 2.0, b.w, line + 4.0), part);
+        } else {
+            ui.g.fill(b, thick / 2.0, p.rail);
+            ui.g.fill(rect(b.x, b.y, b.w * part, b.h), thick / 2.0, p.accent);
+        }
     }
 
     let look = &app.set.player_icons;
     let (size, thick, inks) = (15.0 * k * look.large(), look.thick(), Inks::of(look, &p, &ui.cover));
-    let mut x = r.right() - 14.0 - 198.0 * k;
-    for (n, (key, _)) in icon_sets::BUTTONS[icon_sets::SIDE..].iter().enumerate() {
+    let shown = right(&app.set, false, None);
+    let mut x = r.right() - 14.0 - (40.0 * shown.len() as f32 - 2.0) * k;
+    for (n, key) in shown.into_iter().enumerate() {
         let (b, ink) = (rect(x, mid - 16.0 * k, 38.0 * k, 32.0 * k), inks.at(n, 6));
         if n == 0 {
             ui.g.fill(b, 9.0, ink.back);
@@ -220,7 +236,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
     let look = app.set.control_icons.clone();
     let part = inner.w / 10.0;
     let (left, middle) = ((part * 3.0).max(220.0 * k), part * 4.0);
-    if let Some(s) = app.current.clone() {
+    if let Some(s) = app.now_song() {
         let side = 56.0 * k;
         let c = rect(inner.x, mid - side / 2.0, side, side);
         song_cover(app, ui, &s, c, 10.0 * k);
@@ -266,18 +282,45 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
             let own = crate::sound::changed(&app.set) || app.set.fx().eq_works() || app.set.bass > 0.0;
             ui.lossless_mark(tb.x + tw + plain + 6.0, tb.y + line / 2.0 - 6.5, &s.key(), &w.words(), own);
         }
+        // Whose it is, when another device is controlled.
+        let mut ahead = 0.0;
+        if let Some((who, system)) = app.far_device() {
+            let f = Font::new(12.0 * words, 600).of(Text::Player);
+            let side = 13.0 * words;
+            let wide = ui.g.measure(&who, &f, 0.0).0.min(room * 0.5);
+            let y = mid + 2.0 * words;
+            ui.g.icon(crate::far::icon_of(&system), rect(x, y + (line - side) / 2.0, side, side), side, p.accent);
+            ui.g.text_mid(&who, rect(x + side + 4.0, y, wide, line), &f, p.accent);
+            ahead = side + 4.0 + wide + 10.0;
+        }
         // Everyone on it, with their photos.
-        let aw = crate::artists::line(app, ui, "bar", &s, rect(x + 14.0 * v, mid + 2.0 * words, room, line), 12.0 * words, 1.0 - v);
+        let aw = ahead + crate::artists::line(app, ui, "bar", &s, rect(x + ahead + 14.0 * v, mid + 2.0 * words, room - ahead, line), 12.0 * words, 1.0 - v);
         let liked = app.is_liked(&s);
         let round = 36.0 * k;
         if heart_now(ui, id("bar heart"), rect(x + (tw + mark).max(aw) + 10.0 * k, mid - round / 2.0, round, round), liked, (16.0 * k * look.large(), look.thick())) {
             app.toggle_like(&s);
         }
+    } else if let Some((who, system)) = app.far_device() {
+        // Controlled, and quiet.
+        let side = 56.0 * k;
+        let c = rect(inner.x, mid - side / 2.0, side, side);
+        ui.g.fill(c, 10.0 * k, p.raised);
+        ui.g.icon(crate::far::icon_of(&system), c, 24.0 * k, p.accent);
+        let x = c.right() + 14.0 * k;
+        ui.g.text_mid(&who, rect(x, mid - 20.0 * words, left - 90.0 * k, 20.0 * words), &Font::new(14.0 * words, 700).of(Text::Player), p.text);
+        ui.g.text_mid(t("Nothing is playing there"), rect(x, mid + 1.0, left - 90.0 * k, 20.0 * words), &Font::new(12.0 * words, 500).of(Text::Player), p.subtle);
     }
-    let cx = inner.x + left + (inner.w - left - (part * 3.0).max(240.0 * k)) / 2.0;
-    // lyrics, queue, cinema, miniplayer, speed and effects, the volume
+    let mut cx = inner.x + left + (inner.w - left - (part * 3.0).max(240.0 * k)) / 2.0;
+    // lyrics, queue, cinema, miniplayer, speed and effects, other devices if there are any, the volume
+    let others = !app.sync_remotes().is_empty();
+    let shown = right(&app.set, others, app.drag_order.as_ref());
+    let quiet = app.set.bar_hidden.iter().any(|h| h == "Volume");
     let loud = if inner.w < 1150.0 * k { 60.0 } else { 92.0 } * k;
-    let buttons = inner.right() - 6.0 - loud - (32.0 + 10.0 + 5.0 * 40.0) * k;
+    let buttons = inner.right() - 6.0 - if quiet { 0.0 } else { loud + 42.0 * k } - shown.len() as f32 * 40.0 * k;
+    if whole.is_some() {
+        // (With the times next to the keys they need more room than the line does.)
+        cx = cx.min(buttons - 70.0 * k - Keys::bar(&look, k, 1.0).wide() / 2.0);
+    }
     let w = middle.min(640.0 * k.max(1.0)).min((buttons - 24.0 - cx) * 2.0);
     let f = Font::new(11.0 * words, 500).of(Text::Player);
     let clocks = |ui: &mut Ui, shown: f64, length: f64, half: f32, y: f32| {
@@ -288,8 +331,8 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
     let usual = Keys::bar(&IconLook::default(), k, 1.0);
     let most = |high: f32, wide: f32| (high / usual.big).min(wide / usual.wide()).max(1.0);
     if let Some(shown) = whole {
-        let keys = Keys::bar(&look, k, most(r.h - 12.0, w - 72.0 * k));
-        clocks(ui, shown, app.length, keys.wide() / 2.0 + 10.0 * k, mid);
+        let keys = Keys::bar(&look, k, most(r.h - 12.0, w - 130.0 * k));
+        clocks(ui, shown, app.now_length(), keys.wide() / 2.0 + 10.0 * k, mid);
         transport(app, ui, (cx, mid), &keys, "bar");
     } else {
         let thick = app.set.bar_line.clamp(LINES.0, LINES.1) as f32;
@@ -300,10 +343,12 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
         transport(app, ui, (cx, top + circle / 2.0), &keys, "bar");
         let y = top + circle + gap + line / 2.0;
         let shown = seek_line_of(app, ui, rect(cx - w / 2.0 + 44.0 * k, y - line / 2.0, w - 88.0 * k, line), "bar", thick);
-        clocks(ui, shown, app.length, w / 2.0 - 36.0 * k, y);
+        clocks(ui, shown, app.now_length(), w / 2.0 - 36.0 * k, y);
     }
 
-    volume(app, ui, inner.right() - 6.0 - loud - 32.0 * k, mid, loud, k, "bar");
+    if !quiet {
+        volume(app, ui, inner.right() - 6.0 - loud - 32.0 * k, mid, loud, k, "bar");
+    }
     let mut x = buttons;
     let gone = app.lyrics_offline();
     let none = app.no_lyrics() && !gone;
@@ -311,38 +356,53 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
     let look = &app.set.player_icons;
     let (size, thick) = (15.0 * k * look.large(), look.thick());
     let inks = Inks::of(&app.set.player_icons, &p, &ui.cover);
-    for (n, (key, tip, on)) in [
-        ("Lyrics", if gone { "No internet" } else if none { "This song has no lyrics" } else { "Lyrics" }, app.set.show_lyrics && !app.set.show_queue),
-        ("Queue", "Queue", app.set.show_queue),
-        ("Cinema", "Cinema: full-window cover and lyrics (Esc to leave)", app.cinema),
-        ("Mini", "Open miniplayer", app.mini),
-        ("Sound", "Speed and effects", app.sound_open),
-    ].into_iter().enumerate() {
+    for (n, key) in shown.into_iter().enumerate() {
         let b = rect(x, mid - 16.0 * k, 38.0 * k, 32.0 * k);
-        let i = id(("bar", n));
+        x += 40.0 * k;
+        let far = app.far_device().filter(|_| key == "Devices");
+        let (tip, on) = match key {
+            "Lyrics" => (t(if gone { "No internet" } else if none { "This song has no lyrics" } else { "Lyrics" }).to_string(), app.set.show_lyrics && !app.set.show_queue),
+            "Queue" => (t("Queue").into(), app.set.show_queue),
+            "Cinema" => (t("Cinema: full-window cover and lyrics (Esc to leave)").into(), app.cinema),
+            "Mini" => (t("Open miniplayer").into(), app.mini),
+            "Sound" => (t("Speed and effects").into(), app.sound_open),
+            _ => (far.as_ref().map_or_else(|| t("Control another device").to_string(), |d| tf("You're controlling {0}", &[&d.0])), far.is_some()),
+        };
+        let i = id(("bar", key));
         let lit = ui.glide(i ^ 2, if on { 1.0 } else { 0.0 }, 220.0);
         let ink = inks.at(n, 6);
         ui.g.fill(b, 9.0, ink.back.fade(lit));
-        let icon = if n == 0 && gone { Look::Icon(&icons::OFFLINE) } else { icon_sets::now(app, key) };
-        if icon_sets::button(app, ui, i, icon, b, (size, thick), t(tip), ink, on, n == 0 && none) {
-            match n {
-                0 => {
-                    app.set.show_lyrics = !(app.set.show_lyrics && !app.set.show_queue);
-                    app.set.show_queue = false;
-                }
-                1 => {
-                    app.set.show_queue = !app.set.show_queue;
-                    if app.set.show_queue {
-                        app.set.show_lyrics = false;
-                    }
-                }
-                2 => app.cinema = true,
-                3 => app.mini = !app.mini,
-                _ => app.sound_open = !app.sound_open,
-            }
-            app.save_settings();
+        let icon = match key {
+            "Lyrics" if gone => Look::Icon(&icons::OFFLINE),
+            "Devices" => Look::Icon(far.as_ref().map_or(&icons::COMPUTER, |d| crate::far::icon_of(&d.1))),
+            _ => icon_sets::now(app, key),
+        };
+        let press = |app: &mut App, ui: &mut Ui| icon_sets::button(app, ui, i, icon, b, (size, thick), &tip, ink, on, key == "Lyrics" && none);
+        if !if key == "Queue" { crate::fly::button(app, ui, b, press) } else { press(app, ui) } {
+            continue;
         }
-        x += 40.0 * k;
+        match key {
+            "Lyrics" => {
+                app.set.show_lyrics = !(app.set.show_lyrics && !app.set.show_queue);
+                app.set.show_queue = false;
+            }
+            "Queue" => {
+                app.set.show_queue = !app.set.show_queue;
+                if app.set.show_queue {
+                    app.set.show_lyrics = false;
+                }
+            }
+            "Cinema" => app.cinema = true,
+            "Mini" => app.mini = !app.mini,
+            "Sound" => app.sound_open = !app.sound_open,
+            _ => {
+                // Who's controlled: this PC, or another device of yours.
+                let items = app.far_menu();
+                let high = 34.0 * items.len() as f32 + 14.0;
+                app.show_menu((b.x, b.y - 10.0 - high), items);
+            }
+        }
+        app.save_settings();
     }
     ui.slide_end();
 }
@@ -351,7 +411,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, r: Rect) {
 
 /// Whether that page is open and there's a bar to be seen with it.
 pub fn on_show(app: &App) -> bool {
-    app.overlay == Overlay::Settings && app.settings_page == "bar" && app.current.as_ref().is_some_and(|s| !app.is_away(s))
+    app.overlay == Overlay::Settings && app.settings_page == "bar" && app.now_song().as_ref().is_some_and(|s| !app.is_away(s))
 }
 
 /// While its page is open the bar stays clear behind the settings, where it is and as big as it is.
@@ -386,8 +446,12 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.card(ui);
     hit |= r.slide(ui, &icons::FULL_SCREEN, "Bar size", "Everything in it grows and shrinks along", &mut s.bar_size, SIZES, |v| format!("{v:.0}%"));
     hit |= r.switch(ui, &icons::TASKBAR, "Use the whole bar as progress bar", "Double-click it to skip to a moment. Hold the second click to drag it there", &mut s.bar_fills);
-    hit |= r.slide(ui, &icons::PLAY, "Play button circle", "How large the circle behind the play icon is", &mut s.play_circle, CIRCLES, |v| format!("{v:.0}%"));
+    hit |= r.choice(ui, &icons::PLAY, "Play button", if s.play_look == "auto" { "Automatic has a circle on Halftone, and none on Liquid Glass" } else { "" }, &mut s.play_look, &[("auto", "Automatic"), ("circle", "Circle"), ("plain", "No circle")]);
+    let round = !plain_play(&s);
+    hit |= r.only(ui, round).slide(ui, &icons::DOTS, "Play button circle", "How large the circle behind the play icon is", &mut s.play_circle, CIRCLES, |v| format!("{v:.0}%"));
     let lined = !s.bar_fills;
+    hit |= r.only(ui, lined).switch(ui, &icons::WAVEFORM, "Waveform progress bar", "Shows where the song is loud and where it's quiet", &mut s.bar_wave);
+    let lined = lined && !s.bar_wave;
     hit |= r.only(ui, lined).slide(ui, &icons::EQUALIZER, "Progress bar thickness", "", &mut s.bar_line, LINES, |v| format!("{v:.0}"));
 
     r.card(ui);
@@ -395,15 +459,23 @@ pub fn page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         app.settings_page = "icons".into();
     }
 
+    r.label(ui, "Buttons at the bottom right");
+    r.card(ui);
+    let of = crate::sidebar::Arrange { movable: MOVES, first: None, last: "Volume", always: false, thick: s.player_icons.thick() };
+    hit |= crate::sidebar::arrange(app, ui, rect(r.x(), r.y() + 4.0, r.w(), of.high()), &of, (&mut s.bar_order, &mut s.bar_hidden));
+    r.go(of.high() + 8.0);
+
     r.card(ui);
     let came = Settings::default();
-    let changed = (s.bar_size, s.bar_line, s.bar_fills, s.play_circle) != (came.bar_size, came.bar_line, came.bar_fills, came.play_circle);
+    let changed = (s.bar_size, s.bar_line, s.bar_fills, s.bar_wave, s.play_circle, &s.play_look) != (came.bar_size, came.bar_line, came.bar_fills, came.bar_wave, came.play_circle, &came.play_look) || !s.bar_hidden.is_empty() || crate::sidebar::in_order(&s.bar_order, MOVES) != MOVES;
     if r.only(ui, changed).sure(ui, &icons::UNDO, "Reset to default", "Everything here goes back to how it came", (Some(&icons::UNDO), "Reset"), "Sure?") {
-        (s.bar_size, s.bar_line, s.bar_fills, s.play_circle) = (came.bar_size, came.bar_line, came.bar_fills, came.play_circle);
+        (s.bar_order, s.bar_hidden) = Default::default();
+        (s.bar_size, s.bar_line, s.bar_fills, s.bar_wave, s.play_circle, s.play_look) = (came.bar_size, came.bar_line, came.bar_fills, came.bar_wave, came.play_circle, came.play_look);
         hit = true;
     }
     if hit {
         app.set = s;
+        app.learn_shapes();
         app.save_settings();
     }
 }
@@ -418,7 +490,7 @@ pub fn strip(app: &mut App, ui: &mut Ui, r: Rect) {
     let cx = r.mid().0 - 26.0;
     transport(app, ui, (cx, r.mid().1), &keys, "strip");
     let x = cx + keys.wide() / 2.0 + 16.0;
-    let liked = app.current.clone().is_some_and(|s| app.is_liked(&s));
+    let liked = app.now_song().is_some_and(|s| app.is_liked(&s));
     heart_now(ui, id("strip heart"), rect(x, r.mid().1 - 18.0, 36.0, 36.0), liked, (16.0 * look.large(), look.thick()));
     ui.off = was;
 }

@@ -613,12 +613,33 @@ pub fn fetch(t: &Track, length: f64, video: Option<&str>) -> Result<Vec<Lyrics>>
 
 /// Lines in another language, through Google Translate. Only when that's switched on.
 pub fn translate(lines: &[String], to: &str) -> Result<Vec<String>> {
-    let mut out = Vec::with_capacity(lines.len());
-    for part in lines.chunks(40) {
-        let v = net::post_form(&format!("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={to}&dt=t"), &[("q", &part.join("\n"))], &[])?;
-        let text: String = v[0].as_array().into_iter().flatten().filter_map(|s| s[0].as_str()).collect();
-        let mut got = text.split('\n').map(|s| s.trim().to_string());
-        out.extend(part.iter().map(|_| got.next().unwrap_or_default()));
+    in_place(lines, &|text| {
+        let v = net::post_form(&format!("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={to}&dt=t"), &[("q", text)], &[])?;
+        Ok(v[0].as_array().into_iter().flatten().filter_map(|s| s[0].as_str()).collect())
+    })
+}
+
+/// Asks for these lines, many at a time, and puts each answer where its line is. Empty ones aren't sent: at the start of a text they get lost, and
+/// every line after them had the next one's words. If as many lines don't come back, it's asked in halves.
+fn in_place(lines: &[String], ask: &dyn Fn(&str) -> Result<String>) -> Result<Vec<String>> {
+    fn some(lines: &[String], which: &[usize], ask: &dyn Fn(&str) -> Result<String>, out: &mut [String]) -> Result<()> {
+        let text = ask(&which.iter().map(|&i| lines[i].trim()).collect::<Vec<_>>().join("\n"))?;
+        let got: Vec<&str> = text.trim_matches('\n').split('\n').map(str::trim).collect();
+        if which.len() == 1 {
+            out[which[0]] = got.join(" ");
+        } else if got.len() == which.len() {
+            which.iter().zip(got).for_each(|(&i, t)| out[i] = t.into());
+        } else {
+            let (a, b) = which.split_at(which.len() / 2);
+            some(lines, a, ask, out)?;
+            some(lines, b, ask, out)?;
+        }
+        Ok(())
+    }
+    let mut out = vec![String::new(); lines.len()];
+    let sung: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].trim().is_empty()).collect();
+    for part in sung.chunks(40) {
+        some(lines, part, ask, &mut out)?;
     }
     Ok(out)
 }
@@ -633,6 +654,23 @@ mod tests {
         assert!(l[0].is_break && l[0].end == 10.0);
         assert_eq!((l[1].text.as_str(), l[1].time, l[1].words.len()), ("Hello there", Some(10.0), 2));
         assert!(l[2].is_break && l[3].text == "Again");
+    }
+
+    #[test]
+    fn translations_stay_with_their_lines() {
+        // A song that starts with a break and has another one: what came back was one line too early.
+        let lines: Vec<String> = ["", "eins", "zwei", " ", "drei"].map(String::from).to_vec();
+        let asked = std::cell::RefCell::new(vec![]);
+        let loud = |t: &str| {
+            asked.borrow_mut().push(t.to_string());
+            Ok(t.to_uppercase())
+        };
+        assert_eq!(in_place(&lines, &loud).unwrap(), ["", "EINS", "ZWEI", "", "DREI"]);
+        assert_eq!(*asked.borrow(), ["eins\nzwei\ndrei"]);
+        // One line got lost on the way: then it's asked in halves, until each has its own.
+        let loses = |t: &str| Ok(t.to_uppercase().replace("ZWEI\nDREI", "ZWEI DREI"));
+        assert_eq!(in_place(&lines, &loses).unwrap(), ["", "EINS", "ZWEI", "", "DREI"]);
+        assert_eq!(in_place(&[String::new()], &loud).unwrap(), [""]);
     }
 
     #[test]

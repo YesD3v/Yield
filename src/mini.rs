@@ -47,7 +47,7 @@ pub fn least(small: bool) -> (f64, f64) {
 
 /// What a right click offers: a number for each, 0 for a line in between.
 pub fn menu(app: &App) -> Vec<(u32, &'static str)> {
-    let liked = app.current.as_ref().is_some_and(|s| app.is_liked(s));
+    let liked = app.now_song().as_ref().is_some_and(|s| app.is_liked(s));
     vec![
         (1, t("Open full player")),
         (0, ""),
@@ -66,7 +66,7 @@ pub fn menu(app: &App) -> Vec<(u32, &'static str)> {
 }
 
 pub fn picked(app: &mut App, n: u32) {
-    match (n, app.current.clone()) {
+    match (n, app.now_song()) {
         (1, _) => (app.mini, _) = (false, app.actions.push(WindowAction::Show)),
         (2, _) => app.toggle_play(),
         (3, _) => app.skip(true),
@@ -135,7 +135,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, m: &mut Mini) {
     }
     let has_back = set.mini_back != "none";
     let on = |b: bool| if b { 1.0 } else { 0.0 };
-    let sung = ui.drift(id("mini words"), on(set.mini_lyrics && m.had && app.current.is_some()), 420.0);
+    let sung = ui.drift(id("mini words"), on(set.mini_lyrics && m.had && app.now_song().is_some()), 420.0);
     let size = ui.glide(id("mini size"), set.mini_lyric_size.clamp(11.0, 40.0) as f32, 320.0);
     let count = ui.glide(id("mini lines"), set.mini_lyric_lines.clamp(1, 9) as f32, 320.0);
     // Attached needs something to hang on: without a background over them, the lyrics float.
@@ -348,7 +348,7 @@ fn song(app: &mut App, ui: &mut Ui, m: &mut Mini, r: Rect, bare: f32) {
     let side = (r.h - 2.0 * pad).min(r.w * 0.4);
     let c = rect(r.x + pad, r.y + (r.h - side) / 2.0, side, side);
     m.cover = c;
-    let playing = app.current.clone();
+    let playing = app.now_song();
     ui.g.shadow(c, 9.0, 16.0, 3.0, 0.4);
     match &playing {
         Some(s) => screens::song_cover(app, ui, s, c, (side * 0.16).clamp(6.0, 12.0)),
@@ -421,14 +421,14 @@ fn full(app: &mut App, ui: &mut Ui, m: &mut Mini, r: Rect, bare: f32) {
         let c = cover_room.center(side, side);
         m.cover = c;
         ui.g.shadow(c, 8.0, 24.0, 4.0, 0.45);
-        match app.current.clone() {
+        match app.now_song() {
             Some(s) => screens::song_cover(app, ui, &s, c, 10.0),
             None => ui.note(c, 10.0, 28.0),
         }
     }
     let middle = u8::from(!wide);
     let mut y = info.y + top_gap;
-    let song = app.current.clone();
+    let song = app.now_song();
     let name = song.as_ref().map_or(t("Nothing playing").to_string(), |s| s.title.clone());
     // (Next to the cover, it makes room for the corner buttons.)
     let here = ui.glide(id("mini corner"), if m.over { 1.0 } else { 0.0 }, 160.0);
@@ -451,7 +451,7 @@ fn full(app: &mut App, ui: &mut Ui, m: &mut Mini, r: Rect, bare: f32) {
         if times {
             let f = Font::new(11.0, 500).of(Text::Mini);
             words(ui, &crate::model::clock(at), rect(info.x, y + 2.0, 60.0, 15.0), &f, white(0.7), bare);
-            words(ui, &crate::model::clock(app.length), rect(info.right() - 60.0, y + 2.0, 60.0, 15.0), &f.right(), white(0.7), bare);
+            words(ui, &crate::model::clock(app.now_length()), rect(info.right() - 60.0, y + 2.0, 60.0, 15.0), &f.right(), white(0.7), bare);
             y += 17.0;
         }
         if controls {
@@ -508,7 +508,7 @@ fn buttons(app: &mut App, ui: &mut Ui, r: Rect) {
     let p = ui.p;
     let soft = Color::rgb(1.0, 1.0, 1.0).alpha(0.9);
     let (x, y) = r.mid();
-    if let Some(s) = app.current.clone() {
+    if let Some(s) = app.now_song() {
         let liked = app.is_liked(&s);
         if screens::heart(ui, id("mini heart"), rect(r.x - 6.0, y - 18.0, 36.0, 36.0), liked, 16.0) {
             app.toggle_like(&s);
@@ -522,7 +522,7 @@ fn buttons(app: &mut App, ui: &mut Ui, r: Rect) {
     if ui.icon_button_in(id("mini on"), &icons::NEXT, at(x + 49.0, 36.0), 16.0, t("Next"), soft, 18.0) {
         app.skip(true);
     }
-    let (b, how) = (at(r.right() - 12.0, 36.0), app.repeat as u8);
+    let (b, how) = (at(r.right() - 12.0, 36.0), app.now_repeat() as u8);
     let c = if how == 0 { look::Palette::default_soft() } else { p.accent };
     if ui.button_with(id("mini repeat"), b, t("Repeat"), 18.0, |ui, _| crate::turns::repeat(ui, id("mini repeat sign"), b, (14.0, 1.0), how, c)) {
         app.cycle_repeat();

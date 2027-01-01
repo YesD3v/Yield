@@ -105,8 +105,15 @@ pub struct Settings {
     pub bar_size: f64,
     pub bar_line: f64,
     pub bar_fills: bool,
+    /// The progress bar shows how loud the song is, all along.
+    pub bar_wave: bool,
+    /// The buttons at its right end: the order somebody gave them, and the ones that aren't wanted.
+    pub bar_order: Vec<String>,
+    pub bar_hidden: Vec<String>,
     /// How much of play's button its circle takes, in percent.
     pub play_circle: f64,
+    /// Whether there's a circle behind it at all: "auto" (not on Liquid Glass), "circle" or "plain".
+    pub play_look: String,
     pub icon_set: String,
     /// How Yield's logo above it is drawn, and how big, in percent.
     pub logo: String,
@@ -172,6 +179,11 @@ pub struct Settings {
     pub eq_gains: Vec<f64>,
     /// The bass booster, in percent.
     pub bass: f64,
+    /// The equalizer and the bass are kept for every pair of headphones and speakers by itself.
+    pub sound_by_device: bool,
+    pub device_sounds: Vec<crate::blend::DeviceSound>,
+    /// How many seconds one song takes to go over into the next. 0: they don't.
+    pub crossfade: f64,
     /// Where the music seems to come from ("water", see `scene`; "" is nowhere), and how much of that, in percent.
     pub scene: String,
     pub scene_much: f64,
@@ -347,7 +359,11 @@ impl Default for Settings {
             bar_size: 100.0,
             bar_line: 4.0,
             bar_fills: false,
+            bar_wave: false,
+            bar_order: vec![],
+            bar_hidden: vec![],
             play_circle: 100.0,
+            play_look: s("auto"),
             icon_set: s("yield"),
             logo: s("plain"),
             logo_size: 100.0,
@@ -400,6 +416,9 @@ impl Default for Settings {
             scene_much: 80.0,
             same_loudness: false,
             loudness_level: s("normal"),
+            sound_by_device: false,
+            device_sounds: vec![],
+            crossfade: 0.0,
             output_device: None,
             output_name: None,
             pause_on_unplug: true,
@@ -759,6 +778,8 @@ pub enum Overlay {
     Welcome,
     /// What an update brought.
     News,
+    /// What a month was like.
+    Month,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1026,6 +1047,21 @@ pub struct App {
     pub cover_turns: f32,
     /// Everything on its way to another device, or here.
     pub carry: crate::carry::Carry,
+    /// Covers on their way to the queue.
+    pub fly: crate::fly::Fly,
+    pub shapes: crate::shape::Shapes,
+    pub check: crate::check::Check,
+    pub sync: crate::sync::Sync,
+    pub show: crate::month::Show,
+    pub picture_to: Option<String>,
+    /// The player of the song before, while it still goes on under the one that's on. They take turns.
+    pub before: Option<Arc<Player>>,
+    /// The next song to start comes in over this many seconds.
+    pub blending: Option<f64>,
+    pub calm: bool,
+    /// What it plays on, and what that's called.
+    pub output: Option<String>,
+    pub output_called: Option<(String, String)>,
     /// There: speed and effects, instead of the lyrics.
     pub cinema_sound: bool,
     /// Speed and effects, in the tile over the player bar.
@@ -1040,7 +1076,7 @@ pub struct App {
     /// Everybody has answered: what's here is all there is. And how often they were asked in vain.
     pub lyrics_sure: bool,
     lyrics_tries: u32,
-    lyrics_for: Option<(String, f64)>,
+    pub lyrics_for: Option<(String, f64)>,
     pub lyrics_number: u64,
     pub lyrics_scrolled: Option<Instant>,
     // colors
@@ -1082,7 +1118,7 @@ pub struct App {
     pub drag_order: Option<Vec<&'static str>>,
     /// The previews above the settings, and what's on in them instead of the real song: how far it is, and whether it plays.
     pub previews: crate::previews::Previews,
-    staged: Option<(f64, bool)>,
+    pub staged: Option<(f64, bool)>,
     /// What texts are written in, worked out from these settings.
     pub dressed: Option<(crate::fonts::TextLooks, Vec<crate::fonts::OwnFont>, std::rc::Rc<crate::gfx::Dress>)>,
     /// The font that's being downloaded, the one that's asked about (and was last), and the kind of text whose fonts are open.
@@ -1166,6 +1202,10 @@ pub enum WindowAction {
     /// A file with everything (carry.rs).
     PickData,
     SaveData,
+    /// The month's picture, as a file or to paste.
+    SavePicture,
+    WritePicture,
+    CopyPicture,
     /// The picture for every mix; music files or a folder of them; the keys to listen for; the window itself.
     PickMix,
     /// Another folder for the storage; starting again.
@@ -1273,6 +1313,17 @@ impl App {
             over_picture: 0.0,
             cover_turns: 0.0,
             carry: Default::default(),
+            fly: Default::default(),
+            shapes: Default::default(),
+            check: Default::default(),
+            sync: Default::default(),
+            show: Default::default(),
+            picture_to: None,
+            before: None,
+            blending: None,
+            calm: false,
+            output: None,
+            output_called: None,
             cinema_sound: false,
             sound_open: false,
             mini: false,
@@ -1365,7 +1416,13 @@ impl App {
         app.use_limits();
         app.apply_sound();
         app.player.set_volume(app.set.volume);
+        if app.set.sound_by_device {
+            app.look_at_output();
+        }
+        app.learn_habits();
         app.restore();
+        app.sync_start();
+        app.know_shape();
         app.find_locals();
         if app.home.sections.is_empty() || app.set.taste.new_picks == "start" || app.set.taste.new_picks != "asked" && !app.home.is_today() {
             app.build_home();
@@ -1426,6 +1483,7 @@ impl App {
         }
         self.show_updating();
         self.show_downloading();
+        self.sync_tick();
         if self.again_at.is_some_and(|a| a.0 <= Instant::now()) {
             let number = self.again_at.take().map(|a| a.1);
             if let Some(s) = self.current.clone().filter(|_| number == Some(self.play_number) && !self.player.loaded()) {
@@ -1435,6 +1493,7 @@ impl App {
         }
         if self.sleep_at.is_some_and(|s| s <= Instant::now()) {
             self.sleep_at = None;
+            self.hush();
             self.player.set_playing(false);
             self.tell(t("Sleep timer: paused"));
         }
@@ -1457,7 +1516,7 @@ impl App {
         self.dirty_settings.get_or_insert(Instant::now());
     }
 
-    fn write_settings(&self) {
+    pub fn write_settings(&self) {
         store::save("settings.json", &self.usual_settings());
     }
 
@@ -1521,6 +1580,7 @@ impl App {
     /// The internet is gone, or back.
     fn network(&mut self, on: bool) {
         net::LOST.store(!on, Ordering::Relaxed);
+        self.sync_look_again();
         if !on && !self.no_network && crate::proxy::is_own() {
             self.fail(t("Nothing comes through your proxy. It's in Settings, Connection"), "");
         }
@@ -1636,6 +1696,7 @@ impl App {
             self.tell(t("No internet, so on to songs that are on this PC"));
             return self.start(s, 0.0, false);
         }
+        self.hush();
         self.play_number = self.player.stop();
         (self.resolving, self.hold) = (false, false);
         self.actions.push(WindowAction::State);
@@ -1689,6 +1750,8 @@ impl App {
         }
         self.save_session();
         self.write_settings();
+        self.sync_end();
+        self.hush();
         self.player.stop();
     }
 
@@ -1745,11 +1808,16 @@ impl App {
     // ---------------------------------------------------------------- liked songs, playlists, downloads
 
     pub fn is_liked(&self, s: &Track) -> bool {
-        self.liked_keys.contains(&s.key())
+        let key = s.key();
+        self.far_likes(&key).unwrap_or_else(|| self.liked_keys.contains(&key))
     }
 
     pub fn toggle_like(&mut self, s: &Song) {
         let key = s.key();
+        if self.far_likes(&key).is_some() {
+            self.far_do("like", serde_json::json!({ "key": key }), |f| f.turn_liked());
+            return;
+        }
         if self.liked_keys.remove(&key) {
             self.liked.retain(|x| x.key() != key);
         } else {
@@ -1917,7 +1985,7 @@ impl App {
     }
 
     /// The playing song's cover is wanted in any case, also with the window closed: Discord and Windows show it too.
-    fn want_this_cover(&mut self, s: &Song) {
+    pub fn want_this_cover(&mut self, s: &Song) {
         let Some(id) = s.spotify_id.clone().filter(|_| links::cover(s).is_none()) else { return };
         self.covers_asked.insert(id.clone());
         let key = s.key();
@@ -2545,6 +2613,9 @@ impl App {
 
     /// Starts a list of songs; None lets shuffle pick the first.
     pub fn play_list(&mut self, songs: Vec<Song>, from: Option<usize>, picked: bool) {
+        if self.far_start(&songs, from, None, picked) {
+            return;
+        }
         let (songs, from) = self.without_ai(songs, from);
         if songs.is_empty() {
             return;
@@ -2582,6 +2653,9 @@ impl App {
 
     /// One song, with what comes next as it was.
     pub fn play_list_one(&mut self, s: Song) {
+        if self.far_start(std::slice::from_ref(&s), Some(0), None, true) {
+            return;
+        }
         if self.stays_silent(&s) {
             return;
         }
@@ -2589,6 +2663,9 @@ impl App {
     }
 
     pub fn play_all(&mut self, songs: Vec<Song>, shuffled: bool) {
+        if self.far_start(&songs, if shuffled { None } else { Some(0) }, Some(shuffled), false) {
+            return;
+        }
         if shuffled && !self.shuffle {
             self.shuffle = true;
         }
@@ -2644,6 +2721,10 @@ impl App {
 
     /// What's coming: first what you queued, then the list. (song, where it's from, its place there)
     pub fn coming(&self, max: usize) -> Vec<(Song, bool, usize)> {
+        if self.is_far() { self.far_coming(max) } else { self.coming_here(max) }
+    }
+
+    pub fn coming_here(&self, max: usize) -> Vec<(Song, bool, usize)> {
         let queued = self.up_next.iter().enumerate().map(|(i, s)| (s.clone(), true, i));
         let list = self.order.iter().enumerate().skip((self.order_pos + 1) as usize).map(|(p, i)| (self.context[*i].clone(), false, p));
         queued.chain(list).take(max).collect()
@@ -2654,7 +2735,7 @@ impl App {
     }
 
     pub fn is_pick(&self, s: &Song) -> bool {
-        !self.picks.is_empty() && self.picks.contains(&s.key())
+        !self.is_far() && !self.picks.is_empty() && self.picks.contains(&s.key())
     }
 
     fn peek(&self) -> Option<Song> {
@@ -2666,12 +2747,16 @@ impl App {
     }
 
     pub fn queue(&mut self, songs: Vec<Song>, next: bool) {
+        if self.far_queue(&songs, next) {
+            return self.fly.off(songs.iter().map(|s| links::cover(s)));
+        }
         let songs = self.without_ai(songs, None).0;
         if songs.is_empty() {
             return;
         }
         let what = if songs.len() == 1 { format!("“{}”", songs[0].title) } else { tf("{0} songs", &[&songs.len()]) };
         let text = if next { tf("{0} plays next", &[&what]) } else { tf("Queued {0}", &[&what]) };
+        self.fly.off(songs.iter().map(|s| links::cover(s)));
         if next { self.up_next.splice(0..0, songs); } else { self.up_next.extend(songs) }
         self.done(&text);
         if self.current.is_none() { self.skip(true) } else { self.queue_changed() }
@@ -2686,6 +2771,9 @@ impl App {
     }
 
     pub fn play_coming(&mut self, queued: bool, at: usize) {
+        if self.far_do("go", serde_json::json!({ "queued": queued, "at": at }), |_| {}) {
+            return;
+        }
         let s = if queued {
             if at >= self.up_next.len() {
                 return;
@@ -2700,6 +2788,9 @@ impl App {
     }
 
     pub fn take_out(&mut self, queued: bool, at: usize) {
+        if self.far_do("take", serde_json::json!({ "queued": queued, "at": at }), |f| f.take_out(queued, at)) {
+            return;
+        }
         if queued {
             if at >= self.up_next.len() {
                 return;
@@ -2729,7 +2820,10 @@ impl App {
     /// Moves a row of what's coming. Everything up to the last song you queued becomes your queue; the list's songs
     /// after that stay the list's, in their new order.
     pub fn move_coming(&mut self, from: usize, to: usize) {
-        let mut shown = self.coming(usize::MAX);
+        if self.far_do("move", serde_json::json!({ "from": from, "to": to }), |f| f.shift(from, to)) {
+            return;
+        }
+        let mut shown = self.coming_here(usize::MAX);
         if from >= shown.len() || to >= shown.len() || from == to {
             return;
         }
@@ -2752,7 +2846,7 @@ impl App {
         self.up_next.retain(|s| !hides(s));
         for (p, i) in was.into_iter().enumerate() {
             let (p, s) = (p as i64, &self.context[i]);
-            let stays = p == now || !hides(s) && (p < now || i < self.picked_from && !self.is_pick(s) || !r.song(s));
+            let stays = p == now || !hides(s) && (p < now || i < self.picked_from && !self.is_pick(s) || !r.song(s) && !(self.set.taste.use_skips && crate::habits::now().out(s)));
             if stays {
                 self.order.push(i);
             } else if p < now {
@@ -2766,6 +2860,9 @@ impl App {
     }
 
     pub fn clear_queue(&mut self) {
+        if self.far_do("clear", serde_json::Value::Null, |f| f.clear()) {
+            return;
+        }
         let (next, order) = (std::mem::take(&mut self.up_next), self.order.split_off((self.order_pos + 1) as usize));
         let of = self.context.len();
         self.queue_changed();
@@ -2780,6 +2877,9 @@ impl App {
 
     /// Off, shuffle, smart shuffle (songs like the list's mixed in), off again.
     pub fn toggle_shuffle(&mut self) {
+        if self.far_do("shuffle", serde_json::Value::Null, |f| f.turn_shuffle()) {
+            return;
+        }
         if self.shuffle && !self.smart && self.set.taste.smart_shuffle {
             self.smart = true;
             self.done(t("Smart shuffle: songs like these are mixed in"));
@@ -2844,6 +2944,9 @@ impl App {
     }
 
     pub fn cycle_repeat(&mut self) {
+        if self.far_do("repeat", serde_json::Value::Null, |f| f.turn_repeat()) {
+            return;
+        }
         self.repeat = match self.repeat {
             Repeat::Off => Repeat::All,
             Repeat::All => Repeat::One,
@@ -2856,6 +2959,10 @@ impl App {
     // ---------------------------------------------------------------- playing
 
     pub fn playing(&self) -> bool {
+        if self.is_far() { self.far_playing() } else { self.playing_here() }
+    }
+
+    pub fn playing_here(&self) -> bool {
         self.staged.map_or(self.bare || self.player.playing(), |s| s.1) // (a picture for the website shows it playing)
     }
 
@@ -2886,6 +2993,10 @@ impl App {
     }
 
     pub fn position(&self) -> f64 {
+        if self.is_far() { self.far_position() } else { self.position_here() }
+    }
+
+    pub fn position_here(&self) -> f64 {
         if let Some(s) = self.staged {
             return s.0;
         }
@@ -2895,7 +3006,16 @@ impl App {
     fn start(&mut self, s: Song, from: f64, paused: bool) {
         self.record_listen();
         self.drag_queue = None; // (the list moves on under it)
-        let number = self.player.stop();
+        let blend = self.blending.take();
+        let from = if blend.is_some() && from == 0.0 { self.starts_at(&s) } else { from };
+        let number = match blend {
+            Some(secs) => self.take_turns(secs),
+            None => {
+                self.hush();
+                self.player.stop()
+            }
+        };
+        let before = self.before.clone().filter(|_| blend.is_some());
         self.play_number = number;
         (self.finding, self.wanted, self.again_at) = (None, false, None);
         YT.knock(&s);
@@ -2907,6 +3027,7 @@ impl App {
         }
         self.current = Some(s.clone());
         self.want_this_cover(&s);
+        self.know_shape();
         self.song_sound();
         self.hold = paused;
         (self.resolving, self.resume_at, self.length) = (true, from, s.duration);
@@ -2915,7 +3036,7 @@ impl App {
         if self.ends_here() {
             self.finding = Some((number, false));
         }
-        if s.duration > 0.0 || self.lyrics_for.as_ref().is_none_or(|l| l.0 != s.key()) {
+        if !self.is_far() && (s.duration > 0.0 || self.lyrics_for.as_ref().is_none_or(|l| l.0 != s.key())) {
             self.load_lyrics(s.duration);
         }
         let player = self.player.clone();
@@ -2925,7 +3046,14 @@ impl App {
             // (A lossless file is left as it is.)
             let whole = local::lossless(&s).is_some();
             let lufs = if whole { None } else { YT.video_id(&s).ok().and_then(|v| YT.loudness_of(&v)) };
+            // (Took too long to get here, and the song before is over: then it just starts.)
+            if before.as_ref().is_some_and(|b| !b.playing()) {
+                player.fade_in(None);
+            }
             let length = player.play(number, &source, from, lufs, paused).map_err(Error::Other)?;
+            if let (Some(b), Some(secs)) = (before, blend) {
+                b.fade_out(secs);
+            }
             if let Some(v) = YT.known(&s).filter(|_| s.local_path.is_none() && !whole) {
                 place::remember(&v, &s);
             }
@@ -2954,6 +3082,8 @@ impl App {
                         app.load_lyrics(length);
                     }
                     app.actions.push(WindowAction::State);
+                    app.plan_blend();
+                    app.learn_shapes();
                     app.prepare_next();
                     app.find_more();
                     crate::memory::tidy();
@@ -2979,8 +3109,15 @@ impl App {
             post(move |app| {
                 if app.play_number == number && app.peek().is_some_and(|p| p.key() == n.key()) {
                     std::thread::spawn(move || {
-                        let _ = YT.audio(&n);
+                        let here = YT.audio(&n).is_ok();
                         YT.now_playing(keep.iter().filter_map(|s| YT.video_id(s).ok()).collect());
+                        if here {
+                            post(move |app| {
+                                if app.play_number == number {
+                                    app.learn_shape(&n, &keep);
+                                }
+                            });
+                        }
                     });
                 }
             });
@@ -3073,7 +3210,7 @@ impl App {
         }
     }
 
-    fn on_audio(&mut self, e: Event) {
+    pub fn on_audio(&mut self, e: Event) {
         match e {
             Event::Ended(n) if n == self.play_number => {
                 self.listened_whole();
@@ -3093,7 +3230,10 @@ impl App {
                     _ => self.broken(Error::Other(why)),
                 }
             }
+            Event::Near(n) if n == self.play_number => self.near_the_end(),
+            Event::Output(id) => self.plays_on(id),
             Event::Unplugged => {
+                self.hush();
                 self.tell(t("Paused: your headphones are gone"));
                 self.actions.push(WindowAction::State);
             }
@@ -3110,6 +3250,9 @@ impl App {
     }
 
     pub fn skip(&mut self, by_hand: bool) {
+        if by_hand && self.far_do("next", serde_json::Value::Null, |_| {}) {
+            return;
+        }
         if self.stranded && self.no_network {
             return self.go_on_here(); // (the others were tried already)
         }
@@ -3129,6 +3272,7 @@ impl App {
         } else if by_hand {
             self.order_pos = 0;
         } else {
+            self.hush();
             self.player.stop();
             self.resume_at = 0.0;
             self.actions.push(WindowAction::State);
@@ -3147,6 +3291,7 @@ impl App {
     }
 
     pub fn stop_here(&mut self) {
+        self.hush();
         self.play_number = self.player.stop();
         (self.resolving, self.hold, self.resume_at) = (false, false, 0.0);
         self.actions.push(WindowAction::State);
@@ -3192,6 +3337,9 @@ impl App {
     }
 
     pub fn previous(&mut self) {
+        if self.far_do("previous", serde_json::Value::Null, |_| {}) {
+            return;
+        }
         if self.position() > 3.0 || self.order.is_empty() {
             return self.seek(0.0);
         }
@@ -3201,6 +3349,9 @@ impl App {
     }
 
     pub fn toggle_play(&mut self) {
+        if self.far_do("toggle", serde_json::Value::Null, |f| f.turn()) {
+            return;
+        }
         if self.sample.id.is_some() {
             self.sample.resume = false; // it's the music's turn again
             self.stop_sample();
@@ -3219,12 +3370,17 @@ impl App {
             }
             return;
         }
+        self.hush();
         self.player.set_playing(!self.player.playing());
         self.dirty_session.get_or_insert(Instant::now());
         self.actions.push(WindowAction::State);
     }
 
     pub fn seek(&mut self, to: f64) {
+        if self.far_do("seek", serde_json::json!({ "at": to.max(0.0) }), |f| f.go(to)) {
+            self.lyrics_scrolled = None;
+            return;
+        }
         if !self.player.loaded() {
             self.resume_at = to.max(0.0);
         }
@@ -3235,14 +3391,20 @@ impl App {
     }
 
     pub fn set_volume(&mut self, v: f64) {
+        if self.is_far() {
+            return self.far_loud(v.clamp(0.0, 1.0));
+        }
         self.set.volume = v.clamp(0.0, 1.0);
         self.player.set_volume(self.set.volume);
+        if let Some(b) = &self.before {
+            b.set_volume(self.set.volume);
+        }
         self.save_settings();
     }
 
     pub fn mute(&mut self) {
-        if self.set.volume > 0.001 {
-            self.loud = self.set.volume;
+        if self.now_volume() > 0.001 {
+            self.loud = self.now_volume();
             self.set_volume(0.0);
         } else {
             self.set_volume(self.loud.max(0.05));
@@ -3264,6 +3426,14 @@ impl App {
         self.apply_sound();
     }
 
+    /// The equalizer and everything else that's usual, next to a song with a sound of its own or not.
+    pub fn take_usual_sound(&mut self, of: &Settings) {
+        match &mut self.usual {
+            Some(u) => *u = of.sound(),
+            None => self.set.take_sound(of.sound()),
+        }
+    }
+
     /// Another song: its own sound, if it has one, takes over.
     fn song_sound(&mut self) {
         if let Some(u) = self.usual.take() {
@@ -3282,10 +3452,8 @@ impl App {
             let s = self.set.sound();
             self.pref(|p| p.sound = Some(s));
         }
-        self.player.set_play_on_replug(self.set.pause_on_unplug && self.set.play_on_replug);
-        self.player.set_fx(self.set.fx());
-        self.player.set_pause_on_unplug(self.set.pause_on_unplug);
-        self.player.set_device(self.set.output_device.clone());
+        self.sound_to_player();
+        self.keep_for_device();
         local::want_lossless(self.set.lossless);
         YT.set_quality(match self.set.audio_quality.as_str() {
             "saver" => Quality::Saver,
@@ -3531,7 +3699,7 @@ impl App {
 
     // ---------------------------------------------------------------- what was listened to
 
-    fn listened_whole(&mut self) {
+    pub fn listened_whole(&mut self) {
         let at = self.length;
         self.record(at);
     }
@@ -3561,8 +3729,13 @@ impl App {
         let (heard, stats) = (self.listening.clone(), self.stats.clone());
         self.saving = Some(std::thread::spawn(move || {
             store::save("listening.json", &heard);
+            crate::month::note(&heard);
             store::save("listening-stats.json", &stats);
         }));
+        self.learn_habits();
+        if let Some(l) = self.listening.first().cloned() {
+            self.sync_played(&l);
+        }
     }
 
     fn save_session(&mut self) {
@@ -3574,7 +3747,7 @@ impl App {
             up_next: self.up_next.clone(),
             history: self.history.clone(),
             current: self.current.clone(),
-            position_seconds: self.position(),
+            position_seconds: self.position_here(),
             shuffle: self.shuffle,
             smart_shuffle: self.smart,
             picks: self.context.iter().enumerate().filter(|(_, s)| self.is_pick(s)).map(|(i, _)| i).collect(),
@@ -3604,8 +3777,15 @@ impl App {
 
     // ---------------------------------------------------------------- lyrics
 
-    fn load_lyrics(&mut self, length: f64) {
-        let Some(s) = self.current.clone() else { return };
+    /// Nothing is on, so there are no words either.
+    pub fn no_song(&mut self) {
+        self.lyrics_number = self.next_number();
+        (self.lyrics_for, self.lyrics_busy, self.lyrics_sure) = (None, false, false);
+        self.lyrics.clear();
+    }
+
+    pub fn load_lyrics(&mut self, length: f64) {
+        let Some(s) = self.now_song() else { return };
         let key = s.key();
         let same = self.lyrics_for.as_ref().is_some_and(|l| l.0 == key);
         self.lyrics_for = Some((key.clone(), length));
@@ -3671,7 +3851,7 @@ impl App {
 
     /// Picks which of the lyrics found show: this song's own choice, else the place Settings says to look first.
     pub fn order_lyrics(&mut self) {
-        let own = self.current.as_ref().and_then(|s| self.prefs.get(&s.key())).and_then(|p| p.lyrics_from.clone());
+        let own = self.now_song().and_then(|s| self.prefs.get(&s.key())).and_then(|p| p.lyrics_from.clone());
         let want = own.unwrap_or_else(|| self.set.lyrics_first.clone());
         self.lyrics_pick = self.lyrics.iter().position(|l| source_key(&l.from) == want).unwrap_or(0);
     }
@@ -3686,7 +3866,7 @@ impl App {
 
     /// It has none, and nobody can come up with some any more: everybody was asked, and with the length it really has.
     pub fn surely_no_lyrics(&self) -> bool {
-        self.lyrics_sure && !self.resolving && self.no_lyrics()
+        self.lyrics_sure && (self.is_far() || !self.resolving) && self.no_lyrics()
     }
 
     /// There are none because there's no internet, not because the song has none.
@@ -3695,7 +3875,11 @@ impl App {
     }
 
     fn pref(&mut self, change: impl FnOnce(&mut SongPref)) {
-        let Some(s) = &self.current else { return };
+        self.pref_of(self.current.clone(), change);
+    }
+
+    fn pref_of(&mut self, song: Option<Song>, change: impl FnOnce(&mut SongPref)) {
+        let Some(s) = song else { return };
         let (key, title, artist) = (s.key(), s.title.clone(), s.artist.clone());
         let p = self.prefs.entry(key.clone()).or_insert_with(|| SongPref { title, artist, ..Default::default() });
         change(p);
@@ -3709,17 +3893,17 @@ impl App {
         if self.staged.is_some() {
             return 0.0;
         }
-        self.current.as_ref().and_then(|s| self.prefs.get(&s.key())).map_or(0.0, |p| p.lyrics_shift as f64 / 1000.0)
+        self.now_song().and_then(|s| self.prefs.get(&s.key())).map_or(0.0, |p| p.lyrics_shift as f64 / 1000.0)
     }
 
     pub fn shift_lyrics(&mut self, by: f64) {
-        self.pref(|p| p.lyrics_shift = if by == 0.0 { 0 } else { p.lyrics_shift + (by * 1000.0).round() as i64 });
+        self.pref_of(self.now_song(), |p| p.lyrics_shift = if by == 0.0 { 0 } else { p.lyrics_shift + (by * 1000.0).round() as i64 });
     }
 
     pub fn pick_lyrics(&mut self, at: usize) {
         let from = self.lyrics.get(at).map(|l| source_key(&l.from).to_string());
         self.lyrics_pick = at;
-        self.pref(|p| p.lyrics_from = from);
+        self.pref_of(self.now_song(), |p| p.lyrics_from = from);
         self.lyrics_number = self.next_number();
         self.translate();
     }
@@ -3757,7 +3941,7 @@ impl App {
             _ => own(self.open.page.image.clone()).or_else(|| own(self.open.back.clone())),
         };
         let found = || own(self.search.back.clone()).filter(|_| self.overlay == Overlay::Search);
-        if self.cinema || self.mini { None } else { found().or_else(page) }.or_else(|| self.current.as_ref().and_then(|s| links::cover(s)))
+        if self.cinema || self.mini { None } else { found().or_else(page) }.or_else(|| self.now_song().and_then(|s| links::cover(&s)))
     }
 
     pub fn mood_arrived(&mut self, url: String, m: images::MoodOf) {

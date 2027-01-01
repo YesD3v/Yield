@@ -288,6 +288,7 @@ pub fn draw(app: &mut App, ui: &mut Ui, st: &mut Stage) {
         (ui.p, ui.mouse) = (p, mouse);
     }
     overlays::draw(app, ui, shade);
+    crate::fly::draw(app, ui);
     app.images.tidy();
     if let Some(s) = app.images.wait() {
         ui.later(s);
@@ -380,12 +381,12 @@ fn background(app: &mut App, ui: &mut Ui, st: &mut Stage, cinema: f32) {
     app.over_picture = if halftone { there } else { 0.0 };
     app.cover_turns = there;
     if cinema > 0.0 && app.set.cinema_video {
-        if let Some(s) = app.current.clone() {
+        if let Some(s) = app.now_song() {
             let mut video = std::mem::take(&mut app.video);
             video.draw(ui, &s, app.position(), app.playing(), app.set.cinema_video_blur, cinema);
             app.video = video;
             app.over_picture = app.over_picture.max(app.video.seen);
-            if app.playing() && app.length - app.position() < 40.0 {
+            if app.playing() && app.now_length() - app.position() < 40.0 {
                 if let Some((next, ..)) = app.coming(1).pop() {
                     crate::video::look_ahead(&next);
                 }
@@ -506,7 +507,7 @@ fn shell(app: &mut App, ui: &mut Ui, st: &mut Stage) {
     let closed = sidebar::Size::of(&app.set).closed;
     let side = closed + (sidebar::OPEN - closed) * open;
     // Without a song there's nothing to show in the player bar: it goes, and the page takes its room.
-    let has = app.current.as_ref().is_some_and(|s| !app.is_away(s));
+    let has = app.is_far() || app.now_song().as_ref().is_some_and(|s| !app.is_away(s));
     let up = ui.drift(id("bar up"), if has { 1.0 } else { 0.0 }, 520.0);
     let high = crate::bar::high(&app.set);
     let low = 8.0 + (high + 8.0) * up;
@@ -1077,9 +1078,11 @@ fn home(app: &mut App, ui: &mut Ui, st: &mut Stage, r: Rect) {
                 app.tell(t("Play or like a few songs first, and your mixes appear here"));
             } else {
                 let on = app.shuffle;
-                app.shuffle = true;
-                app.play_list(all, None, true);
-                app.shuffle = on || app.shuffle;
+                if !app.far_start(&all, None, Some(true), true) {
+                    app.shuffle = true;
+                    app.play_list(all, None, true);
+                    app.shuffle = on || app.shuffle;
+                }
             }
         }
         let b = rect(r.right() - 26.0 - 44.0, top + 46.0, 44.0, 36.0);
@@ -1370,7 +1373,7 @@ fn shelf_row(app: &mut App, ui: &mut Ui, s: &Song, note: &str, (shelf, n): (u64,
     let got = ui.press(k, b);
     let over = ui.inside(&b);
     ui.light(k, b, 12.0, over);
-    let now = app.current.as_ref().is_some_and(|c| c.key() == s.key());
+    let now = app.now_song().as_ref().is_some_and(|c| c.key() == s.key());
     let (mark, ai) = ui.marks(s);
     let gray = crate::ai::silent(s);
     if gray {
@@ -1829,7 +1832,7 @@ fn song_row(app: &mut App, ui: &mut Ui, s: &Song, n: usize, r: Rect, place: &str
     if gray < 1.0 {
         ui.g.push_opacity(r, gray); // offline mode, and it isn't on this PC; or it's made with AI
     }
-    let now = app.current.as_ref().is_some_and(|c| Arc::ptr_eq(c, s) || c.key() == s.key());
+    let now = app.now_song().as_ref().is_some_and(|c| Arc::ptr_eq(c, s) || c.key() == s.key());
     let ink = if now { p.accent } else { p.text };
     let num = rect(r.x + 8.0, r.y, 36.0, r.h);
     let mut play = got.double;
@@ -2391,6 +2394,11 @@ fn page_buttons(app: &mut App, ui: &mut Ui, page: &Page, songs: &[Song], mine: &
 pub fn circle(s: &Settings) -> f32 {
     (s.play_circle.clamp(CIRCLES.0, CIRCLES.1) / 100.0) as f32
 }
+/// Play without its circle, like the buttons next to it.
+pub fn plain_play(s: &Settings) -> bool {
+    s.play_look == "plain" || s.play_look != "circle" && !s.halftone()
+}
+
 pub const CIRCLES: (f64, f64, f64) = (55.0, 120.0, 5.0);
 
 pub fn play_button(app: &mut App, ui: &mut Ui, i: u64, b: Rect, size: f32) {
@@ -2399,20 +2407,32 @@ pub fn play_button(app: &mut App, ui: &mut Ui, i: u64, b: Rect, size: f32) {
     let got = ui.press(i, b);
     // How much of the button its circle takes. The sign on it stays as it is.
     let part = ui.glide(i ^ 6, circle(&app.set), 160.0);
+    let plain = ui.glide(i ^ 7, if plain_play(&app.set) { 1.0 } else { 0.0 }, 220.0);
+    // (Cinema's buttons are large and bright.)
+    let (around, bright) = (b, b.w > 50.0);
     let b = rect(x - b.w / 2.0 * part, y - b.h / 2.0 * part, b.w * part, b.h * part);
     let h = ui.glide(i, if got.hover { 1.0 } else { 0.0 }, 180.0);
     let d = ui.glide(i ^ 1, if got.down && got.hover { 1.0 } else { 0.0 }, if got.down { 90.0 } else { 320.0 });
     ui.g.push_move(scaled((1.0 + 0.06 * h) * (1.0 - (5.0 / b.w).clamp(0.006, 0.1) * d), x, y));
-    ui.g.circle(x, y, b.w / 2.0, p.play);
+    if plain > 0.5 {
+        ui.light(i, around.inset(around.w * 0.06), around.w * 0.44, got.hover);
+    }
+    let there = 1.0 - plain;
+    ui.g.circle(x, y, b.w / 2.0 * (0.7 + 0.3 * there), p.play.fade(there));
     // A soft highlight on top, like light catching glass.
     let white = Color::rgb(1.0, 1.0, 1.0);
-    ui.g.fill_fade(b, b.w / 2.0, (0.0, b.y), (0.0, b.bottom()), &[(0.0, white.alpha(0.2 * h)), (0.7, white.alpha(0.0))]);
+    ui.g.fill_fade(b, b.w / 2.0, (0.0, b.y), (0.0, b.bottom()), &[(0.0, white.alpha(0.2 * h * there)), (0.7, white.alpha(0.0))]);
     // While a song loads it's grayed out and shows pause already; the gray fades away once it plays.
-    let coming = app.resolving && !app.hold;
+    let coming = app.now_loading();
     let gray = ui.glide(i ^ 4, if coming { 1.0 } else { 0.0 }, if coming { 120.0 } else { 500.0 });
-    ui.g.circle(x, y, b.w / 2.0, Color::hex(0xFF77777D).fade(gray));
+    ui.g.circle(x, y, b.w / 2.0, Color::hex(0xFF77777D).fade(gray * there));
     let t = ui.glide(i ^ 2, if app.playing() || coming { 1.0 } else { 0.0 }, 320.0);
-    crate::marks::play_pause(ui, (x, y), size, t, p.on_accent);
+    let alone = if bright { p.text } else { p.subtle.mix(p.text, h) }.fade(1.0 - 0.55 * gray);
+    // (It's made of two halves. In a color that's see-through they'd show where they overlap, so all of it is.)
+    let c = p.on_accent.mix(alone, plain);
+    ui.g.push_opacity(around, c.a);
+    crate::marks::play_pause(ui, (x, y), size * (1.0 + 0.3 * plain), t, c.alpha(1.0));
+    ui.g.pop_layer();
     ui.g.pop_move();
     if got.clicked {
         app.toggle_play();
@@ -2426,8 +2446,13 @@ pub fn seek_line(app: &mut App, ui: &mut Ui, r: Rect, key: &str) -> f64 {
 
 /// The same, this thick.
 pub fn seek_line_of(app: &mut App, ui: &mut Ui, r: Rect, key: &str, thick: f32) -> f64 {
+    if app.set.bar_wave {
+        // (In cinema there's room for it to be higher.)
+        let more = if key == "cinema" { 9.0 } else if key == "bar" { 2.0 } else { 0.0 };
+        return crate::shape::line(app, ui, rect(r.x, r.y - more, r.w, r.h + 2.0 * more), key);
+    }
     let at = app.position();
-    let length = app.length.max(0.001);
+    let length = app.now_length().max(0.001);
     let (dragged, dropped) = ui.slider_of(id((key, "seek")), r, (at / length) as f32, thick);
     if let (Some(v), true) = (dragged, dropped) {
         app.seek(v as f64 * length);
@@ -2437,7 +2462,7 @@ pub fn seek_line_of(app: &mut App, ui: &mut Ui, r: Rect, key: &str, thick: f32) 
 
 /// `k` is how big it is.
 pub fn volume(app: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, k: f32, key: &str) {
-    let v = app.set.volume;
+    let v = app.now_volume();
     let icon = if v <= 0.001 { &icons::MUTED } else if v < 0.5 { &icons::VOLUME_LOW } else { &icons::VOLUME };
     let i = id((key, "mute"));
     // Next to those buttons, it's in their size and color.

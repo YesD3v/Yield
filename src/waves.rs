@@ -38,6 +38,12 @@ pub fn listen(app: &mut App, ui: &mut Ui) {
     let dt = ui.dt;
     let mut raw32 = [0f32; 32];
     let mut live = app.player.heard().map(|(s, rate)| crate::dsp::spectrum(&s, rate, &mut raw32)).is_some() && app.playing();
+    if app.is_far() && app.playing() {
+        // (What it sounds like is only known over there. It moves gently, so it's seen that something's on.)
+        let t = ui.now as f32;
+        raw32.iter_mut().enumerate().for_each(|(i, r)| *r = (0.5 * (-(i as f32) / 14.0).exp() + 0.12) * (1.0 + 0.5 * (t * (1.9 + 0.23 * i as f32) + i as f32 * 1.7).sin()));
+        live = true;
+    }
     if app.pretend {
         raw32.iter_mut().enumerate().for_each(|(i, r)| *r = 0.8 * (-(i as f32) / 12.0).exp() + 0.3);
         live = true;

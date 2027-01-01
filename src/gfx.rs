@@ -190,6 +190,15 @@ fn pt(x: f32, y: f32) -> Vector2 {
 }
 
 impl Gfx {
+    /// What draws, and whether that's only the processor.
+    pub fn card(&self) -> (String, bool) {
+        let ask = || unsafe { self.device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc() };
+        ask().map_or_else(|e| (e.to_string(), false), |d| {
+            let end = d.Description.iter().position(|c| *c == 0).unwrap_or(0);
+            (String::from_utf16_lossy(&d.Description[..end]), d.VendorId == 0x1414 && d.DeviceId == 0x8C)
+        })
+    }
+
     pub fn new() -> Result<Gfx> {
         unsafe {
             let mut device = None;

@@ -10,7 +10,7 @@ use crate::speakers::{self as system, Output};
 pub use crate::speakers::outputs;
 use crate::yt::Source;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,10 +19,44 @@ pub enum Event {
     /// The song with this number played to its end.
     Ended(u64),
     Failed(u64, String),
+    /// The song with this number has come to the moment that was asked for (`Player::set_near`).
+    Near(u64),
+    /// What it plays on now.
+    Output(String),
     /// The speakers or headphones are gone, and the song waits.
     Unplugged,
     Back,
     NoOutput,
+}
+
+/// A song's number: no two songs have the same one, no matter which player plays them.
+static NUMBER: AtomicU64 = AtomicU64::new(1);
+
+/// The song gets louder or quieter, bit by bit: one song goes over into the next that way.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Fade {
+    up: bool,
+    secs: f64,
+    /// How much of it is done, in samples.
+    done: u64,
+}
+
+impl Fade {
+    /// Both together stay as loud as one song: what one loses in strength is what the other one gains.
+    fn run(&mut self, block: &mut [f32], rate: u32) {
+        let long = (self.secs * rate as f64).max(1.0);
+        for f in block.chunks_exact_mut(2) {
+            let t = (self.done as f64 / long).min(1.0) * std::f64::consts::FRAC_PI_2;
+            let v = if self.up { t.sin() } else { t.cos() } as f32;
+            f[0] *= v;
+            f[1] *= v;
+            self.done += 1;
+        }
+    }
+
+    fn over(&self, rate: u32) -> bool {
+        self.done as f64 >= self.secs * rate as f64
+    }
 }
 
 #[derive(Default)]
@@ -52,6 +86,10 @@ struct Deck {
     calm: bool,
     /// Paused because this output went away.
     gone: Option<String>,
+    fade: Option<Fade>,
+    /// When this moment of the song is heard it's said, once.
+    near: Option<f64>,
+    said: bool,
     // What's heard: this moment of the song, at this time.
     heard: f64,
     heard_at: Option<Instant>,
@@ -98,8 +136,9 @@ impl Player {
         self.with(|d| {
             d.closed.store(true, Ordering::Relaxed);
             d.closed = Arc::default();
-            d.number += 1;
+            d.number = NUMBER.fetch_add(1, Ordering::Relaxed);
             d.ring.clear();
+            (d.fade, d.near, d.said) = (None, None, false);
             (d.seek, d.eof, d.playing, d.loaded, d.flush) = (None, false, false, false, true);
             (d.heard, d.heard_at, d.front, d.limit, d.seconds) = (0.0, None, 0.0, 0.0, 0.0);
             d.number
@@ -151,6 +190,29 @@ impl Player {
                 d.heard = now_heard(d);
                 d.heard_at = None;
                 d.playing = on;
+            }
+        });
+    }
+
+    /// The next song starts out silent and is all there after this many seconds. (None: it's there at once.)
+    pub fn fade_in(&self, secs: Option<f64>) {
+        self.with(|d| d.fade = secs.map(|secs| Fade { up: true, secs, done: 0 }));
+    }
+
+    /// From now on it gets quieter, and then it's over, without a word.
+    pub fn fade_out(&self, secs: f64) {
+        self.with(|d| {
+            if d.playing && d.loaded {
+                (d.fade, d.near) = (Some(Fade { up: false, secs, done: 0 }), None);
+            }
+        });
+    }
+
+    /// `Event::Near` comes when this moment of the song is heard.
+    pub fn set_near(&self, at: Option<f64>) {
+        self.with(|d| {
+            if d.near != at {
+                (d.near, d.said) = (at, false);
             }
         });
     }
@@ -290,6 +352,7 @@ fn speakers(deck: &Shared, tell: &(dyn Fn(Event) + Send + Sync)) {
     let (mut stretch, mut chain) = (Stretch::new(44100), Chain::new(44100));
     let mut song = 0;
     let mut checked = Instant::now();
+    let mut told = String::new();
     let (mut fails, mut failed) = (0u32, Instant::now());
     loop {
         // Asleep while there's nothing to play.
@@ -342,6 +405,11 @@ fn speakers(deck: &Shared, tell: &(dyn Fn(Event) + Send + Sync)) {
                         let mut d = deck.0.lock().unwrap();
                         d.tap = vec![0.0; (o.room(0) + 2 * LOOK).next_power_of_two()];
                         d.written = 0;
+                        drop(d);
+                        if o.id != told {
+                            told = o.id.clone();
+                            tell(Event::Output(told.clone()));
+                        }
                         out = Some(o);
                     }
                     Err(e) => {
@@ -450,6 +518,9 @@ fn feed(deck: &Shared, o: &mut Output, stretch: &mut Stretch, chain: &mut Chain,
         d.front += taken as f64 / o.rate as f64;
         if made > 0 {
             chain.run(&mut block[..n], &fx, d.lufs, d.volume);
+            if let Some(f) = &mut d.fade {
+                f.run(&mut block[..n], o.rate);
+            }
             for f in block[..n].chunks_exact(2) {
                 let at = d.written as usize & (d.tap.len() - 1);
                 d.tap[at] = (f[0] + f[1]) * 0.5;
@@ -475,6 +546,27 @@ fn feed(deck: &Shared, o: &mut Output, stretch: &mut Stretch, chain: &mut Chain,
         d.heard_at = Some(Instant::now());
     }
     let (number, calm) = (d.number, d.calm);
+    // All the way up it's a song like any other. All the way down it's over, as soon as the last of it was heard.
+    if d.fade.is_some_and(|f| f.up && f.over(o.rate)) {
+        d.fade = None;
+    }
+    if d.fade.is_some_and(|f| !f.up && f.done as f64 >= (f.secs + 0.3) * o.rate as f64) {
+        d.closed.store(true, Ordering::Relaxed);
+        d.closed = Arc::default();
+        d.number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        d.ring = VecDeque::new();
+        (d.fade, d.playing, d.loaded, d.flush, d.heard_at) = (None, false, false, true, None);
+        return Ok(());
+    }
+    let here = d.near.is_some_and(|n| d.heard >= n);
+    if here != d.said {
+        d.said = here;
+        if here {
+            drop(d);
+            tell(Event::Near(number));
+            d = deck.0.lock().unwrap();
+        }
+    }
     if d.eof && d.ring.is_empty() && made == 0 && waiting == 0 {
         (d.heard, d.heard_at, d.playing, d.loaded) = (d.seconds, None, false, false);
         drop(d);
@@ -497,4 +589,97 @@ fn feed(deck: &Shared, o: &mut Output, stretch: &mut Stretch, chain: &mut Chain,
     }
     o.wait();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    /// A tone as a file.
+    fn tone(name: &str, hz: f32, secs: u32) -> Source {
+        let rate = 44100u32;
+        let sound: Vec<u8> = (0..rate * secs).flat_map(|n| {
+            let v = ((n as f32 * hz * std::f32::consts::TAU / rate as f32).sin() * 12000.0) as i16;
+            [v.to_le_bytes(), v.to_le_bytes()].concat()
+        }).collect();
+        let mut f = b"RIFF".to_vec();
+        f.extend((36 + sound.len() as u32).to_le_bytes());
+        f.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        f.extend(rate.to_le_bytes());
+        f.extend((rate * 4).to_le_bytes());
+        f.extend(b"\x04\0\x10\0data");
+        f.extend((sound.len() as u32).to_le_bytes());
+        f.extend(sound);
+        let path = std::env::temp_dir().join(format!("yield-test-{}-{name}.wav", std::process::id()));
+        std::fs::write(&path, f).unwrap();
+        Source::File(path.to_string_lossy().into_owned())
+    }
+
+    fn strong(p: &Player) -> f32 {
+        p.heard().map_or(0.0, |(s, _)| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt())
+    }
+
+    #[test]
+    fn two_songs_together_are_as_loud_as_one() {
+        let (mut up, mut down) = (Fade { up: true, secs: 1.0, done: 0 }, Fade { up: false, secs: 1.0, done: 0 });
+        let (mut a, mut b) = (vec![1f32; 2400], vec![1f32; 2400]);
+        up.run(&mut a, 1000);
+        down.run(&mut b, 1000);
+        assert!(a.iter().zip(&b).all(|(a, b)| (a * a + b * b - 1.0).abs() < 0.001));
+        assert!(a[0] == 0.0 && b[0] == 1.0 && a[2399] > 0.9999 && b[2399] < 0.0001);
+        assert!((a[1000] - a[1001]).abs() < 1e-6 && up.over(1000) && down.over(1000));
+        assert!(!Fade { done: 999, ..up }.over(1000));
+    }
+
+    /// On the real speakers of this PC, without a sound. (Where there are none, there's nothing to test.)
+    #[test]
+    fn one_song_goes_over_into_the_next() {
+        system::ready_thread();
+        if system::default_id().is_none() {
+            return;
+        }
+        let (say, hear) = channel();
+        let player = |say: std::sync::mpsc::Sender<Event>| {
+            let p = Player::new(move |e| drop(say.send(e)));
+            p.set_volume(0.0);
+            p
+        };
+        let (a, b) = (player(say.clone()), player(say));
+        let (one, two) = (tone("one", 440.0, 5), tone("two", 660.0, 5));
+        let first = a.stop();
+        assert!((a.play(first, &one, 0.0, None, false).unwrap() - 5.0).abs() < 0.1);
+        a.set_near(Some(1.0));
+        let wait = |want: &dyn Fn(&Event) -> bool| {
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(5) {
+                if hear.recv_timeout(Duration::from_millis(100)).is_ok_and(|e| want(&e)) {
+                    return true;
+                }
+            }
+            false
+        };
+        if !wait(&|e| matches!(e, Event::Output(_))) {
+            return; // (speakers that don't open)
+        }
+        assert!(wait(&|e| matches!(e, Event::Near(n) if *n == first)));
+        assert!((a.position() - 1.0).abs() < 0.3, "{}", a.position());
+        let whole = strong(&a);
+        let second = b.stop();
+        assert_ne!(first, second);
+        b.fade_in(Some(1.5));
+        b.play(second, &two, 0.0, None, false).unwrap();
+        a.fade_out(1.5);
+        std::thread::sleep(Duration::from_millis(950));
+        let (x, y) = (strong(&a), strong(&b));
+        assert!(whole > 0.2 && x < whole * 0.95 && x > whole * 0.2 && y < whole * 0.95 && y > whole * 0.2, "{whole} {x} {y}");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!a.loaded() && b.playing() && (strong(&b) - whole).abs() < whole * 0.05, "{} {whole}", strong(&b));
+        // (The old one leaves without a word: nobody takes it for the end of the song that's on.)
+        assert!(!hear.try_iter().any(|e| matches!(e, Event::Ended(_) | Event::Failed(..))));
+        b.stop();
+        for s in [one, two] {
+            if let Source::File(f) = s { let _ = std::fs::remove_file(f); }
+        }
+    }
 }

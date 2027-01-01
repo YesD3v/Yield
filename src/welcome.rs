@@ -31,13 +31,14 @@ pub struct Tour {
     mine: Option<Box<Settings>>,
 }
 
-/// What there's to pick from on the page with YesDev's config.
+/// What there's to pick from on the page with the configs of the one who makes Yield.
 struct Choice {
-    yesdevs: bool,
+    /// Which one is on: theirs, or one of those.
+    on: usize,
     /// Their own, or Yield as it comes if they have none.
     left: Settings,
     own: bool,
-    right: Settings,
+    makers: [Settings; config::MAKERS],
 }
 
 impl Tour {
@@ -94,7 +95,7 @@ const PAGES: [Page; 14] = [
     Page { kind: Kind::Subjects, title: "Settings that make sense", about: "Everything has its place, and there's a search if you can't find it.", steps: &[(0.0, "Pick a subject on the left"), (4.4, "Change something and see it right away"), (8.8, "Try the miniplayer: it floats over your other windows")], long: 14.5, color: 0xFFE0A98F },
     Page { kind: Kind::Connection, title: "Your way to the music", about: "Most people can just go on: Yield connects like the rest of your PC, with a VPN too. If you use a proxy, for YouTube or for everything, put it in here.", steps: &[], long: 1.0, color: 0xFF8FC7A6 },
     Page { kind: Kind::Bring, title: "Bring your music with you", about: "Paste the share link of a playlist or an album, and it's in your library.", steps: &[], long: 1.0, color: 0xFF7FC4DC },
-    Page { kind: Kind::Setup, title: "Or start with my setup", about: "This is how I use Yield. Click it to try it, and click yours to go back.", steps: &[], long: 1.0, color: 0xFFFFC27A },
+    Page { kind: Kind::Setup, title: "Or start with one of mine", about: "This is how I use Yield. Click one to try it, and click yours to go back.", steps: &[], long: 1.0, color: 0xFFFFC27A },
     Page { kind: Kind::Feedback, title: "Got an idea, or found a bug?", about: "Tell me what's missing, or what doesn't work. It only takes a minute, and it goes straight to me.", steps: &[], long: 1.0, color: 0xFF7ED6A5 },
 ];
 
@@ -837,49 +838,51 @@ fn parts(app: &mut App, ui: &mut Ui, pg: &Page, come: f32, side: f32) {
     }
 }
 
-/// Theirs next to the one of who makes Yield: a click puts it on, and another one takes it back.
+/// Theirs next to the ones of who makes Yield: a click puts one on, and another one takes it back.
 fn setup(app: &mut App, ui: &mut Ui, tour: &mut Tour, pg: &Page, come: f32, side: f32) {
     if tour.choice.is_none() {
         let now = app.usual_settings();
-        let yesdevs = app.has_yesdevs();
-        let [right, came] = config::with_everyones(&now);
-        if !yesdevs {
+        let on = app.makers_config().map_or(0, |n| n + 1);
+        let [first, second, came] = config::with_everyones(&now);
+        if on == 0 {
             tour.mine = Some(Box::new(now));
         }
         let own = tour.mine.is_some();
-        tour.choice = Some(Box::new(Choice { yesdevs, left: tour.mine.as_ref().map_or(came, |m| (**m).clone()), own, right }));
+        tour.choice = Some(Box::new(Choice { on, left: tour.mine.as_ref().map_or(came, |m| (**m).clone()), own, makers: [first, second] }));
     }
     let Some(mut c) = tour.choice.take() else { return };
     let p = ui.p;
-    let gap = 30.0;
-    const LOOKS: &str = "Solid icons, a bigger player, and colors from every cover";
-    // (What it's about takes two lines in a small window.)
+    const MANY: usize = config::MAKERS + 1;
+    let gap = 26.0;
+    let all = [
+        (if c.own { "Yours" } else { "Yield" }, if c.own { "What you picked so far" } else { "The way it comes" }, &c.left),
+        ("YesDev's", "Solid icons, a bigger player, and colors from every cover", &c.makers[0]),
+        ("Liquid Glass Slop", "Dark glass, a background that moves, and the whole player as progress bar", &c.makers[1]),
+    ];
+    // (What they're about takes more lines in a small window.)
     let small = Font::new(13.0, 500).center().wrap(2);
     let head = title_high(ui, pg) + 26.0;
     let room = |lines: f32| (ui.h - 66.0 - 44.0 - head - 39.0 - lines - 44.0).max(180.0);
-    let wide = |high: f32| ((ui.w - 80.0 - gap) / 2.0).min(high / picture::SIZE.1 * picture::SIZE.0).min(700.0);
+    let wide = |high: f32| ((ui.w - 80.0 - gap * (MANY - 1) as f32) / MANY as f32).min(high / picture::SIZE.1 * picture::SIZE.0).min(560.0);
     let guess = wide(room(36.0));
-    let lines = ui.g.measure(t(LOOKS), &small, guess).1.max(18.0);
+    let lines = all.iter().map(|a| ui.g.measure(t(a.1), &small, guess).1).fold(18.0, f32::max);
     let w = wide(room(lines));
     let words = 39.0 + lines;
     let h = w / picture::SIZE.0 * picture::SIZE.1;
     let top = ((ui.h - 66.0 - head - h - words - 44.0) / 2.0).max(44.0);
     let y = title(ui, pg, come, side, top) + 26.0;
-    let x = ui.w / 2.0 - w - gap / 2.0;
+    let x = ui.w / 2.0 - (w * MANY as f32 + gap * (MANY - 1) as f32) / 2.0;
     let mut pick = None;
-    for (n, (name, about, s)) in [
-        (if c.own { "Yours" } else { "Yield" }, if c.own { "What you picked so far" } else { "The way it comes" }, &c.left),
-        ("YesDev's", LOOKS, &c.right),
-    ].into_iter().enumerate() {
+    for (n, (name, about, s)) in all.into_iter().enumerate() {
         let b = rect(x + n as f32 * (w + gap), y, w, h + words);
         let k = id(("tour setup", n));
         let got = ui.press(k, b);
-        let on = ui.glide(k, if c.yesdevs == (n == 1) { 1.0 } else { 0.0 }, 300.0);
+        let on = ui.glide(k, if c.on == n { 1.0 } else { 0.0 }, 300.0);
         let over = ui.glide(k ^ 1, if got.hover { 1.0 } else { 0.0 }, 200.0);
         enter(ui, come, 2.0 + n as f32, side, b, |ui| {
             let r = rect(b.x, b.y, w, h);
             ui.g.push_move(scaled(1.0 + 0.012 * over, r.mid().0, r.mid().1));
-            picture::draw(app, ui, r, s, come, ["tour mine", "tour yesdevs"][n]);
+            picture::draw(app, ui, r, s, come, ["tour mine", "tour yesdevs", "tour slop"][n]);
             let round = 18.0 * w / picture::SIZE.0;
             ui.g.edge(r.inset(-5.0), round + 5.0, 2.4, p.text.fade(on));
             // A check on the one that's on.
@@ -891,15 +894,15 @@ fn setup(app: &mut App, ui: &mut Ui, tour: &mut Tour, pg: &Page, come: f32, side
             ui.g.text(t(name), rect(b.x, r.bottom() + 15.0, w, 24.0), &Font { display: true, ..Font::new(17.0, 700) }.center(), p.subtle.mix(p.text, on.max(over)));
             ui.g.text(t(about), rect(b.x, r.bottom() + 39.0, w, lines + 4.0), &small, p.subtle);
         });
-        if got.clicked && c.yesdevs != (n == 1) {
-            pick = Some(n == 1);
+        if got.clicked && c.on != n {
+            pick = Some(n);
         }
     }
     let r = rect(ui.w / 2.0 - 340.0, y + h + words + 14.0, 680.0, 22.0);
     enter(ui, come, 5.0, side, r, |ui| { ui.g.text(t("Yours is a config too: save it, share it or import others in Settings, Config."), r, &Font::new(13.0, 500).center(), p.faint); });
-    if let Some(yesdevs) = pick {
-        c.yesdevs = yesdevs;
-        if yesdevs { app.take_yesdevs() } else { app.leave_yesdevs(c.left.clone()) }
+    if let Some(n) = pick {
+        c.on = n;
+        if n > 0 { app.take_makers(n - 1) } else { app.leave_makers(c.left.clone()) }
     }
     tour.choice = Some(c);
 }

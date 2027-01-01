@@ -163,6 +163,35 @@ pub fn open(what: &str) {
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(what), None, None, SW_SHOWNORMAL) };
 }
 
+/// A picture to paste somewhere else.
+pub fn copy_picture(p: &gfx::Pixels) -> bool {
+    use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
+    let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: p.w as i32, biHeight: p.h as i32, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, biSizeImage: p.data.len() as u32, ..Default::default() };
+    let side = p.w as usize * 4;
+    unsafe {
+        if p.data.is_empty() || OpenClipboard(Some(main_window())).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let mut ok = false;
+        if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, head.biSize as usize + p.data.len()) {
+            let to = GlobalLock(h) as *mut u8;
+            if !to.is_null() {
+                std::ptr::copy_nonoverlapping(&head as *const _ as *const u8, to, head.biSize as usize);
+                // (The lowest row comes first there.)
+                for (n, row) in p.data.chunks_exact(side).rev().enumerate() {
+                    std::ptr::copy_nonoverlapping(row.as_ptr(), to.add(head.biSize as usize + n * side), side);
+                }
+                let _ = GlobalUnlock(h);
+                const DIB: u32 = 8;
+                ok = SetClipboardData(DIB, Some(HANDLE(h.0))).is_ok();
+            }
+        }
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
 pub fn copy(text: &str) {
     unsafe {
         if OpenClipboard(Some(main_window())).is_err() {
@@ -240,7 +269,7 @@ fn pick_file(owner: HWND, what: &str, kinds: &str, save_as: Option<&str>) -> Opt
         lpstrFilter: PCWSTR(filter.as_ptr()),
         lpstrFile: PWSTR(file.as_mut_ptr()),
         nMaxFile: 1024,
-        lpstrDefExt: if save_as.is_some() { w!("json") } else { PCWSTR::null() },
+        lpstrDefExt: if save_as.is_none() { PCWSTR::null() } else if kinds == "*.png" { w!("png") } else { w!("json") },
         Flags: OFN_NOCHANGEDIR | if save_as.is_some() { OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY } else { OFN_FILEMUSTEXIST },
         ..Default::default()
     };
@@ -792,7 +821,7 @@ fn look_around(hwnd: HWND, w: &mut Window) {
     // (With the miniplayer open it's as if the window was: that one moves along.)
     let calm = calm && w.mini.is_none() && w.tray.is_none();
     if std::mem::replace(&mut w.calm, calm) != calm {
-        w.app.player.set_calm(calm);
+        w.app.set_calm(calm);
         unsafe { SetTimer(Some(hwnd), TICK, if covered { 350 } else if calm { 1000 } else { 250 }, None) };
     }
 }
@@ -996,14 +1025,14 @@ extern "system" fn on_mini(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }),
         WM_MOUSEWHEEL => with(&mut |app, m| {
             let up = ((wp.0 >> 16) & 0xFFFF) as i16 > 0;
-            app.set_volume(((app.set.volume + if up { 0.05 } else { -0.05 }) * 100.0).round() / 100.0);
-            m.state.note = Some((crate::lang::tf("Volume {0}%", &[&((app.set.volume * 100.0).round() as i32)]), m.ui.now + 1.1));
+            app.set_volume(((app.now_volume() + if up { 0.05 } else { -0.05 }) * 100.0).round() / 100.0);
+            m.state.note = Some((crate::lang::tf("Volume {0}%", &[&((app.now_volume() * 100.0).round() as i32)]), m.ui.now + 1.1));
             m.dirty = true;
             zero
         }),
         WM_TIMER => with(&mut |app, m| {
             m.look(app);
-            m.dirty |= app.playing() || app.resolving && !app.hold || m.wake.take_if(|w| *w <= Instant::now()).is_some();
+            m.dirty |= app.playing() || app.now_loading() || m.wake.take_if(|w| *w <= Instant::now()).is_some();
             zero
         }),
         WM_MOVING | WM_SIZING => with(&mut |_, m| {
@@ -1312,6 +1341,14 @@ fn act(win: &mut Window, hwnd: HWND) {
                         None => win.app.config_out = None,
                     }
                 }
+                WindowAction::SavePicture => {
+                    let name = win.app.month_name();
+                    if let Some(f) = pick_file(hwnd, t("Pictures"), "*.png", Some(&name)) {
+                        win.app.save_month(&mut win.ui, &f);
+                    }
+                }
+                WindowAction::WritePicture => {}
+                WindowAction::CopyPicture => win.app.copy_month(&mut win.ui),
                 WindowAction::PickMix => {
                     if let Some(f) = pick_picture(hwnd, false) {
                         (win.app.set.mix_image, win.app.set.mix_own) = (Some(f), true);
@@ -1396,7 +1433,7 @@ impl Taskbar {
                 self.shown = None;
             }
             let Some(list) = &self.list else { return };
-            let now = (app.playing() || app.resolving && !app.hold, app.set.volume <= 0.001);
+            let now = (app.playing() || app.now_loading(), app.now_volume() <= 0.001);
             if self.shown == Some(now) {
                 return;
             }
@@ -1497,8 +1534,10 @@ fn media_controls(hwnd: HWND) -> Option<SystemMediaTransportControls> {
                 _ => Repeat::Off,
             };
             app::post(move |app| {
-                while app.repeat != to {
-                    app.cycle_repeat();
+                for _ in 0..3 {
+                    if app.now_repeat() != to {
+                        app.cycle_repeat();
+                    }
                 }
             });
             Ok(())
@@ -1520,13 +1559,13 @@ fn in_memory(bytes: &[u8]) -> windows::core::Result<RandomAccessStreamReference>
 }
 
 fn show_media(win: &mut Window, hwnd: HWND, song: bool) {
-    let Some(s) = win.app.current.clone() else { return };
+    let Some(s) = win.app.now_song() else { return };
     if song {
         let _ = unsafe { SetWindowTextW(hwnd, &HSTRING::from(format!("{} · {}", s.title, s.artist))) };
     }
     let Some(c) = &win.media else { return };
     let show = || -> windows::core::Result<()> {
-        let on = win.app.playing() || win.app.resolving && !win.app.hold;
+        let on = win.app.playing() || win.app.now_loading();
         c.SetPlaybackStatus(if on { MediaPlaybackStatus::Playing } else { MediaPlaybackStatus::Paused })?;
         if song {
             let d = c.DisplayUpdater()?;
@@ -1546,14 +1585,14 @@ fn show_media(win: &mut Window, hwnd: HWND, song: bool) {
                 // The cover inside a music file: read on the side, and shown if it's still that song by then.
                 let key = s.key();
                 app::spawn(move || images::bytes(&file).filter(|b| !b.is_empty()).and_then(|b| in_memory(&b).ok()), move |app, picture| {
-                    if let Some(p) = picture.filter(|_| app.current.as_ref().is_some_and(|c| c.key() == key)) {
+                    if let Some(p) = picture.filter(|_| app.now_song().as_ref().is_some_and(|c| c.key() == key)) {
                         let _ = d.SetThumbnail(&p).and_then(|_| d.Update());
                     }
                 });
             }
         }
-        c.SetShuffleEnabled(win.app.shuffle)?;
-        c.SetAutoRepeatMode(match win.app.repeat {
+        c.SetShuffleEnabled(win.app.now_shuffle())?;
+        c.SetAutoRepeatMode(match win.app.now_repeat() {
             Repeat::Off => RepeatMode::None,
             Repeat::All => RepeatMode::List,
             Repeat::One => RepeatMode::Track,
@@ -1561,8 +1600,8 @@ fn show_media(win: &mut Window, hwnd: HWND, song: bool) {
         let span = |s: f64| windows::Foundation::TimeSpan { duration: (s * 1e7) as i64 };
         let line = windows::Media::SystemMediaTransportControlsTimelineProperties::new()?;
         line.SetStartTime(span(0.0))?;
-        line.SetEndTime(span(win.app.length))?;
-        line.SetMaxSeekTime(span(win.app.length))?;
+        line.SetEndTime(span(win.app.now_length()))?;
+        line.SetMaxSeekTime(span(win.app.now_length()))?;
         line.SetPosition(span(win.app.position()))?;
         c.UpdateTimelineProperties(&line)
     };

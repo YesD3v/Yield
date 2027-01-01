@@ -74,15 +74,19 @@ impl Size {
     }
 }
 
-/// All buttons that can be moved, in their order.
-fn order(set: &Settings) -> Vec<&'static str> {
+/// All buttons that can be moved, in the order somebody gave them.
+pub fn in_order(own: &[String], movable: &'static [&'static str]) -> Vec<&'static str> {
     let mut all: Vec<&'static str> = vec![];
-    for k in set.sidebar_order.iter().filter_map(|k| MOVABLE.into_iter().find(|m| m == k)).chain(MOVABLE) {
-        if !all.contains(&k) {
+    for k in own.iter().filter_map(|k| movable.iter().find(|m| *m == k)).chain(movable) {
+        if !all.contains(k) {
             all.push(k);
         }
     }
     all
+}
+
+fn order(set: &Settings) -> Vec<&'static str> {
+    in_order(&set.sidebar_order, &MOVABLE)
 }
 
 fn shown(set: &Settings, key: &str) -> bool {
@@ -268,7 +272,7 @@ pub fn least_high(set: &Settings) -> f32 {
 pub fn still(app: &mut App, ui: &mut Ui, r: Rect, open: f32, name: &str) {
     let p = ui.p;
     let (size, inks) = (Size::of(&app.set), Inks::of(&app.set.sidebar_icons, &p, &ui.cover));
-    let order = app.drag_order.clone().unwrap_or_else(|| order(&app.set));
+    let order = app.drag_order.clone().filter(|d| d.iter().all(|k| MOVABLE.contains(k))).unwrap_or_else(|| order(&app.set));
     let here: Vec<&'static str> = order.iter().copied().filter(|k| shown(&app.set, k)).collect();
     let has_fold = shown(&app.set, "Fold");
     let first = usize::from(has_fold);
@@ -487,33 +491,55 @@ pub fn icons_page(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
 }
 
-/// The sidebar's buttons to drag, remove and bring back.
+/// Buttons to put in order: which ones, and the ones that stay before and after them.
+pub struct Arrange {
+    pub movable: &'static [&'static str],
+    pub first: Option<&'static str>,
+    pub last: &'static str,
+    /// The last one can't be switched off.
+    pub always: bool,
+    pub thick: f32,
+}
+
+impl Arrange {
+    pub fn high(&self) -> f32 {
+        ROW * (self.movable.len() + 1 + usize::from(self.first.is_some())) as f32 + 38.0
+    }
+}
+
 fn buttons(app: &mut App, ui: &mut Ui, r: Rect, s: &mut Settings) -> bool {
+    let of = Arrange { movable: &MOVABLE, first: Some("Fold"), last: "Settings", always: true, thick: s.sidebar_icons.thick() };
+    arrange(app, ui, r, &of, (&mut s.sidebar_order, &mut s.sidebar_hidden))
+}
+
+/// A place's buttons to drag, remove and bring back.
+pub fn arrange(app: &mut App, ui: &mut Ui, r: Rect, of: &Arrange, (own, hidden): (&mut Vec<String>, &mut Vec<String>)) -> bool {
     let p = ui.p;
     let mut hit = false;
-    let mut all = order(s);
-    let list = rect(r.x + 10.0, r.y, r.w - 20.0, ROW * 6.0);
-    let top = list.y + ROW; // where the ones that can be moved start
+    let mut all = in_order(own, of.movable);
+    let many = all.len() as f32;
+    let list = rect(r.x + 10.0, r.y, r.w - 20.0, of.high() - 38.0);
+    let top = list.y + if of.first.is_some() { ROW } else { 0.0 }; // where the ones that can be moved start
     let held = app.drag_button.filter(|h| h.0 < all.len());
     if let Some((from, grab)) = held {
         // As if it was let go of now: the others make room, here and in the preview.
-        let to = ((ui.mouse.1 - grab - top) / ROW).round().clamp(0.0, all.len() as f32 - 1.0) as usize;
+        let to = ((ui.mouse.1 - grab - top) / ROW).round().clamp(0.0, many - 1.0) as usize;
         let key = all.remove(from);
         all.insert(to, key);
         ui.busy = true;
         if !ui.is_down {
             app.drag_button = None;
             ui.launch(id(("button row", key)), ui.mouse.1 - grab - top, to as f32 * ROW, 200.0);
-            s.sidebar_order = all.iter().map(|k| k.to_string()).collect();
+            *own = all.iter().map(|k| k.to_string()).collect();
             hit = true;
         }
     }
-    let lifted = held.filter(|_| ui.is_down).map(|(from, _)| order(s)[from]);
+    let lifted = held.filter(|_| ui.is_down).map(|(from, _)| in_order(own, of.movable)[from]);
     app.drag_order = lifted.map(|_| all.clone());
 
     let mut row = |app: &mut App, ui: &mut Ui, key: &'static str, b: Rect, up: bool| {
-        let name = BUTTONS.iter().find(|x| x.0 == key).map_or("", |x| x.1);
-        let (movable, mut on) = (MOVABLE.contains(&key), shown(s, key));
+        let name = match key { "Devices" => "Devices", "Volume" => "Volume", _ => BUTTONS.iter().find(|x| x.0 == key).map_or("", |x| x.1) };
+        let (movable, mut on) = (of.movable.contains(&key), !hidden.iter().any(|h| h == key));
         let k = id(("button", key));
         if movable {
             let got = ui.press(k, b);
@@ -525,27 +551,34 @@ fn buttons(app: &mut App, ui: &mut Ui, r: Rect, s: &mut Settings) -> bool {
             ui.g.fill(b.inset(2.0), 11.0, p.raised.fade(h));
             ui.g.icon(&icons::GRIP, rect(b.x + 6.0, b.y, 20.0, b.h), 13.0, p.faint.mix(p.subtle, h));
             if ui.holds(k) && app.drag_button.is_none() && (ui.mouse.1 - ui.down_at.1).abs() > 4.0 {
-                app.drag_button = order(s).iter().position(|o| *o == key).map(|n| (n, ui.down_at.1 - b.y));
+                app.drag_button = in_order(own, of.movable).iter().position(|o| *o == key).map(|n| (n, ui.down_at.1 - b.y));
                 ui.busy = true;
             }
         }
         let o = ui.glide(k ^ 2, if on { 1.0 } else { 0.45 }, 220.0);
-        let look = icon_sets::now(app, key);
-        icon_sets::draw_now(app, ui, look, rect(b.x + 32.0, b.y, 26.0, b.h), 16.0, p.text.fade(o), 0.6, s.sidebar_icons.thick());
+        let look = match key { "Devices" => icon_sets::Look::Icon(&icons::COMPUTER), "Volume" => icon_sets::Look::Icon(&icons::VOLUME), _ => icon_sets::now(app, key) };
+        icon_sets::draw_now(app, ui, look, rect(b.x + 32.0, b.y, 26.0, b.h), 16.0, p.text.fade(o), 0.6, of.thick);
         ui.g.text_mid(t(name), rect(b.x + 70.0, b.y, b.w - 130.0, b.h), &Font::new(14.0, 600), p.text.fade(o));
-        if key == "Settings" {
+        if key == of.last && of.always {
             ui.g.text_mid(t("Always there"), rect(b.right() - 170.0, b.y, 160.0, b.h), &Font::new(12.5, 500).right(), p.faint);
-        } else if ui.toggle(k ^ 5, b.right() - 50.0, b.mid().1 - 12.0, on) {
+            return;
+        }
+        if key == "Devices" && app.sync_remotes().is_empty() {
+            ui.g.text_mid(t("Once a device is synced"), rect(b.right() - 270.0, b.y, 205.0, b.h), &Font::new(12.5, 500).right(), p.faint);
+        }
+        if ui.toggle(k ^ 5, b.right() - 50.0, b.mid().1 - 12.0, on) {
             on = !on;
-            s.sidebar_hidden.retain(|h| h != key);
+            hidden.retain(|h| h != key);
             if !on {
-                s.sidebar_hidden.push(key.into());
+                hidden.push(key.into());
             }
             hit = true;
         }
     };
-    row(app, ui, "Fold", rect(list.x, list.y, list.w, ROW), false);
-    row(app, ui, "Settings", rect(list.x, top + 4.0 * ROW, list.w, ROW), false);
+    if let Some(first) = of.first {
+        row(app, ui, first, rect(list.x, list.y, list.w, ROW), false);
+    }
+    row(app, ui, of.last, rect(list.x, top + many * ROW, list.w, ROW), false);
     let mut last = None;
     for (n, key) in all.iter().enumerate() {
         let y = top + ui.glide(id(("button row", key)), n as f32 * ROW, 200.0);
@@ -556,7 +589,7 @@ fn buttons(app: &mut App, ui: &mut Ui, r: Rect, s: &mut Settings) -> bool {
         row(app, ui, key, rect(list.x, y, list.w, ROW), false);
     }
     if let (Some(key), Some((_, grab))) = (last, held) {
-        let y = (ui.mouse.1 - grab).clamp(top - ROW * 0.4, top + ROW * 3.4);
+        let y = (ui.mouse.1 - grab).clamp(top - ROW * 0.4, top + ROW * (many - 0.6));
         row(app, ui, key, rect(list.x, y, list.w, ROW), true);
     }
     let words = t("Drag the buttons to put them in your order.");

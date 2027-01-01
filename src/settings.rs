@@ -18,7 +18,7 @@ const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
 #[cfg(not(windows))]
 const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES-LINUX.txt");
 
-const PAGES: [Page; 21] = [
+const PAGES: [Page; 23] = [
     ("you", "You", "", &icons::ARTIST, 9),
     ("playback", "Playback", "How songs sound and how fast they go.", &icons::PLAY, 0),
     ("equalizer", "Equalizer", "Shape the sound, or pick a curve that's ready.", &icons::EQUALIZER, 0),
@@ -36,16 +36,19 @@ const PAGES: [Page; 21] = [
     ("local", "Your files", "Play music you already have on this PC.", &icons::FOLDER, 2),
     ("import", "Import", "Bring in a playlist, album or song: copy its share link in another app and paste it here.", &icons::LINK, 2),
     ("discord", "Discord", "Let friends see what you're listening to.", &icons::DISCORD, 2),
+    ("sync", "Device Sync", "Keep your devices alike, and control one from the other.", &icons::PHONE, 3),
     ("carry", "Your data", "Take your library, history and settings to another device, or keep them in a file.", &icons::CARRY, 3),
     ("connection", "Connection", "How Yield reaches YouTube and everybody else.", &icons::GLOBE, 3),
     ("storage", "Storage", "What Yield keeps on this PC.", &icons::STORAGE, 3),
+    ("check", "Check for problems", "Tries everything Yield needs, and says what helps.", &icons::CHECKS, 3),
     ("about", "About", "Your version, updates, and what Yield is made of.", &icons::ABOUT, 3),
 ];
 const GROUPS: [&str; 4] = ["Player", "Interface", "Music", "Application"];
 
 /// What the search finds: (page, name, other words for it).
-const FINDS: [(&str, &str, &str); 80] = [
+const FINDS: [(&str, &str, &str); 89] = [
     ("you", "Your listening", "stats top artists songs hours played wrapped styles favorite album"),
+    ("you", "Your month", "wrapped recap monthly share picture story show"),
     ("playback", "Speed", "faster slower tempo"),
     ("playback", "Slowed, nightcore", "reverb style edit sped up"),
     ("playback", "Pitch", "higher lower semitones key follows speed record"),
@@ -82,6 +85,7 @@ const FINDS: [(&str, &str, &str); 80] = [
     ("appearance", "Liquid glass settings", "frost frosted blur depth refraction edge light dark transparent corners radius"),
     ("appearance", "Colors from the cover", "vivid bright dark colorful saturation album dynamic background accent"),
     ("bar", "Play button circle", "pause button size ratio background white"),
+    ("bar", "Buttons at the bottom right", "order move hide lyrics queue cinema miniplayer sound devices volume"),
     ("storage", "Cover and page cache", "cache memory disk limit clear"),
     ("appearance", "Tint, brightness and motion", "background fps frame rate darker"),
     ("sidebar", "Sidebar buttons", "order move reorder hide remove home library explore search open close"),
@@ -100,7 +104,7 @@ const FINDS: [(&str, &str, &str); 80] = [
     ("covers", "Playlist covers", "presets waves dotted dynamic color name text own library"),
     ("covers", "Genre cards", "dotted dynamic color background icons names text explore"),
     ("covers", "Logo of the service on covers", "corner icon badge where it came from spotify apple music youtube soundcloud deezer"),
-    ("config", "Configs", "import export share save load settings profile preset json backup yesdev"),
+    ("config", "Configs", "import export share save load settings profile preset json backup yesdev liquid glass slop"),
     ("taste", "Familiar or new", "algorithm recommendations discover mix known fresh taste"),
     ("taste", "Hits or deep cuts", "algorithm popular underground"),
     ("taste", "Discovery range", "algorithm similar artists reach"),
@@ -118,12 +122,19 @@ const FINDS: [(&str, &str, &str); 80] = [
     ("local", "Your own music", "local files folder mp3 flac add songs"),
     ("import", "Import a playlist", "spotify apple music youtube soundcloud deezer link"),
     ("discord", "Discord status", "rich presence rpc buttons album pause name"),
+    ("sync", "Library Sync", "synchronize phone pc devices liked playlists history automatic account cloud"),
+    ("sync", "Remote Control", "phone control queue connect device cast"),
+    ("sync", "Appearance Sync", "theme look same on all devices"),
     ("carry", "Send everything to another device", "move transfer sync phone pc computer wifi airdrop localsend new device share data library"),
     ("carry", "Everything as a file", "export import backup restore json data library history playlists liked songs save"),
     ("connection", "Proxy", "socks5 http network internet youtube blocked country through address port password"),
     ("connection", "With a VPN", "warp cloudflare one client split tunneling sign in network blocked"),
     ("storage", "Download lyrics too", "offline words songs keep"),
     ("storage", "Downloaded songs", "offline download saved folder remove mode cache"),
+    ("playback", "Crossfade", "fade blend transition between songs gapless overlap mix"),
+    ("equalizer", "Separate for each device", "headphones speakers bluetooth per device own equalizer bass remember"),
+    ("bar", "Waveform progress bar", "loudness wave soundcloud seek timeline"),
+    ("check", "Check for problems", "help broken not working error no sound diagnose test report support troubleshoot"),
     ("about", "Stats for nerds", "bitrate codec numbers debug info version license log errors"),
 ];
 
@@ -184,6 +195,11 @@ impl Rows {
 
     pub fn w(&self) -> f32 {
         self.w
+    }
+
+    /// What's drawn from here on belongs to one of several that are alike.
+    pub fn within(&mut self, which: u8) {
+        self.within = which;
     }
 
     /// The page glides until what comes next is `under` its top.
@@ -895,9 +911,11 @@ fn body(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         "local" => files(app, ui, r),
         "import" => import(app, ui, r),
         "discord" => discord(app, ui, r),
+        "sync" => crate::sync::page(app, ui, r),
         "carry" => crate::carry::page(app, ui, r),
         "connection" => crate::proxy::page(app, ui, r),
         "storage" => storage(app, ui, r),
+        "check" => crate::check::page(app, ui, r),
         "about" => about(app, ui, r),
         _ => playback(app, ui, r),
     }
@@ -1063,6 +1081,9 @@ fn playback(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         crate::sound::set_style(&mut s, "normal");
         sound = true;
     }
+    r.label(ui, "Between songs");
+    r.card(ui);
+    sound |= r.slide(ui, &icons::CROSSFADE, "Crossfade", "The next song fades in while the last one fades out", &mut s.crossfade, (0.0, crate::blend::MOST, 1.0), |v| if v == 0.0 { t("Off").into() } else { tf("{0} s", &[&format!("{v:.0}")]) });
     r.label(ui, "Loudness");
     r.card(ui);
     sound |= r.switch(ui, &icons::SAME_LEVEL, "Same loudness for every song", "Loud songs are turned down and quiet ones up, so you can leave the volume alone", &mut s.same_loudness);
@@ -1074,13 +1095,13 @@ fn playback(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     r.pick(app, ui, &icons::SPEAKER, "Output device", "", &name, |_| {
         let mut all = vec![Item::Do(&icons::SPEAKER, t(SAME).into(), Box::new(|a: &mut App| {
             (a.set.output_device, a.set.output_name) = (None, None);
-            a.apply_sound();
+            a.other_output();
         }))];
         all.extend(crate::audio::outputs().into_iter().map(|(i, n)| {
             let name = n.clone();
             Item::Do(&icons::HEADPHONES, n, Box::new(move |a: &mut App| {
                 (a.set.output_device, a.set.output_name) = (Some(i), Some(name));
-                a.apply_sound();
+                a.other_output();
             }))
         }));
         all
@@ -1141,7 +1162,7 @@ fn lyrics(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }))).collect());
     r.label(ui, "Current song");
     r.card(ui);
-    let some = app.current.is_some() && !app.lyrics.is_empty();
+    let some = app.now_song().is_some() && !app.lyrics.is_empty();
     r.only(ui, some);
     let (right, mid) = r.row(ui, &icons::CLOCK, "Timing", "Nudge the lyrics when they run ahead or behind. It's remembered", 136.0);
     r.faint(ui, right, mid, 136.0);
@@ -1838,19 +1859,24 @@ fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     }
     styles(app, ui, r);
     turned_down(app, ui, r);
+    skipped(app, ui, r);
     new_music(app, ui, r);
     s = app.set.taste.clone();
     r.label(ui, "Recommendations are based on");
     r.card(ui);
     hit |= r.switch(ui, &icons::PLAY, "Songs you play", "A whole song counts more than half of one", &mut s.use_plays);
-    hit |= r.switch(ui, &icons::NEXT, "Songs you skip", "Skipping one early counts against its artist", &mut s.use_skips);
+    hit |= r.switch(ui, &icons::NEXT, "Songs you skip", "A song you skip again and again isn't picked anymore. An artist only counts less if you skip most of their songs", &mut s.use_skips);
     hit |= r.switch(ui, &icons::HEART, "Liked Songs", "", &mut s.use_liked);
     hit |= r.switch(ui, &icons::PLAYLIST, "Your playlists", "", &mut s.use_playlists);
     if r.sure(ui, &icons::HISTORY, "Listening history", "Kept on this PC only. It also keeps shuffle fresh", (Some(&icons::REMOVE), "Clear"), "Forget it all?") {
         let old = std::mem::take(&mut app.listening);
+        let months = crate::month::forget();
         store::save("listening.json", &app.listening);
+        let cleared = app.sync_cleared(store::now_iso());
         app.offer(t("Listening history cleared. Click to undo"), move |a| {
+            crate::month::remember(months);
             a.listening = old;
+            a.sync_cleared(cleared);
             store::save("listening.json", &a.listening);
         });
     }
@@ -1900,6 +1926,7 @@ fn taste(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         app.set.taste = s;
         app.save_settings();
         if hit {
+            app.learn_habits();
             app.taste_changed = Some(std::time::Instant::now());
         }
     }
@@ -2007,6 +2034,23 @@ fn turned_down(app: &mut App, ui: &mut Ui, r: &mut Rows) {
         }
         r.y += 2.0;
     }
+}
+
+/// What's left out because it was skipped too often.
+fn skipped(app: &mut App, ui: &mut Ui, r: &mut Rows) {
+    let all = crate::habits::now().list();
+    if all.is_empty() {
+        return;
+    }
+    r.label(ui, "Skipped too often");
+    r.card(ui);
+    r.words(ui, t("Yield doesn't pick these for now, because you keep skipping them. Click one to give it another chance"), 21.0, 12.0, ui.p.subtle);
+    r.y += 11.0;
+    let chips: Vec<(String, String, bool)> = all.iter().take(40).map(|(_, name, who)| (name.clone(), who.clone(), false)).collect();
+    if let Some(n) = chip_row(ui, r, &chips, "skipped", true) {
+        app.another_chance(&all[n].0);
+    }
+    r.y += 2.0;
 }
 
 fn new_music(app: &mut App, ui: &mut Ui, r: &mut Rows) {
