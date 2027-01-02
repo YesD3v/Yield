@@ -18,7 +18,13 @@ struct News {
     fixed: &'static [&'static str],
 }
 
-const ALL: [News; 11] = [
+const ALL: [News; 12] = [
+    News {
+        version: "2027.1.2",
+        added: &[],
+        changes: &["Yield asks YouTube far less, while you type and after an import, so it keeps answering"],
+        fixed: &["Albums can be removed from your library, also the ones that are only there because of your songs", "An album you removed no longer comes back after a restart"],
+    },
     News {
         version: "2027.1.1",
         added: &[

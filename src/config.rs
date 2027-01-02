@@ -898,7 +898,7 @@ mod tests {
         let stays = ["Volume", "WindowPlace", "WindowMaximized", "OutputDevice", "OutputName", "SoundByDevice", "DeviceSounds", "MiniLeft", "MiniTop", "OfflineMode", "ProxyMode", "Proxy", "ProxyOnlyYoutube", "UpdatesAuto", "SkippedUpdate", "CacheLimitMb", "PagesLimitMb", "CoversLimitMb", "CoversHeldMb",
             "OwnFonts", "FontsGone", "ToldRunning", "Welcomed", "LastVersion"];
         // What goes along with the icons, the library and the pictures.
-        let otherwise = ["IconSet", "OwnIconSets", "OwnIcons", "Shortcuts", "SavedCollections", "PinnedLibrary", "LibraryCustom", "MixOwn", "MixImage"];
+        let otherwise = ["IconSet", "OwnIconSets", "OwnIcons", "Shortcuts", "SavedCollections", "PinnedLibrary", "HiddenAlbums", "LibraryCustom", "MixOwn", "MixImage"];
         let took = to_take(&Settings::default());
         for name in values(&Settings::default()).as_object().unwrap().keys() {
             let lists = [took.get(name).is_some(), stays.contains(&name.as_str()), otherwise.contains(&name.as_str())];

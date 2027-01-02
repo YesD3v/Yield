@@ -193,7 +193,7 @@ impl App {
             "from": { "name": me().name, "system": me().system, "yield": crate::update::VERSION },
             "library": {
                 "liked": self.liked, "playlists": self.playlists, "saved": self.set.saved_collections, "tracks": self.imported,
-                "pinned": self.set.pinned_library, "order": self.set.library_custom, "following": self.releases.artists,
+                "pinned": self.set.pinned_library, "away": self.set.hidden_albums, "order": self.set.library_custom, "following": self.releases.artists,
             },
             "listening": { "history": self.listening, "stats": self.stats, "not_interested": taste::all() },
             "songs": { "own": self.prefs, "picked": file("picked.json"), "matches": file("matches-v4.json"), "loudness": file("loudness.json"), "covers": *links::COVERS.lock().unwrap() },
@@ -232,7 +232,7 @@ impl App {
             }
         }
         store::save("library-tracks.json", &self.imported);
-        for (mine, theirs) in [(&mut self.set.pinned_library, &lib["pinned"]), (&mut self.set.library_custom, &lib["order"])] {
+        for (mine, theirs) in [(&mut self.set.pinned_library, &lib["pinned"]), (&mut self.set.hidden_albums, &lib["away"]), (&mut self.set.library_custom, &lib["order"])] {
             let more: Vec<String> = each::<String>(theirs).into_iter().filter(|k| !mine.contains(k)).collect();
             mine.extend(more);
         }

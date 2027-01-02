@@ -322,7 +322,7 @@ fn base64(s: &str) -> Vec<u8> {
 
 impl Artists {
     fn load() -> Artists {
-        Artists { pages: Mutex::new(store::load_large("spotify-artists.json")), credits: Mutex::new(store::load("spotify-track-artists.json")), fresh: iso_days_ago(4), silent: AtomicUsize::new(0) }
+        Artists { pages: Mutex::new(store::load_large("spotify-artists.json")), credits: Mutex::new(store::load("spotify-track-artists.json")), fresh: iso_days_ago(7), silent: AtomicUsize::new(0) }
     }
 
     fn save(&self) {

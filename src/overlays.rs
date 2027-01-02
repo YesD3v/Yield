@@ -389,6 +389,7 @@ fn search(app: &mut App, ui: &mut Ui) {
         if got.clicked {
             app.search.filter = i as u8;
             app.search.pick = None;
+            app.search_tab();
         }
         cx += cw + 4.0;
     }

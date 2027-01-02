@@ -76,6 +76,23 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                 app.search.edit.set(with);
                 app.search_changed();
             }
+            // Somebody types "a|ab|abc" and stops for 0.45 s after each.
+            "typing" => {
+                app.open_search();
+                for words in with.split('|') {
+                    app.search.edit.set(words);
+                    app.search_changed();
+                    let since = Instant::now();
+                    while since.elapsed() < Duration::from_millis(450) {
+                        last = frames(&mut app, &mut ui, &mut stage, Duration::from_millis(30)).or(last);
+                    }
+                }
+            }
+            // A tab of the search: 0 is all, 2 artists, 3 albums, 4 playlists.
+            "tab" => {
+                app.search.filter = with.parse().unwrap_or(0);
+                app.search_tab();
+            }
             // Everything on its way to another device: "carry=asked", or any other of its steps.
             "carry" => app.carry_pretend(with),
             // Or for real: "data=send", "data=until,found", "data=save,C:/all.json"...
@@ -270,6 +287,23 @@ pub fn shot(path: &str, w: u32, h: u32, scale: f32, steps: &[String]) {
                 app.every_song().iter().filter(|s| s.album == with).for_each(|s| crate::ai::pretend(s));
                 app.ai_found();
             }
+            // gone=Name: what the menu of this album or playlist in the Library does with it; gone=undo: what the notice offers.
+            "gone" => {
+                let all = crate::screens::library_items(&mut app, &mut stage);
+                match all.iter().find(|i| i.title == with) {
+                    Some(i) => app.leave_library(i),
+                    None => app.notice.take().and_then(|n| n.click).into_iter().for_each(|c| c(&mut app)),
+                }
+                let albums: Vec<String> = crate::screens::library_items(&mut app, &mut stage).iter().filter(|i| i.group == 1).map(|i| format!("{} ({})", i.title, i.key.split(':').next().unwrap_or(""))).collect();
+                println!("gone {with}: {albums:?}; hidden {:?}; {:?}", app.set.hidden_albums, app.notice.as_ref().map(|n| &n.text));
+            }
+            // verify=5: "Check for wrong songs" with that many of your songs.
+            "verify" => {
+                let songs = app.every_song().into_iter().filter(|s| s.spotify_id.is_some()).take(with.parse().unwrap_or(5)).collect();
+                app.check_songs("Test".into(), songs, false);
+            }
+            "asked" => println!("asked {with}: {}", crate::net::asked().1),
+            "said" => println!("said: {:?}", app.notice.as_ref().map(|n| &n.text)),
             // What plays of the open page: play=all, play=shuffle, or a double-click on this one. And what's on and coming then.
             "play" => {
                 let songs = app.open.page.songs.clone();

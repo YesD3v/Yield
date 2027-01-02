@@ -331,9 +331,95 @@ pub fn detoured() -> bool {
     DETOUR.phones.load(Ordering::Relaxed)
 }
 
+/// Who YouTube's websites take this app for: a number out of their first answer, which a browser sends back with every
+/// question after that. Without it every question looks like somebody else's first one, and a connection with many of those
+/// is turned away sooner. It's kept for the next start, for a week.
+static GUEST: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| {
+    let (at, v): (i64, String) = crate::store::load(GUEST_FILE);
+    Mutex::new((!v.is_empty() && (0..7 * 24 * 3600).contains(&(crate::store::now_secs() - at))).then_some(v))
+});
+const GUEST_FILE: &str = "web-visitor.json";
+
+/// Searches are what YouTube refuses first, for the whole connection, while everything else still works.
+static NO_SEARCH: LazyLock<Mutex<crate::manners::Searches>> = LazyLock::new(Mutex::default);
+
+/// Somebody wants it now: one search may go out again.
+pub fn knock_search() {
+    NO_SEARCH.lock().unwrap().knock(Instant::now());
+}
+
+/// Whether there's room for a search nobody waits for.
+pub fn room_to_search() -> bool {
+    let now = Instant::now();
+    NO_SEARCH.lock().unwrap().is_open(now) && ASKED.lock().unwrap().of("search", now) < 60
+}
+
+/// What was asked of YouTube in the last hour.
+static ASKED: LazyLock<Mutex<crate::manners::Count>> = LazyLock::new(Mutex::default);
+
+pub fn asked() -> (usize, String) {
+    ASKED.lock().unwrap().say(Instant::now())
+}
+
+/// A lot was asked already: what nobody waits for is left for later. (YouTube takes about a thousand questions an hour from
+/// somebody without an account.)
+pub fn crowded() -> bool {
+    ASKED.lock().unwrap().many(Instant::now()) >= 400
+}
+
+/// It said no: how much was asked before that goes into the log, now and then.
+fn say_asked(endpoint: &str, status: u16) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if last.is_none_or(|l| l.elapsed() > Duration::from_secs(600)) {
+        *last = Some(Instant::now());
+        crate::store::log(&format!("youtube: {endpoint} says {status}; asked in the last hour: {}", asked().1));
+    }
+}
+
 /// Asks YouTube something, as its own websites and apps do.
 pub fn youtube(host: &str, endpoint: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value> {
-    DETOUR.ask(host, |host| refuses(host).and_then(|_| post_json(&format!("https://{host}/youtubei/v1/{endpoint}?prettyPrint=false"), body, headers)))
+    let search = endpoint == "search";
+    let ask = |body: &Value| DETOUR.ask(host, |host| {
+        allowed()?;
+        if search && !NO_SEARCH.lock().unwrap().may(Instant::now()) {
+            return Err(Error::Status(403));
+        }
+        ASKED.lock().unwrap().add(endpoint, Instant::now());
+        let answer = refuses(host).and_then(|_| post_json(&format!("https://{host}/youtubei/v1/{endpoint}?prettyPrint=false"), body, headers));
+        if let Err(Error::Status(n @ (403 | 429))) = &answer {
+            say_asked(endpoint, *n);
+        }
+        if search && !matches!(answer, Err(Error::Down(_))) {
+            NO_SEARCH.lock().unwrap().said(matches!(answer, Err(Error::Status(403 | 429))), Instant::now());
+        }
+        answer
+    });
+    let web = endpoint != "visitor_id" && body.pointer("/context/client/clientName").and_then(Value::as_str).is_some_and(|c| c.starts_with("WEB"));
+    if !web {
+        return ask(body);
+    }
+    let guest = GUEST.lock().unwrap().clone();
+    let answer = match &guest {
+        Some(g) => {
+            let mut body = body.clone();
+            body["context"]["client"]["visitorData"] = g.as_str().into();
+            ask(&body)
+        }
+        None => ask(body),
+    };
+    match &answer {
+        Ok(v) if guest.is_none() => {
+            if let Some(g) = v.pointer("/responseContext/visitorData").and_then(Value::as_str).filter(|g| !g.is_empty()) {
+                *GUEST.lock().unwrap() = Some(g.into());
+                crate::store::save(GUEST_FILE, &(crate::store::now_secs(), g));
+            }
+        }
+        // (One that isn't welcome any more isn't kept for a week.)
+        Err(Error::Status(403)) if guest.is_some() => *GUEST.lock().unwrap() = None,
+        _ => {}
+    }
+    answer
 }
 
 pub fn post_form(url: &str, form: &[(&str, &str)], headers: &[(&str, &str)]) -> Result<Value> {

@@ -216,6 +216,7 @@ impl App {
         out.push(("lists".into(), mark(self.playlists.iter().map(|p| &p.id).collect::<Vec<_>>())));
         out.extend(set.saved_collections.iter().map(|c| (format!("saved/{}", c.id), 1)));
         out.extend(self.imported.iter().filter(|i| !i.1.is_empty()).map(|(k, l)| (format!("tracks/{k}"), 1 + l.len() as u64)));
+        out.extend(set.hidden_albums.iter().map(|a| (format!("away/{a}"), 1)));
         out.push(("pinned".into(), mark(&set.pinned_library)));
         out.push(("arranged".into(), mark(&set.library_custom)));
         out.extend(self.releases.artists.iter().filter(|a| a.is_chosen).map(|a| (format!("follow/{}", a.id), 1)));
@@ -258,6 +259,7 @@ impl App {
         put("lists".into(), &|| json!(self.playlists.iter().map(|p| &p.id).collect::<Vec<_>>()));
         set.saved_collections.iter().for_each(|c| put(format!("saved/{}", c.id), &|| json!(c)));
         self.imported.iter().for_each(|(k, l)| put(format!("tracks/{k}"), &|| json!(l)));
+        set.hidden_albums.iter().for_each(|a| put(format!("away/{a}"), &|| json!(true)));
         put("pinned".into(), &|| json!(set.pinned_library));
         put("arranged".into(), &|| json!(set.library_custom));
         self.releases.artists.iter().for_each(|a| put(format!("follow/{}", a.id), &|| json!(a)));
@@ -396,6 +398,10 @@ impl App {
                 }
                 ("tracks", None) => drop(self.imported.remove(rest)),
                 ("tracks", Some(v)) => drop(self.imported.insert(rest.into(), carry::songs(v))),
+                ("away", v) => {
+                    set.hidden_albums.retain(|a| a != rest);
+                    set.hidden_albums.extend(v.as_ref().map(|_| rest.to_string()));
+                }
                 ("pinned", Some(v)) => set.pinned_library = serde_json::from_value(v.clone()).unwrap_or(std::mem::take(&mut set.pinned_library)),
                 ("arranged", Some(v)) => set.library_custom = serde_json::from_value(v.clone()).unwrap_or(std::mem::take(&mut set.library_custom)),
                 ("follow", v) => {
@@ -553,6 +559,8 @@ impl App {
         if !self.sync.known.devices.is_empty() || !self.sync.known.left.is_empty() {
             self.sync.ledger = store::load_large("ledger.json");
             self.sync.ledger.forget(now());
+            let away: Vec<String> = self.sync.ledger.unused("away/").into_iter().filter(|a| !self.set.hidden_albums.contains(a)).collect();
+            self.set.hidden_albums.extend(away);
             self.sync_connect();
             STIRRED.store(true, Ordering::Relaxed);
         }

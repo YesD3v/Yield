@@ -2204,5 +2204,11 @@
   "Once a device is synced": "Когда есть синхронизированное устройство",
   "Volume": "Громкость",
   "order move hide lyrics queue cinema miniplayer sound devices volume": "порядок переместить скрыть текст очередь кино миниплеер звук устройства громкость",
-  "Choose which buttons are at the bottom right, and in which order": "Выберите, какие кнопки справа внизу и в каком порядке"
+  "Choose which buttons are at the bottom right, and in which order": "Выберите, какие кнопки справа внизу и в каком порядке",
+  "Removed “{0}” from your library. Undo?": "«{0}» больше нет в вашей медиатеке. Вернуть?",
+  "Checking “{0}” slowly, so YouTube keeps answering": "«{0}» проверяется медленно, чтобы YouTube продолжал отвечать",
+  "Couldn't check all of the songs": "Не удалось проверить все песни",
+  "Yield asks YouTube far less, while you type and after an import, so it keeps answering": "Yield намного реже обращается к YouTube, пока вы печатаете и после импорта, чтобы тот продолжал отвечать",
+  "Albums can be removed from your library, also the ones that are only there because of your songs": "Альбомы можно убрать из медиатеки, даже те, что попали туда только из-за ваших песен",
+  "An album you removed no longer comes back after a restart": "Убранный альбом больше не возвращается после перезапуска"
 }

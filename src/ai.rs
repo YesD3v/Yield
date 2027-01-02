@@ -385,7 +385,7 @@ impl Line {
         while self.asked.front().is_some_and(|a| a.0.elapsed() > IN) {
             self.asked.pop_front();
         }
-        let room = self.asked.len() < MOST && (looked_for || self.asked.iter().filter(|a| !a.1).count() < OWN);
+        let room = self.asked.len() < MOST && !net::crowded() && (looked_for || self.asked.iter().filter(|a| !a.1).count() < OWN);
         room && self.not_before.is_none_or(|n| Instant::now() >= n) && net::allowed().is_ok()
     }
 

@@ -160,6 +160,11 @@ impl Ledger {
         out
     }
 
+    /// What came from others while this device couldn't use it yet: an older Yield passed it on, and now it knows what it is.
+    pub fn unused(&self, kind: &str) -> Vec<String> {
+        self.all.iter().filter(|(_, s)| s.v.is_some()).filter_map(|(k, _)| k.strip_prefix(kind)).map(Into::into).collect()
+    }
+
     pub fn time(&self, key: &str) -> u64 {
         self.all.get(key).map_or(0, |s| s.t)
     }

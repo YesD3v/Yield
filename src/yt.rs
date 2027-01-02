@@ -681,8 +681,25 @@ impl YouTube {
 
     /// Somebody clicked on a song: that's worth a question, also while nobody asks.
     pub fn knock(&self, t: &Track) {
+        net::knock_search();
         let id = self.known(t);
         self.manners.lock().unwrap().knock(id.as_deref(), Instant::now());
+    }
+
+    /// How long the next song of a list waits until it's checked. None: YouTube refuses, so it's for another time.
+    pub fn search_pace(&self) -> Option<Duration> {
+        if net::crowded() || !net::room_to_search() {
+            return Some(Duration::from_secs(60)); // (somebody listens, searches and opens pages meanwhile: that goes first)
+        }
+        self.manners.lock().unwrap().search_pace(Instant::now())
+    }
+
+    /// Whether a search nobody waits for (a photo, say) may go out now, which counts as one. If not, it's for another time.
+    pub fn may_look_aside(&self) -> bool {
+        net::room_to_search() && self.manners.lock().unwrap().search_pace(Instant::now()) == Some(Duration::ZERO) && {
+            self.manners.lock().unwrap().searched(false, Instant::now());
+            true
+        }
     }
 
     /// How long a download waits before it asks for a song.
@@ -1087,7 +1104,7 @@ impl YouTube {
         if known.as_ref().is_some_and(|id| self.streams.known(id).is_some() || crate::place::cached(id).is_some()) {
             return;
         }
-        if !next && !self.manners.lock().unwrap().ahead(Instant::now()) {
+        if !next && (net::crowded() || !self.manners.lock().unwrap().ahead(Instant::now())) {
             return;
         }
         self.warming.fetch_add(1, Ordering::Relaxed);
@@ -1103,13 +1120,7 @@ impl YouTube {
 
     fn find_video(&self, t: &Track) -> Result<String> {
         let title = clean_title(&t.title);
-        let scored = match self.candidates(t, &title) {
-            Err(Error::Status(403 | 429)) => {
-                std::thread::sleep(Duration::from_secs(2));
-                self.candidates(t, &title).map_err(|e| e.refused_at("search"))?
-            }
-            found => found?,
-        };
+        let scored = self.candidates(t, &title).map_err(|e| e.refused_at("search"))?;
         // A result without the song's title is another song, and one by none of its artists is a different song with
         // the same name: playing nothing beats playing those.
         let best = scored.into_iter().filter(|(c, _)| c.is_song(t, &title)).max_by(|a, b| a.1.total_cmp(&b.1));
@@ -1169,9 +1180,15 @@ impl YouTube {
             }
         };
         for q in &queries {
-            match ytm::search_songs(q) {
+            let found = ytm::search_songs(q);
+            let no = matches!(found, Err(Error::Status(403 | 429)));
+            self.manners.lock().unwrap().searched(no, Instant::now());
+            match found {
                 Ok(songs) => add(songs.iter().take(10).map(Candidate::from_song).collect(), &mut out),
                 Err(e) => trouble = Some(e),
+            }
+            if no {
+                break; // (the same in other words would be refused just as well)
             }
             if out.iter().any(|(c, _)| c.is_song(t, title)) {
                 return Ok(out);

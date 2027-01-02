@@ -18,6 +18,14 @@ const AHEAD: (usize, usize) = (6, 50);
 /// From so many lookups an hour on, downloads take their time: one every so often.
 const MANY: usize = 200;
 const APART: Duration = Duration::from_secs(15);
+/// Searches for songs of a list that's checked, where nobody waits for one of them: so many an hour go out at once, and from
+/// then on one every so often. (A long playlist used to be searched for in a minute or two, and then YouTube refused.)
+/// It's the searches YouTube counts: about 130 in 40 minutes were too many (measured on 1 January 2027), and then there are none
+/// for anybody in that network, while pages and songs still come.
+pub const SEARCHES: usize = 30;
+const SEARCH_APART: Duration = Duration::from_secs(90);
+/// Once a search was refused, lists aren't checked for this long.
+const NO_SEARCH: Duration = Duration::from_secs(60 * 60);
 /// How long nobody asks: longer every time it's still refused.
 const RESTS: [u64; 6] = [45, 120, 300, 600, 900, 1200];
 /// Somebody who clicks doesn't have to wait that long, but not every click is a question either.
@@ -31,6 +39,9 @@ pub struct Manners {
     asked: VecDeque<Instant>,
     /// The same for the ones in advance.
     ahead: VecDeque<Instant>,
+    /// When songs were searched for, in the last hour, and when that was last refused.
+    searched: VecDeque<Instant>,
+    no_search: Option<Instant>,
     /// What was refused since something last worked, how often, and when.
     refused: HashMap<String, (u32, Instant)>,
     /// Nobody asks before then, and how often that was said in a row.
@@ -123,6 +134,27 @@ impl Manners {
         ok
     }
 
+    /// A song was searched for, and whether that was refused.
+    pub fn searched(&mut self, refused: bool, now: Instant) {
+        self.searched.push_back(now);
+        self.no_search = refused.then_some(now).or(self.no_search);
+    }
+
+    /// How long the next song of a list waits until it's searched for. None: YouTube refuses, so it's for another time.
+    pub fn search_pace(&mut self, now: Instant) -> Option<Duration> {
+        if self.until.is_some_and(|u| now < u) || self.no_search.is_some_and(|n| now.duration_since(n) < NO_SEARCH) {
+            return None;
+        }
+        if lately(&mut self.searched, now, HOUR) < SEARCHES {
+            return Some(Duration::ZERO);
+        }
+        let left = self.searched.back().map_or(Duration::ZERO, |l| SEARCH_APART.saturating_sub(now.duration_since(*l)));
+        if left.is_zero() {
+            self.searched.push_back(now); // (somebody else who waited as long doesn't go at the same moment)
+        }
+        Some(left)
+    }
+
     /// How long a download waits before it asks. (Whoever listens never waits.)
     pub fn pace(&mut self, now: Instant) -> Duration {
         if let Some(left) = self.rests(now) {
@@ -132,6 +164,92 @@ impl Manners {
             return Duration::ZERO;
         }
         self.asked.back().map_or(Duration::ZERO, |l| APART.saturating_sub(now.duration_since(*l)))
+    }
+}
+
+/// Whether searches are answered. Once one is refused none goes out for a while, longer every time: each of them would only make
+/// it last. Somebody who clicks gets one all the same, now and then.
+#[derive(Default)]
+pub struct Searches {
+    until: Option<Instant>,
+    times: usize,
+    last: Option<Instant>,
+}
+
+impl Searches {
+    const RESTS: [u64; 5] = [60, 180, 600, 1200, 1800];
+
+    pub fn is_open(&self, now: Instant) -> bool {
+        self.until.is_none_or(|u| now >= u)
+    }
+
+    /// Whether a search may go out now, which counts as one.
+    pub fn may(&mut self, now: Instant) -> bool {
+        let ok = self.is_open(now);
+        if ok {
+            self.last = Some(now);
+        }
+        ok
+    }
+
+    pub fn said(&mut self, refused: bool, now: Instant) {
+        if !refused {
+            *self = Searches { last: self.last, ..Default::default() };
+        } else if self.is_open(now) {
+            // (Several that were on their way together are one answer.)
+            self.until = Some(now + Duration::from_secs(Self::RESTS[self.times.min(Self::RESTS.len() - 1)]));
+            self.times += 1;
+        }
+    }
+
+    pub fn knock(&mut self, now: Instant) {
+        if self.last.is_none_or(|l| now.duration_since(l) >= KNOCK) {
+            self.until = None;
+        }
+    }
+}
+
+/// What was asked of YouTube in the last hour, by kind. Only for the log and for "Check for problems", on this device: when it
+/// refuses, that says what it was too much of.
+#[derive(Default)]
+pub struct Count(VecDeque<(Instant, &'static str)>);
+
+impl Count {
+    pub fn add(&mut self, endpoint: &str, now: Instant) {
+        const KINDS: [&str; 5] = ["search", "browse", "next", "player", "visitor_id"];
+        self.0.push_back((now, KINDS.into_iter().find(|k| *k == endpoint).unwrap_or("other")));
+        // (More than this nobody asks in an hour, and if somebody did, it's enough to see that.)
+        if self.0.len() > 2000 {
+            self.0.pop_front();
+        }
+    }
+
+    /// How many of one kind.
+    pub fn of(&mut self, kind: &str, now: Instant) -> usize {
+        self.many(now);
+        self.0.iter().filter(|a| a.1 == kind).count()
+    }
+
+    pub fn many(&mut self, now: Instant) -> usize {
+        while self.0.front().is_some_and(|a| now.duration_since(a.0) > HOUR) {
+            self.0.pop_front();
+        }
+        self.0.len()
+    }
+
+    /// How many, and "64: 30 search, 20 next, 14 player".
+    pub fn say(&mut self, now: Instant) -> (usize, String) {
+        self.many(now);
+        let mut kinds: Vec<(usize, &str)> = Vec::new();
+        for (_, k) in &self.0 {
+            match kinds.iter_mut().find(|x| x.1 == *k) {
+                Some(x) => x.0 += 1,
+                None => kinds.push((1, k)),
+            }
+        }
+        kinds.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+        let words: Vec<String> = kinds.iter().map(|(n, k)| format!("{n} {k}")).collect();
+        (self.0.len(), format!("{}: {}", self.0.len(), words.join(", ")))
     }
 }
 
@@ -257,6 +375,59 @@ mod tests {
             m.may_ask("x", t + s(n)).unwrap();
         }
         assert_eq!(m.pace(t + s(MANY as u64)), APART - s(1));
+    }
+
+    /// A playlist with 400 songs, the most that's checked by itself after an import.
+    #[test]
+    fn a_long_list_is_checked_slowly() {
+        let (mut m, t) = (Manners::default(), Instant::now());
+        let mut at = Vec::new();
+        for n in 0..3 * 3600 {
+            let now = t + s(n);
+            while at.len() < 400 && m.search_pace(now) == Some(Duration::ZERO) {
+                m.searched(false, now);
+                at.push(n);
+            }
+        }
+        assert_eq!(at.iter().filter(|n| **n == 0).count(), SEARCHES, "the first ones right away");
+        let first = at.iter().filter(|n| **n < 3600).count();
+        assert!(first <= SEARCHES + 40, "{first} in an hour");
+        assert!(at.len() > 100, "it goes on");
+        // Two that waited for the same moment don't both go.
+        let later = t + s(3 * 3600 + 91);
+        assert!(m.search_pace(later) == Some(Duration::ZERO) && m.search_pace(later) == Some(SEARCH_APART));
+        // Refused: that's it for now, whatever there is still to check.
+        m.searched(true, later);
+        assert_eq!(m.search_pace(later + s(1)), None);
+        assert!(m.search_pace(later + NO_SEARCH + s(1)).is_some());
+    }
+
+    #[test]
+    fn refused_searches_rest() {
+        let (mut q, t) = (Searches::default(), Instant::now());
+        assert!(q.may(t) && q.may(t));
+        q.said(true, t + s(1));
+        q.said(true, t + s(1)); // (both were on their way)
+        assert!(!q.may(t + s(60)) && q.may(t + s(62)));
+        q.said(true, t + s(62));
+        assert!(!q.may(t + s(200)), "longer every time");
+        // Somebody clicks: one goes out, but not one with every click.
+        q.knock(t + s(65));
+        assert!(!q.may(t + s(65)));
+        q.knock(t + s(80));
+        assert!(q.may(t + s(80)));
+        q.said(false, t + s(81));
+        assert!(q.may(t + s(82)) && q.times == 0);
+    }
+
+    #[test]
+    fn what_was_asked_is_counted() {
+        let (mut c, t) = (Count::default(), Instant::now());
+        for (k, n, at) in [("search", 3, 0), ("next", 5, 1000), ("get_transcript", 1, 2000)] {
+            (0..n).for_each(|_| c.add(k, t + s(at)));
+        }
+        assert_eq!(c.say(t + s(3000)), (9, "9: 5 next, 3 search, 1 other".into()));
+        assert_eq!(c.many(t + s(3700)), 6, "what's older than an hour doesn't count");
     }
 
     #[test]

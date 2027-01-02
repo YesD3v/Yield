@@ -15,7 +15,7 @@ use crate::lyric_view::LyricView;
 use crate::model::*;
 use crate::ui::{Cursor, Ui, id};
 use crate::{links, logo, offline, overlays, sidebar, skeleton};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const TITLE: f32 = 46.0;
@@ -102,6 +102,7 @@ struct Tiles {
     joined: [Outline; 2],
 }
 
+#[derive(Clone)]
 pub struct LibItem {
     pub key: String,
     pub title: String,
@@ -1437,6 +1438,119 @@ pub fn album_key(s: &str) -> String {
     squash(&out)
 }
 
+/// An album that's in the Library because songs of yours are from it.
+pub struct FromSongs {
+    /// Its name's `album_key`, and those of everybody on its songs.
+    pub key: String,
+    names: HashSet<String>,
+    songs: Vec<Song>,
+}
+
+impl FromSongs {
+    fn title(&self) -> String {
+        self.songs.iter().map(|s| s.album.as_str()).min_by_key(|a| a.chars().count()).unwrap_or("").to_string()
+    }
+
+    /// Whoever most of the songs are by.
+    fn artist(&self) -> String {
+        let mut who: HashMap<&str, usize> = HashMap::new();
+        self.songs.iter().for_each(|s| *who.entry(s.primary_artist()).or_default() += 1);
+        who.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map_or("", |w| w.0).to_string()
+    }
+
+    /// What the Library calls it.
+    fn name(&self) -> String {
+        format!("album:{}|{}", album_key(&self.title()), album_key(&self.artist()))
+    }
+
+    /// What it's called among the ones that were taken out: its name and one of its artists. (More songs of it may come, by others
+    /// as well.)
+    fn away(&self) -> String {
+        let first = album_key(self.artist().split([',', '&']).next().unwrap_or(""));
+        let one = if self.names.contains(&first) { Some(&first) } else { self.names.iter().min() };
+        format!("{}|{}", self.key, one.map_or("", |n| n))
+    }
+
+    fn is_away(&self, hidden: &[String]) -> bool {
+        hidden.iter().filter_map(|h| h.split_once('|')).any(|(key, name)| key == self.key && (self.names.contains(name) || name.is_empty() && self.names.is_empty()))
+    }
+}
+
+/// Every album these songs come from: "VULTURES 1" by "¥$, Kanye West" and by "Kanye West" is one album, and two that only
+/// share a name stay apart.
+fn albums_of(songs: Vec<Song>) -> Vec<FromSongs> {
+    let mut by_name: HashMap<String, Vec<FromSongs>> = HashMap::new();
+    for s in songs {
+        let key = album_key(&s.album);
+        if key.is_empty() || s.album == "YouTube" || s.local_path.is_some() {
+            continue;
+        }
+        let names: HashSet<String> = s.artist.split([',', '&']).map(album_key).filter(|n| !n.is_empty()).collect();
+        let groups = by_name.entry(key.clone()).or_default();
+        let (hits, mut rest): (Vec<_>, Vec<_>) = std::mem::take(groups).into_iter().partition(|g| !g.names.is_disjoint(&names));
+        let mut all = FromSongs { key, names, songs: vec![] };
+        for g in hits {
+            all.names.extend(g.names);
+            all.songs.extend(g.songs);
+        }
+        all.songs.push(s);
+        rest.push(all);
+        *groups = rest;
+    }
+    by_name.into_values().flatten().collect()
+}
+
+impl App {
+    pub fn leave_library(&mut self, i: &LibItem) {
+        if let View::Kept(id) = &i.view { self.unkeep(id) } else { self.hide_album(&i.key) }
+    }
+
+    /// Takes a saved album or playlist out of the Library. If songs of yours are from that album it would still be there
+    /// because of them, so that one goes, too. (The songs stay liked, and in their playlists.)
+    pub fn unkeep(&mut self, id: &str) {
+        let Some(at) = self.set.saved_collections.iter().position(|c| c.id == id) else { return };
+        let c = self.set.saved_collections.remove(at);
+        let (songs, linked) = (self.imported.remove(id), self.linked.clone());
+        self.forget_linked(id);
+        let mut gone = vec![];
+        if c.kind.is_album() {
+            let key = album_key(&c.name);
+            let by: HashSet<String> = songs.iter().flatten().map(|s| s.artist.as_str()).chain([c.owner.as_str()]).flat_map(|a| a.split([',', '&'])).map(album_key).filter(|n| !n.is_empty()).collect();
+            let all = albums_of(self.every_song());
+            gone = all.iter().filter(|a| a.key == key && (by.is_empty() || !a.names.is_disjoint(&by)) && !a.is_away(&self.set.hidden_albums)).map(FromSongs::away).collect();
+            self.set.hidden_albums.extend(gone.iter().cloned());
+        }
+        crate::store::save("library-tracks.json", &self.imported);
+        self.save_settings();
+        self.offer(&tf("Removed “{0}” from your library. Undo?", &[&c.name]), move |app| {
+            if app.is_kept(&c.id) {
+                return;
+            }
+            if let Some(s) = songs {
+                app.imported.insert(c.id.clone(), s);
+            }
+            app.set.saved_collections.insert(at.min(app.set.saved_collections.len()), c);
+            app.set.hidden_albums.retain(|h| !gone.contains(h));
+            app.linked = linked;
+            app.save_linked();
+            crate::store::save("library-tracks.json", &app.imported);
+            app.save_settings();
+        });
+    }
+
+    /// Takes an album out of the Library that's only there because of songs of yours. It's back when it's added by hand.
+    fn hide_album(&mut self, name: &str) {
+        let Some(a) = albums_of(self.every_song()).into_iter().find(|a| a.name() == name) else { return };
+        let gone = a.away();
+        self.set.hidden_albums.push(gone.clone());
+        self.save_settings();
+        self.offer(&tf("Removed “{0}” from your library. Undo?", &[&a.title()]), move |app| {
+            app.set.hidden_albums.retain(|h| *h != gone);
+            app.save_settings();
+        });
+    }
+}
+
 pub fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
     app.look_at_cache();
     let sum = |v: &Vec<Song>| v.len();
@@ -1447,7 +1561,7 @@ pub fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
         app.playlists.iter().map(|p| (&p.id, &p.name, p.tracks.len(), p.cover())).collect::<Vec<_>>(),
         app.set.saved_collections.iter().map(|c| (&c.id, app.imported.get(&c.id).map_or(0, sum))).collect::<Vec<_>>(),
         &app.set.library_order,
-        &app.set.pinned_library,
+        (&app.set.pinned_library, &app.set.hidden_albums),
         &app.set.library_custom,
         (app.cut_off(), crate::ai::round()),
     )) | 2;
@@ -1483,41 +1597,21 @@ pub fn library_items(app: &mut App, st: &mut Stage) -> Arc<Vec<LibItem>> {
         };
         out.push(LibItem { key: format!("saved:{}", c.id), title: c.name.clone(), subtitle, image: c.image_url.clone().or_else(|| Some(crate::presets::for_id(&c.id, &c.name))), view: View::Kept(c.id.clone()), group: u8::from(c.kind.is_album()), liked: false, added: c.added.clone().unwrap_or_default(), from: Some(crate::services::Service::of(c.kind)), ai: if c.kind.is_album() { crate::ai::songs(app.imported.get(&c.id).map_or(&[], |s| s), Some(&c.id)) } else { None } });
     }
-    // Every album your songs come from: "VULTURES 1" by "¥$, Kanye West" and by "Kanye West" is one album, and two
-    // that only share a name stay apart.
-    let kept: std::collections::HashSet<String> = app.set.saved_collections.iter().map(|c| album_key(&c.name)).collect();
-    let mut by_name: HashMap<String, Vec<(std::collections::HashSet<String>, Vec<Song>)>> = HashMap::new();
-    for s in app.every_song() {
-        let key = album_key(&s.album);
-        if key.is_empty() || s.album == "YouTube" || s.local_path.is_some() || kept.contains(&key) {
-            continue;
-        }
-        let names: std::collections::HashSet<String> = s.artist.split([',', '&']).map(album_key).filter(|n| !n.is_empty()).collect();
-        let groups = by_name.entry(key).or_default();
-        let (hits, mut rest): (Vec<_>, Vec<_>) = std::mem::take(groups).into_iter().partition(|g| !g.0.is_disjoint(&names));
-        let mut all = (names, vec![]);
-        for (n, songs) in hits {
-            all.0.extend(n);
-            all.1.extend(songs);
-        }
-        all.1.push(s);
-        rest.push(all);
-        *groups = rest;
-    }
-    let mut albums: Vec<(usize, LibItem)> = by_name.into_values().flatten().filter(|g| whole(&g.1)).map(|(_, g)| {
-        let count = g.iter().map(|s| album_key(&s.title)).collect::<std::collections::HashSet<_>>().len();
+    // (One that's saved is there already.)
+    let kept: HashSet<String> = app.set.saved_collections.iter().map(|c| album_key(&c.name)).collect();
+    let albums = albums_of(app.every_song()).into_iter().filter(|a| !kept.contains(&a.key) && !a.is_away(&app.set.hidden_albums));
+    let mut albums: Vec<(usize, LibItem)> = albums.filter(|a| whole(&a.songs)).map(|a| {
+        let g = &a.songs;
+        let count = g.iter().map(|s| album_key(&s.title)).collect::<HashSet<_>>().len();
         let best = g.iter().find(|s| s.album_id.is_some() && s.image_url.is_some()).or_else(|| g.iter().find(|s| s.album_id.is_some())).unwrap_or(&g[0]);
-        let title = g.iter().map(|s| s.album.as_str()).min_by_key(|a| a.chars().count()).unwrap_or("").to_string();
-        let mut who: HashMap<&str, usize> = HashMap::new();
-        g.iter().for_each(|s| *who.entry(s.primary_artist()).or_default() += 1);
-        let artist = who.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map_or("", |w| w.0).to_string();
+        let (title, artist) = (a.title(), a.artist());
         let view = match &best.album_id {
             Some(id) if !cut => View::Album(id.clone()),
             _ => View::Named(title.clone(), artist.clone()),
         };
         let subtitle = tf("Album · {0} · {1} saved", &[&artist, &count]);
-        let ai = crate::ai::songs(&g, best.album_id.as_deref());
-        (count, LibItem { key: format!("album:{}|{}", album_key(&title), album_key(&artist)), image: g.iter().find_map(|s| links::cover(s)), title, subtitle, view, group: 1, liked: false, added: String::new(), from: None, ai })
+        let ai = crate::ai::songs(g, best.album_id.as_deref());
+        (count, LibItem { key: a.name(), image: g.iter().find_map(|s| links::cover(s)), title, subtitle, view, group: 1, liked: false, added: String::new(), from: None, ai })
     }).collect();
     albums.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase())));
     out.extend(albums.into_iter().map(|a| a.1));
@@ -1587,6 +1681,11 @@ fn library_songs(app: &App, v: &View) -> Option<Vec<Song>> {
     })
 }
 
+/// It was saved, or it's there because of songs of yours.
+fn can_leave(i: &LibItem) -> bool {
+    matches!(i.view, View::Kept(_)) || i.key.starts_with("album:")
+}
+
 pub fn library_menu(app: &mut App, ui: &Ui, i: &LibItem) {
     let mut items = match library_songs(app, &i.view) {
         Some(songs) if !songs.is_empty() => {
@@ -1607,14 +1706,9 @@ pub fn library_menu(app: &mut App, ui: &Ui, i: &LibItem) {
         items.push(Item::Do(&icons::EDIT, t("Edit").into(), Box::new(move |app| app.edit_playlist(Some(a), vec![]))));
         items.push(Item::Sure(&icons::REMOVE, t("Delete").into(), "Sure? Click again to remove", Box::new(move |app| app.delete_playlist(&b))));
     }
-    if let View::Kept(id) = &i.view {
-        let id = id.clone();
-        items.push(Item::Do(&icons::REMOVE, t("Remove from Library").into(), Box::new(move |app| {
-            app.set.saved_collections.retain(|c| c.id != id);
-            app.imported.remove(&id);
-            app.forget_linked(&id);
-            app.save_settings();
-        })));
+    if can_leave(i) {
+        let i = i.clone();
+        items.push(Item::Do(&icons::REMOVE, t("Remove from Library").into(), Box::new(move |app| app.leave_library(&i))));
     }
     app.show_menu(ui.mouse, items);
 }
@@ -2550,5 +2644,30 @@ fn stats(app: &mut App, ui: &mut Ui) {
         ui.g.text(name, rect(r.x + 16.0, y + 1.5, name_w, 19.0), &f, p.subtle);
         ui.g.text(value, rect(r.x + 16.0 + name_w, y, room, h), &vf, p.text);
         y += h;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(title: &str, artist: &str, album: &str) -> Song {
+        std::sync::Arc::new(crate::model::Track { title: title.into(), artist: artist.into(), album: album.into(), ..Default::default() })
+    }
+
+    /// An album of your songs that was taken out stays out, whichever songs of it come later, and takes no other one with it.
+    #[test]
+    fn a_hidden_album_stays_hidden() {
+        let mut songs = vec![song("Burn", "¥$, Kanye West, Ty Dolla $ign", "VULTURES 1"), song("Carnival", "Kanye West", "VULTURES 1 (Deluxe)"), song("Hello", "Somebody Else", "Vultures 1")];
+        let all = albums_of(songs.clone());
+        assert_eq!(all.len(), 2, "two albums that only share a name");
+        let hidden = vec![all.iter().find(|a| a.songs.len() == 2).unwrap().away()];
+        songs.push(song("Paperwork", "Ty Dolla $ign, Kanye West", "VULTURES 1"));
+        songs.push(song("Paperwork 2", "Ty Dolla $ign", "VULTURES 1"));
+        let left: Vec<String> = albums_of(songs).into_iter().filter(|a| !a.is_away(&hidden)).map(|a| a.artist()).collect();
+        assert_eq!(left, ["Somebody Else"]);
+        // Nobody on it has a name with letters in it.
+        let odd = albums_of(vec![song("A", "¥$", "Odd")]);
+        assert!(odd[0].is_away(&[odd[0].away()]) && !odd[0].is_away(&["odd|somebody".into()]));
     }
 }

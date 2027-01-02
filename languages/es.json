@@ -2204,5 +2204,11 @@
   "Once a device is synced": "Cuando haya un dispositivo sincronizado",
   "Volume": "Volumen",
   "order move hide lyrics queue cinema miniplayer sound devices volume": "orden mover ocultar letra cola cine minirreproductor sonido dispositivos volumen",
-  "Choose which buttons are at the bottom right, and in which order": "Elige qué botones hay abajo a la derecha y en qué orden"
+  "Choose which buttons are at the bottom right, and in which order": "Elige qué botones hay abajo a la derecha y en qué orden",
+  "Removed “{0}” from your library. Undo?": "“{0}” quitado de tu biblioteca. ¿Deshacer?",
+  "Checking “{0}” slowly, so YouTube keeps answering": "Revisando “{0}” despacio, para que YouTube siga respondiendo",
+  "Couldn't check all of the songs": "No se pudieron revisar todas las canciones",
+  "Yield asks YouTube far less, while you type and after an import, so it keeps answering": "Yield le pregunta mucho menos a YouTube, mientras escribes y después de importar, para que siga respondiendo",
+  "Albums can be removed from your library, also the ones that are only there because of your songs": "Los álbumes se pueden quitar de tu biblioteca, también los que solo están por tus canciones",
+  "An album you removed no longer comes back after a restart": "Un álbum que quitaste ya no vuelve después de reiniciar"
 }

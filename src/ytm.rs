@@ -212,6 +212,15 @@ fn tile_kind(nav: &Value) -> Option<TileKind> {
     }
 }
 
+/// "Artist • 206M monthly audience": what it is can be seen. ("Album" stays: it may be a single.)
+fn about(sub: &str) -> String {
+    let mut parts: Vec<&str> = sub.split(" • ").collect();
+    if parts.len() > 1 && matches!(parts[0], "Artist" | "Playlist") {
+        parts.remove(0);
+    }
+    parts.join(" · ")
+}
+
 fn to_tile(kind: &str, n: &Value) -> Option<Tile> {
     let nav = &n["navigationEndpoint"];
     match kind {
@@ -234,12 +243,7 @@ fn to_tile(kind: &str, n: &Value) -> Option<Tile> {
         }
         "musicResponsiveListItemRenderer" => {
             let col = |i: usize| text(&n["flexColumns"][i]["musicResponsiveListItemFlexColumnRenderer"]["text"]);
-            let sub = col(1);
-            let mut parts: Vec<&str> = sub.split(" • ").collect();
-            if parts.len() > 1 && matches!(parts[0], "Artist" | "Playlist") {
-                parts.remove(0);
-            }
-            Some(Tile { kind: tile_kind(nav)?, title: col(0), subtitle: parts.join(" · "), id: Some(browse_id(nav)?.into()), image: image(&n["thumbnail"], 400), ..Default::default() })
+            Some(Tile { kind: tile_kind(nav)?, title: col(0), subtitle: about(&col(1)), id: Some(browse_id(nav)?.into()), image: image(&n["thumbnail"], 400), ..Default::default() })
         }
         _ => None,
     }
@@ -341,6 +345,24 @@ fn ask_tiles(query: &str, filter: &str, kind: TileKind, max: usize) -> Result<Ve
         .filter(|t| t.kind == kind && seen.insert(t.id.clone())).take(max).collect())
 }
 
+/// A bit of everything with one question: the artists, albums and playlists that fit best, the best one of all first among its
+/// kind. (Each kind on its own, with more of it, is a question of its own, and playlists are two.)
+pub fn search_all(query: &str) -> Result<Vec<Tile>> {
+    Ok(read_all(&post("search", json!({"query": query}))?))
+}
+
+fn read_all(v: &Value) -> Vec<Tile> {
+    // (That one stands on a card.)
+    let card = find(v, "musicCardShelfRenderer").and_then(|c| {
+        let nav = &c["title"]["runs"][0]["navigationEndpoint"];
+        Some(Tile { kind: tile_kind(nav)?, title: text(&c["title"]), subtitle: about(&text(&c["subtitle"])), id: Some(browse_id(nav)?.into()), image: image(&c["thumbnail"], 400), ..Default::default() })
+    });
+    let mut seen = HashSet::new();
+    let list = find_all(v, "musicResponsiveListItemRenderer").into_iter().filter_map(|n| to_tile("musicResponsiveListItemRenderer", n));
+    let all: Vec<Tile> = card.into_iter().chain(list).filter(|t| seen.insert(t.id.clone())).collect();
+    [(TileKind::Artist, 6), (TileKind::Album, 12), (TileKind::Playlist, 12)].into_iter().flat_map(|(k, most)| all.iter().filter(move |t| t.kind == k).take(most).cloned().collect::<Vec<_>>()).collect()
+}
+
 pub fn search_artists(query: &str) -> Result<Vec<Tile>> {
     ask_tiles(query, ARTISTS, TileKind::Artist, 12)
 }
@@ -418,7 +440,9 @@ pub fn releases(channel: &str) -> Result<Vec<Section>> {
 pub fn artist(channel: &str) -> Result<Page> {
     let mut page = artist_alone(channel)?;
     let shown: HashSet<_> = page.sections.iter().flat_map(|s| &s.items).filter_map(|t| t.id.clone()).collect();
-    let made: Vec<Tile> = community(&page.title).into_iter().filter(|t| t.id.as_ref().is_some_and(|i| !shown.contains(i))).collect();
+    // (That's a search, so only when there haven't been many.)
+    let made = if crate::yt::YT.may_look_aside() { community(&page.title) } else { vec![] };
+    let made: Vec<Tile> = made.into_iter().filter(|t| t.id.as_ref().is_some_and(|i| !shown.contains(i))).collect();
     if !made.is_empty() {
         page.sections.push(Section { title: "Community playlists".into(), subtitle: "Made by listeners".into(), items: made, ..Default::default() });
     }
@@ -590,4 +614,49 @@ fn panel_track(n: &Value) -> Option<Track> {
         t.artist = text(&n["shortBylineText"]);
     }
     Some(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bit of everything: the best match stands on a card of its own, and what isn't an artist, an album or a playlist stays out.
+    #[test]
+    fn one_search_finds_everything() {
+        let nav = |id: &str, kind: &str| json!({"browseEndpoint": {"browseId": id, "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": format!("MUSIC_PAGE_TYPE_{kind}")}}}});
+        let row = |title: &str, about: &str, id: &str, kind: &str| {
+            let col = |t: &str| json!({"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": t}]}}});
+            json!({"musicResponsiveListItemRenderer": {"flexColumns": [col(title), col(about)], "navigationEndpoint": nav(id, kind)}})
+        };
+        let v = json!({"contents": {"sectionListRenderer": {"contents": [
+            {"musicCardShelfRenderer": {
+                "title": {"runs": [{"text": "Paper Lanterns", "navigationEndpoint": nav("UCone", "ARTIST")}]},
+                "subtitle": {"runs": [{"text": "Artist"}, {"text": " • "}, {"text": "2M monthly audience"}]},
+                "contents": [{"musicResponsiveListItemRenderer": {"flexColumns": [], "playlistItemData": {"videoId": "abc"}}}]
+            }},
+            {"musicShelfRenderer": {"contents": [
+                row("Night Ferry", "Album • Paper Lanterns • 2024", "MPREb_1", "ALBUM"),
+                row("Lantern songs", "Playlist • Somebody • 71 views", "VLPL1", "PLAYLIST"),
+                row("Paper Lanterns", "Artist • 2M monthly audience", "UCone", "ARTIST"),
+                row("Slow Harbor", "Artist • 9K subscribers", "UCtwo", "ARTIST"),
+                row("Somebody", "Profile • @somebody", "UCthree", "USER_CHANNEL"),
+                row("Lantern talk", "Podcast • Somebody", "MPSP1", "PODCAST_SHOW_DETAIL_PAGE"),
+            ]}}
+        ]}}});
+        let all: Vec<(TileKind, String, String)> = read_all(&v).into_iter().map(|t| (t.kind, t.title, t.subtitle)).collect();
+        assert_eq!(all, [
+            (TileKind::Artist, "Paper Lanterns".to_string(), "2M monthly audience".to_string()), (TileKind::Artist, "Slow Harbor".into(), "9K subscribers".into()),
+            (TileKind::Album, "Night Ferry".into(), "Album · Paper Lanterns · 2024".into()), (TileKind::Playlist, "Lantern songs".into(), "Somebody · 71 views".into()),
+        ]);
+    }
+
+    /// An answer that was kept in a file (YIELD_SAMPLE).
+    #[test]
+    #[ignore]
+    fn a_real_answer() {
+        let v: Value = serde_json::from_slice(&std::fs::read(std::env::var("YIELD_SAMPLE").unwrap()).unwrap()).unwrap();
+        for t in read_all(&v) {
+            println!("{:?} | {} | {} | {:?} | {}", t.kind, t.title, t.subtitle, t.id, t.image.is_some());
+        }
+    }
 }

@@ -211,6 +211,8 @@ pub struct Settings {
     pub recent_searches: Vec<String>,
     pub saved_collections: Vec<Collection>,
     pub pinned_library: Vec<String>,
+    /// Albums that are only in the Library because of your songs, and were taken out of it (see `screens::away`).
+    pub hidden_albums: Vec<String>,
     pub library_order: String,
     pub library_list: bool,
     /// How Home, mixes and what plays next are picked.
@@ -435,6 +437,7 @@ impl Default for Settings {
             recent_searches: vec![],
             saved_collections: vec![],
             pinned_library: vec![],
+            hidden_albums: vec![],
             library_order: s("own"),
             library_list: false,
             taste: home::Taste::default(),
@@ -846,6 +849,14 @@ pub struct Search {
     pub number: u64,
     pub asked: String,
     pub since: Option<Instant>,
+    /// The songs of it were asked for, and since when the rest waits: whoever is still typing doesn't need it.
+    rest: Option<Instant>,
+    whole: bool,
+    /// Which tabs were asked for (All, Songs, Artists...), how many answers are still on their way, and whether the tiles are already
+    /// this search's.
+    have: [bool; 5],
+    waits: usize,
+    new: bool,
     pub filter: u8,
     /// Where the arrow keys went, and the picture of the best match (the background takes its colors).
     pub pick: Option<usize>,
@@ -862,6 +873,17 @@ pub struct Editor {
     pub pages: crate::presets::Pages,
     /// Songs that go in when it's made.
     pub songs: Vec<Song>,
+}
+
+/// What was searched for is kept this long: the same words again aren't another question.
+const SEARCHED: Duration = Duration::from_secs(6 * 3600);
+
+/// Why a part of a search isn't there.
+fn unanswered(what: &str, e: Option<&Error>) -> Option<net::Silent> {
+    e.map(|e| {
+        store::log(&format!("search: no {what}: {e}"));
+        e.silent()
+    })
 }
 
 /// An imported song YouTube doesn't seem to have, kept so it can be looked for by hand.
@@ -1239,13 +1261,19 @@ impl App {
         let player = Arc::new(Player::new(|e| post(move |app| app.on_audio(e))));
         let liked: Vec<Song> = store::load("liked.json");
         crate::ai::wants(&set.taste);
+        // (Songs of albums and playlists that aren't saved any more: up to 2027.1.1 they stayed in the file, and the album was back.)
+        let mut imported: HashMap<String, Vec<Song>> = store::load("library-tracks.json");
+        // (Settings that couldn't be read say nothing about what's saved.)
+        if !set.last_version.is_empty() {
+            imported.retain(|id, _| set.saved_collections.iter().any(|c| c.id == *id));
+        }
         let mut app = App {
             images: Images::default(),
             player,
             liked_keys: liked.iter().map(|t| t.key()).collect(),
             liked,
             playlists: store::load("playlists.json"),
-            imported: store::load("library-tracks.json"),
+            imported,
             linked: store::load("linked.json"),
             linked_look: None,
             locals: vec![],
@@ -1500,8 +1528,11 @@ impl App {
         if self.lyrics_scrolled.is_some_and(|s| s.elapsed() > Duration::from_secs(2)) {
             self.lyrics_scrolled = None;
         }
-        if self.overlay == Overlay::Search && self.search.since.is_some_and(|s| s.elapsed() > Duration::from_millis(260)) {
+        if self.overlay == Overlay::Search && old(&self.search.since, 380) {
             self.run_search();
+        }
+        if self.overlay == Overlay::Search && old(&self.search.rest, 450) {
+            self.search_rest();
         }
     }
 
@@ -1937,15 +1968,11 @@ impl App {
     pub fn toggle_kept(&mut self) {
         let Some(c) = self.open.page.collection.clone() else { return };
         if self.is_kept(&c.id) {
-            self.set.saved_collections.retain(|k| k.id != c.id);
-            self.imported.remove(&c.id);
-            self.forget_linked(&c.id);
-            self.done(&tf("Removed “{0}” from your library", &[&c.name]));
-        } else {
-            self.set.saved_collections.insert(0, Collection { added: Some(store::now_iso()), ..c.clone() });
-            self.imported.insert(c.id.clone(), self.open.page.songs.clone());
-            self.done(&tf("Added “{0}” to your library", &[&c.name]));
+            return self.unkeep(&c.id);
         }
+        self.set.saved_collections.insert(0, Collection { added: Some(store::now_iso()), ..c.clone() });
+        self.imported.insert(c.id.clone(), self.open.page.songs.clone());
+        self.done(&tf("Added “{0}” to your library", &[&c.name]));
         store::save("library-tracks.json", &self.imported);
         self.save_settings();
     }
@@ -2273,7 +2300,9 @@ impl App {
     pub fn face(&mut self, artist: &str) -> Option<String> {
         let name = artist.trim().to_lowercase();
         let known = self.faces.get(&name).cloned();
-        if !name.is_empty() && self.faces_asked.insert(name.clone()) {
+        // (One that isn't known takes a search: if there were many lately, it's for another time.)
+        if !name.is_empty() && !self.faces_asked.contains(&name) && (known.is_some() || YT.may_look_aside()) {
+            self.faces_asked.insert(name.clone());
             let (artist, had) = (artist.trim().to_string(), known.clone());
             let find = move || {
                 // Only the very artist: somebody else's face would be worse than none.
@@ -2405,7 +2434,7 @@ impl App {
     /// Looks the songs up on YouTube one after the other. With doubts, a notice offers to go through them.
     pub fn check_songs(&mut self, name: String, songs: Vec<Song>, quietly: bool) {
         let mut seen = HashSet::new();
-        let all: Vec<Song> = songs.into_iter().filter(|s| s.local_path.is_none() && (s.spotify_id.is_some() || s.youtube_id.is_none()) && !s.title.trim().is_empty() && seen.insert(s.key())).take(if quietly { 400 } else { 5000 }).collect();
+        let all: Vec<Song> = songs.into_iter().filter(|s| s.local_path.is_none() && (s.spotify_id.is_some() || s.youtube_id.is_none()) && !s.title.trim().is_empty() && !(quietly && YT.known(s).is_some()) && seen.insert(s.key())).take(if quietly { 400 } else { 5000 }).collect();
         if all.is_empty() {
             if !quietly {
                 self.done(t("Nothing to check: these songs come straight from YouTube Music"));
@@ -2413,13 +2442,26 @@ impl App {
             return;
         }
         let total = all.len();
-        let n = if quietly { 0 } else { self.working(&tf("Checking “{0}”", &[&name])) };
+        let words = if total > crate::manners::SEARCHES { "Checking “{0}” slowly, so YouTube keeps answering" } else { "Checking “{0}”" };
+        let n = if quietly { 0 } else { self.working(&tf(words, &[&name])) };
         let work = move || {
             let next = AtomicUsize::new(0);
             let (found, failed) = (Mutex::new(Vec::new()), AtomicUsize::new(0));
+            let refused = Mutex::new(None);
             std::thread::scope(|s| {
-                for _ in 0..if quietly { 2 } else { 4 } {
+                for _ in 0..if quietly { 1 } else { 2 } {
                     s.spawn(|| loop {
+                        // (Not all at once: whoever searches too much isn't answered any more, and then songs don't play either.)
+                        loop {
+                            match YT.search_pace() {
+                                Some(Duration::ZERO) => break,
+                                Some(left) => std::thread::sleep(left),
+                                None => {
+                                    refused.lock().unwrap().get_or_insert(Error::Refused("search".into()));
+                                    return;
+                                }
+                            }
+                        }
                         let i = next.fetch_add(1, Ordering::SeqCst);
                         let Some(song) = all.get(i) else { break };
                         match YT.review(song) {
@@ -2438,9 +2480,9 @@ impl App {
             });
             let mut found = found.into_inner().unwrap();
             found.sort_by_key(|f| f.0);
-            (all, found)
+            (all, found, refused.into_inner().unwrap())
         };
-        spawn(work, move |app, (all, found)| {
+        spawn(work, move |app, (all, found, refused)| {
             app.drop_notice(n);
             let gone: HashSet<String> = found.iter().filter(|f| f.1.is_some()).map(|f| all[f.0].key()).collect();
             app.missing.retain(|m| !gone.contains(&m.track.key()));
@@ -2451,8 +2493,10 @@ impl App {
             store::save("missing-songs.json", &app.missing);
             let doubts: Vec<Doubtful> = found.into_iter().filter_map(|(i, pick, why, choices)| Some(Doubtful { song: all[i].clone(), why: why?, pick, choices: choices.into_iter().take(5).collect(), settled: false })).collect();
             if doubts.is_empty() {
-                if !quietly {
-                    app.done(&tf("All {0} songs look right", &[&total]));
+                match refused {
+                    _ if quietly => {}
+                    Some(e) => app.fail_by(t("Couldn't check all of the songs"), &e),
+                    None => app.done(&tf("All {0} songs look right", &[&total])),
                 }
                 return;
             }
@@ -2539,7 +2583,7 @@ impl App {
     pub fn search_changed(&mut self) {
         let q = self.search.edit.text.trim().to_lowercase();
         self.search.mine = if q.is_empty() { vec![] } else { self.every_song().into_iter().filter(|s| q.split_whitespace().all(|w| format!("{} {} {}", s.title, s.artist, s.album).to_lowercase().contains(w))).take(6).collect() };
-        self.search.since = Some(Instant::now());
+        (self.search.since, self.search.rest) = (Some(Instant::now()), None);
         self.search.ai = false;
         if q.is_empty() {
             (self.search.songs, self.search.tiles, self.search.busy, self.search.tiles_busy) = (vec![], vec![], false, false);
@@ -2549,53 +2593,104 @@ impl App {
 
     /// The same once more: nobody had answered.
     pub fn search_again(&mut self) {
+        net::knock_search();
         self.search.asked.clear();
         self.run_search();
+        self.search_rest();
     }
 
     fn run_search(&mut self) {
         self.search.since = None;
         let q = self.search.edit.text.trim().to_string();
         if q.is_empty() || q == self.search.asked {
+            // (One letter more, and it's gone again: the rest still waits.)
+            self.search.rest = (!q.is_empty() && !self.search.whole).then(Instant::now);
             return;
         }
+        (self.search.whole, self.search.new, self.search.waits, self.search.have) = (false, false, 0, [false; 5]);
         let number = self.next_number();
         (self.search.number, self.search.busy, self.search.tiles_busy, self.search.asked) = (number, true, true, q.clone());
         self.search.silent = Default::default();
-        let others = q.clone();
-        let why = |what: &str, e: Option<&Error>| e.map(|e| {
-            store::log(&format!("search: no {what}: {e}"));
-            e.silent()
-        });
-        spawn(move || ytm::search_songs(&q), move |app, found| {
+        self.search.rest = Some(Instant::now());
+        let work = move || crate::pages::kept(&format!("search songs {}", q.to_lowercase()), SEARCHED, || ytm::search_songs(&q).map(|songs| Page { songs, ..Default::default() }));
+        spawn(work, move |app, found| {
             if app.search.number == number {
                 app.search.busy = false;
-                app.search.silent[0] = why("songs", found.as_ref().err());
-                app.search.songs = found.unwrap_or_default();
-                // (The first ones come first: the last one asked for is.)
-                app.search.songs.iter().take(12).rev().for_each(|s| crate::ai::look(s, true));
-                // (The first one is what most people play.)
-                if let Some(s) = app.search.songs.first() {
-                    YT.warm(s.clone(), false);
+                app.search.silent[0] = unanswered("songs", found.as_ref().err());
+                app.search.songs = found.unwrap_or_default().songs;
+                if app.search.rest.is_none() {
+                    app.search_found();
                 }
             }
         });
-        let work = move || {
-            std::thread::scope(|s| {
-                let (a, b, c) = (s.spawn(|| ytm::search_artists(&others)), s.spawn(|| ytm::search_albums(&others)), s.spawn(|| ytm::search_playlists(&others)));
-                [a, b, c].map(|t| t.join().unwrap_or_else(|_| net::other("it broke off")))
-            })
-        };
-        spawn(work, move |app, all| {
-            if app.search.number == number {
-                app.search.tiles_busy = false;
-                app.search.tiles.clear();
-                for (n, (found, (what, most))) in all.into_iter().zip([("artists", 6), ("albums", 12), ("playlists", 12)]).enumerate() {
-                    app.search.silent[n + 1] = why(what, found.as_ref().err());
-                    app.search.tiles.extend(found.unwrap_or_default().into_iter().take(most));
+    }
+
+    /// The typing rests: now the others as well, and a closer look at the songs. (That's most of the questions of a search. They
+    /// used to be asked with every short pause between two letters.)
+    fn search_rest(&mut self) {
+        (self.search.rest, self.search.whole) = (None, true);
+        if self.search.asked.is_empty() {
+            return;
+        }
+        if !self.search.busy {
+            self.search_found();
+        }
+        self.search_tab();
+    }
+
+    /// Asks for what the open tab shows, if it isn't here yet: a bit of everything for "All", and more of it for a single kind.
+    pub fn search_tab(&mut self) {
+        let tab = (self.search.filter as usize).min(4);
+        if !self.search.whole || std::mem::replace(&mut self.search.have[tab], true) {
+            return;
+        }
+        if tab == 1 {
+            // (Songs are here already. What was found for other words isn't shown later.)
+            if !self.search.new && self.search.waits == 0 {
+                self.search.tiles.clear();
+                self.search.tiles_busy = false;
+            }
+            return;
+        }
+        let (number, q) = (self.search.number, self.search.asked.to_lowercase());
+        let (what, ask): (&str, fn(&str) -> net::Result<Vec<Tile>>) = [("all", ytm::search_all as _), ("songs", ytm::search_all as _), ("artists", ytm::search_artists as _), ("albums", ytm::search_albums as _), ("playlists", ytm::search_playlists as _)][tab];
+        self.search.waits += 1;
+        self.search.tiles_busy = true;
+        let work = move || crate::pages::kept(&format!("search {what} {q}"), SEARCHED, || ask(&q).map(|items| Page { sections: if items.is_empty() { vec![] } else { vec![Section { items, ..Default::default() }] }, ..Default::default() }));
+        spawn(work, move |app, found| {
+            let s = &mut app.search;
+            if s.number != number {
+                return;
+            }
+            s.waits -= 1;
+            s.tiles_busy = s.waits > 0;
+            if !std::mem::replace(&mut s.new, true) {
+                s.tiles.clear();
+            }
+            let silent = unanswered(what, found.as_ref().err());
+            let found: Vec<Tile> = found.unwrap_or_default().sections.into_iter().flat_map(|s| s.items).collect();
+            for (n, kind) in [TileKind::Artist, TileKind::Album, TileKind::Playlist].into_iter().enumerate() {
+                // (All there is of a kind doesn't give way to a few of it.)
+                if tab == n + 2 || tab == 0 && !s.have[n + 2] {
+                    s.silent[n + 1] = silent;
+                    if silent.is_none() {
+                        s.tiles.retain(|t| t.kind != kind);
+                        s.tiles.extend(found.iter().filter(|t| t.kind == kind).cloned());
+                    }
                 }
             }
+            s.tiles.sort_by_key(|t| match t.kind { TileKind::Artist => 0, TileKind::Album => 1, _ => 2 });
         });
+    }
+
+    /// The songs of a search are here to stay.
+    fn search_found(&mut self) {
+        // (The first ones come first: the last one asked for is.)
+        self.search.songs.iter().take(12).rev().for_each(|s| crate::ai::look(s, true));
+        // (The first one is what most people play.)
+        if let Some(s) = self.search.songs.first() {
+            YT.warm(s.clone(), false);
+        }
     }
 
     /// Something was picked: remembered under the empty box.

@@ -148,6 +148,8 @@ impl App {
             for (_, name) in names.into_iter().take(12) {
                 if let Some(a) = r.artists.iter().find(|a| a.name.eq_ignore_ascii_case(&name)) {
                     keep.insert(a.id.clone());
+                } else if !crate::yt::YT.may_look_aside() {
+                    continue; // (a search, and there were many: the next time)
                 } else if let Some(f) = ytm::find_artist(&name).filter(|f| f.title.eq_ignore_ascii_case(&name)) {
                     let id = f.id.unwrap_or_default();
                     keep.insert(id.clone());
