@@ -18,7 +18,13 @@ struct News {
     fixed: &'static [&'static str],
 }
 
-const ALL: [News; 13] = [
+const ALL: [News; 14] = [
+    News {
+        version: "2027.1.2.3",
+        added: &[],
+        changes: &["When YouTube refuses, Yield asks it far less, and tries again by itself", "A playlist goes on by itself with songs Yield knows already"],
+        fixed: &[],
+    },
     News {
         version: "2027.1.2.2",
         added: &[],

@@ -18,7 +18,7 @@ const FEATURED: &str = "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ=";
 const COMMUNITY: &str = "EgeKAQQoAEABagoQCRAFEAoQAxAE";
 
 pub fn post(endpoint: &str, mut body: Value) -> Result<Value> {
-    body["context"] = json!({"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": "en", "gl": "US"}});
+    body["context"] = net::website("WEB_REMIX");
     net::youtube("music.youtube.com", endpoint, &body, &[("Origin", "https://music.youtube.com")])
 }
 

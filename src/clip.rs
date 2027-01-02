@@ -7,7 +7,7 @@
 
 use crate::decode::Decoder;
 use crate::model::Song;
-use crate::net::Result;
+use crate::net::{self, Error, Result};
 use crate::store;
 use crate::yt::{Source, YT};
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,10 @@ fn look(t: &Song, closed: &Arc<AtomicBool>) -> Result<Option<Clip>> {
         if YT.moves(&id)? {
             return Ok(Some(Clip { id, parts: vec![(0.0, 0.0)], looked: 0 }));
         }
+    }
+    // (A video is only looked for while there's room for a search nobody waits for.)
+    if !net::room_to_search() {
+        return Err(Error::Refused("no search for a video right now".into()));
     }
     let mut song = None;
     for c in YT.official_videos(t)?.into_iter().take(3) {

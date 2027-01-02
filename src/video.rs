@@ -582,7 +582,9 @@ impl Video {
             }
             let song = song.clone();
             let _ = std::thread::Builder::new().name("video".into()).spawn(move || {
-                if let Err(e) = run(&shared, &song) {
+                if let Err(e) = run(&shared, &song)
+                    && !crate::net::search_rests().is_some_and(|_| matches!(e, crate::net::Error::Refused(_)))
+                {
                     log(&format!("video: {}: {e}", song.title));
                 }
                 // Nothing of it stays, not even the memory of its pictures.

@@ -30,6 +30,10 @@ const NO_SEARCH: Duration = Duration::from_secs(60 * 60);
 const RESTS: [u64; 6] = [45, 120, 300, 600, 900, 1200];
 /// Somebody who clicks doesn't have to wait that long, but not every click is a question either.
 const KNOCK: Duration = Duration::from_secs(12);
+/// Searches are blocked for the whole connection, and asking again can make that last longer. So a click on a song lets one
+/// through only after this long, and "Try again" after a minute.
+pub const SEARCH_CLICK: Duration = Duration::from_secs(300);
+pub const SEARCH_AGAIN: Duration = Duration::from_secs(60);
 /// One song that's refused while others aren't: it's left alone for this long.
 const ALONE: Duration = Duration::from_secs(600);
 
@@ -202,10 +206,16 @@ impl Searches {
         }
     }
 
-    pub fn knock(&mut self, now: Instant) {
-        if self.last.is_none_or(|l| now.duration_since(l) >= KNOCK) {
+    /// Somebody wants one now: it may go out if the last one is `apart` ago.
+    pub fn knock(&mut self, apart: Duration, now: Instant) {
+        if self.last.is_none_or(|l| now.duration_since(l) >= apart) {
             self.until = None;
         }
+    }
+
+    /// How long none goes out yet.
+    pub fn rests(&self, now: Instant) -> Option<Duration> {
+        self.until.filter(|u| *u > now).map(|u| u - now)
     }
 }
 
@@ -411,13 +421,21 @@ mod tests {
         assert!(!q.may(t + s(60)) && q.may(t + s(62)));
         q.said(true, t + s(62));
         assert!(!q.may(t + s(200)), "longer every time");
-        // Somebody clicks: one goes out, but not one with every click.
-        q.knock(t + s(65));
-        assert!(!q.may(t + s(65)));
-        q.knock(t + s(80));
-        assert!(q.may(t + s(80)));
-        q.said(false, t + s(81));
-        assert!(q.may(t + s(82)) && q.times == 0);
+        assert_eq!(q.rests(t + s(200)), Some(s(42)));
+        q.said(true, t + s(243));
+        // Somebody clicks on one song after the other for six minutes: only one search goes out.
+        let out = (244..=600).step_by(4).filter(|n| {
+            q.knock(SEARCH_CLICK, t + s(*n));
+            q.may(t + s(*n)) && { q.said(true, t + s(*n)); true }
+        });
+        assert_eq!(out.collect::<Vec<_>>(), [364]);
+        // "Try again" is a wish of its own.
+        q.knock(SEARCH_AGAIN, t + s(400));
+        assert!(!q.may(t + s(400)));
+        q.knock(SEARCH_AGAIN, t + s(430));
+        assert!(q.may(t + s(430)));
+        q.said(false, t + s(431));
+        assert!(q.may(t + s(432)) && q.times == 0 && q.rests(t + s(432)).is_none());
     }
 
     #[test]

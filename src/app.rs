@@ -1122,6 +1122,11 @@ pub struct App {
     waited: u32,
     /// Until it lets songs through again, it goes on with what's on this PC.
     only_here: bool,
+    /// The song that starts comes on by itself (the next of the list, or the same once more), nobody clicked on it.
+    by_itself: bool,
+    came: bool,
+    /// When it was last said that it goes on with songs that need no search.
+    told_known: Option<Instant>,
     /// What's whole in the song cache, and when that was looked at.
     cached: (Option<Instant>, Vec<Song>),
     /// When the song cache was last looked at, and what it depends on: nothing is worked out again while that's the same.
@@ -1379,6 +1384,9 @@ impl App {
             again_at: None,
             waited: 0,
             only_here: false,
+            by_itself: false,
+            came: false,
+            told_known: None,
             cached: (None, vec![]),
             cache_seen: (None, None),
             counted: (None, 0),
@@ -1516,6 +1524,7 @@ impl App {
             let number = self.again_at.take().map(|a| a.1);
             if let Some(s) = self.current.clone().filter(|_| number == Some(self.play_number) && !self.player.loaded()) {
                 let (at, hold) = (self.resume_at, self.hold);
+                self.by_itself = true;
                 self.start(s, at, hold);
             }
         }
@@ -1707,15 +1716,24 @@ impl App {
         self.cut_off() && !self.is_here(s)
     }
 
+    /// It plays while YouTube refuses: it's on this PC, or only searches are refused and this one was looked up before.
+    fn still_plays(&self, s: &Track) -> bool {
+        self.is_here(s) || YT.rests().is_none() && YT.known(s).is_some()
+    }
+
     /// The next song in the queue that's on this PC; the queue goes on from there.
     fn next_here(&mut self) -> Option<Song> {
-        if let Some(i) = self.up_next.iter().position(|s| self.is_here(s)) {
+        self.next_that(Self::is_here)
+    }
+
+    fn next_that(&mut self, fits: fn(&Self, &Track) -> bool) -> Option<Song> {
+        if let Some(i) = self.up_next.iter().position(|s| fits(self, s)) {
             return Some(self.up_next.remove(i));
         }
         let n = self.order.len();
         let from = ((self.order_pos + 1).max(0) as usize).min(n);
         let around = if self.repeat == Repeat::All { from } else { 0 };
-        let i = (from..n).chain(0..around).find(|i| self.is_here(&self.context[self.order[*i]]))?;
+        let i = (from..n).chain(0..around).find(|i| fits(self, &self.context[self.order[*i]]))?;
         self.order_pos = i as i64;
         Some(self.context[self.order[i]].clone())
     }
@@ -2593,7 +2611,7 @@ impl App {
 
     /// The same once more: nobody had answered.
     pub fn search_again(&mut self) {
-        net::knock_search();
+        net::knock_search(crate::manners::SEARCH_AGAIN);
         self.search.asked.clear();
         self.run_search();
         self.search_rest();
@@ -3113,7 +3131,8 @@ impl App {
         let before = self.before.clone().filter(|_| blend.is_some());
         self.play_number = number;
         (self.finding, self.wanted, self.again_at) = (None, false, None);
-        YT.knock(&s);
+        self.came = std::mem::take(&mut self.by_itself);
+        YT.knock(&s, !self.came);
         if let Some(c) = self.current.take().filter(|c| !Arc::ptr_eq(c, &s)) {
             self.history.retain(|h| h.key() != c.key());
             self.history.insert(0, c);
@@ -3165,7 +3184,7 @@ impl App {
                         store::log(&format!("play: took {:?} to start", since.elapsed()));
                     }
                     (app.failures, app.tried, app.waited) = (0, Default::default(), 0);
-                    app.only_here &= YT.rests().is_some();
+                    app.only_here &= YT.rests().is_some() || net::search_rests().is_some();
                     // (A file that doesn't say how long it is: what the song's list says, then.)
                     let length = if length > 1.0 { length } else { app.current.as_ref().map_or(0.0, |s| s.duration) };
                     app.length = length;
@@ -3246,7 +3265,7 @@ impl App {
                 }
             });
         }
-        if let (Error::Refused(_), Some(rest)) = (&e, YT.rests()) {
+        if let (Error::Refused(_), Some(rest)) = (&e, YT.rests().or_else(net::search_rests)) {
             return self.wait_for_youtube(rest, &e);
         }
         self.failures += 1;
@@ -3274,8 +3293,15 @@ impl App {
     /// itself. Until then there may be something to listen to on this PC.
     fn wait_for_youtube(&mut self, rest: Duration, e: &Error) {
         self.failures = 0;
-        if self.only_here {
-            if let Some(s) = self.next_here() {
+        // Only searches are refused: a list goes on by itself with the songs that were looked up before.
+        let searches = YT.rests().is_none();
+        if self.only_here || searches && self.came && !self.hold {
+            if let Some(s) = self.next_that(Self::still_plays) {
+                if !self.only_here && self.told_known.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
+                    self.told_known = Some(Instant::now());
+                    self.tell(t("YouTube takes no searches right now, so it goes on with songs Yield knows already"));
+                }
+                self.by_itself = true;
                 return self.start(s, 0.0, false);
             }
         }
@@ -3289,16 +3315,17 @@ impl App {
         store::log(&format!("play: waits {} s for YouTube: {e}", rest.as_secs()));
         let minutes = rest.as_secs().div_ceil(60).max(1);
         let words = if minutes == 1 { t("YouTube is turning this connection away. Trying again in a minute").to_string() } else { tf("YouTube is turning this connection away. Trying again in {0} minutes", &[&minutes]) };
-        let here = self.up_next.iter().any(|s| self.is_here(s)) || self.context.iter().any(|s| self.is_here(s));
-        if here {
+        let more = self.up_next.iter().any(|s| self.still_plays(s)) || self.context.iter().any(|s| self.still_plays(s));
+        if more {
             self.offer(&words, |a| {
                 a.only_here = true;
-                if let Some(s) = a.next_here() {
+                if let Some(s) = a.next_that(Self::still_plays) {
+                    a.by_itself = true;
                     a.start(s, 0.0, false);
                 }
             });
             if let Some(n) = &mut self.notice {
-                n.tip = "Click to play what's on this PC";
+                n.tip = if searches { "Click to go on with songs Yield knows already" } else { "Click to play what's on this PC" };
             }
         } else {
             self.notice(&words, Tone::Bad, Some(reading(&words, 6.5)), None);
@@ -3353,6 +3380,7 @@ impl App {
         }
         if !self.up_next.is_empty() {
             let s = self.up_next.remove(0);
+            self.by_itself = true;
             return self.start(s, 0.0, false);
         }
         if self.order.is_empty() {
@@ -3377,6 +3405,7 @@ impl App {
         if self.stays_silent(&s) {
             return self.stop_here(); // (only the one that just played was left)
         }
+        self.by_itself = true;
         self.start(s, 0.0, false);
     }
 

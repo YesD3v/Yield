@@ -310,7 +310,7 @@ impl Detour {
         let phones = self.phones.load(Ordering::Relaxed);
         let (first, other) = if phones { (PHONES, usual) } else { (usual, PHONES) };
         let answer = ask(first);
-        if !matches!(answer, Err(Error::Status(403))) || self.neither.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+        if !matches!(answer, Err(Error::Status(403))) || self.neither.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_secs(600)) {
             return answer;
         }
         let second = ask(other);
@@ -343,15 +343,28 @@ const GUEST_FILE: &str = "web-visitor.json";
 /// Searches are what YouTube refuses first, for the whole connection, while everything else still works.
 static NO_SEARCH: LazyLock<Mutex<crate::manners::Searches>> = LazyLock::new(Mutex::default);
 
-/// Somebody wants it now: one search may go out again.
-pub fn knock_search() {
-    NO_SEARCH.lock().unwrap().knock(Instant::now());
+/// Somebody wants it now: one search may go out again, if the last one is long enough ago.
+pub fn knock_search(apart: Duration) {
+    NO_SEARCH.lock().unwrap().knock(apart, Instant::now());
+}
+
+/// How long no search goes out, because YouTube refused one.
+pub fn search_rests() -> Option<Duration> {
+    NO_SEARCH.lock().unwrap().rests(Instant::now())
+}
+
+/// Who asks: one of YouTube's own websites, in the version of today. Which country that's from isn't said: YouTube goes by the
+/// connection, and "US" for everybody was wrong for most.
+pub fn website(name: &str) -> Value {
+    let (y, m, d) = crate::store::civil(crate::store::now_secs() / 86_400);
+    let v = if name == "WEB" { format!("2.{y}{m:02}{d:02}.00.00") } else { format!("1.{y}{m:02}{d:02}.01.00") };
+    serde_json::json!({ "client": { "clientName": name, "clientVersion": v, "hl": "en" } })
 }
 
 /// Whether there's room for a search nobody waits for.
 pub fn room_to_search() -> bool {
     let now = Instant::now();
-    NO_SEARCH.lock().unwrap().is_open(now) && ASKED.lock().unwrap().of("search", now) < 60
+    NO_SEARCH.lock().unwrap().is_open(now) && ASKED.lock().unwrap().of("search", now) < 40
 }
 
 /// What was asked of YouTube in the last hour.
@@ -386,7 +399,7 @@ pub fn youtube(host: &str, endpoint: &str, body: &Value, headers: &[(&str, &str)
             return Err(Error::Status(403));
         }
         ASKED.lock().unwrap().add(endpoint, Instant::now());
-        let answer = refuses(host).and_then(|_| post_json(&format!("https://{host}/youtubei/v1/{endpoint}?prettyPrint=false"), body, headers));
+        let answer = refuses(host).and_then(|_| refuses(endpoint)).and_then(|_| post_json(&format!("https://{host}/youtubei/v1/{endpoint}?prettyPrint=false"), body, headers));
         if let Err(Error::Status(n @ (403 | 429))) = &answer {
             say_asked(endpoint, *n);
         }

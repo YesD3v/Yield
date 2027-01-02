@@ -546,7 +546,7 @@ impl YouTube {
     fn new_visitor() -> Result<String> {
         let usual = if net::detoured() { Err(Error::Status(403)) } else { net::refuses("visitor").and_then(|_| net::refuses(SITE)).and_then(|_| Self::visitor_from_page()) };
         let Err(Error::Status(_) | Error::Other(_)) = usual else { return usual };
-        let body = json!({"context": {"client": {"clientName": "WEB", "clientVersion": "2.20260708.00.00", "hl": "en", "gl": "US"}}});
+        let body = json!({"context": net::website("WEB")});
         let v = net::refuses("visitor").and_then(|_| net::youtube(SITE, "visitor_id", &body, &[("Origin", "https://www.youtube.com")]))?;
         text(&v, "/responseContext/visitorData").filter(|id| !id.is_empty()).map_or(usual, |id| Ok(id.into()))
     }
@@ -679,9 +679,12 @@ impl YouTube {
         self.manners.lock().unwrap().rests(Instant::now())
     }
 
-    /// Somebody clicked on a song: that's worth a question, also while nobody asks.
-    pub fn knock(&self, t: &Track) {
-        net::knock_search();
+    /// A song starts: that's worth a question, also while nobody asks. Worth a search only if somebody clicked on it
+    /// (`wanted`), not if it came on by itself.
+    pub fn knock(&self, t: &Track, wanted: bool) {
+        if wanted {
+            net::knock_search(crate::manners::SEARCH_CLICK);
+        }
         let id = self.known(t);
         self.manners.lock().unwrap().knock(id.as_deref(), Instant::now());
     }
@@ -1349,7 +1352,7 @@ impl Candidate {
 
 /// YouTube's own search (not YouTube Music's).
 pub fn search_videos(query: &str) -> Result<Vec<Candidate>> {
-    let body = json!({"query": query, "params": "EgIQAQ==", "context": {"client": {"clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "en", "gl": "US"}}});
+    let body = json!({"query": query, "params": "EgIQAQ==", "context": net::website("WEB")});
     let v = net::youtube(SITE, "search", &body, &[("Origin", "https://www.youtube.com")])?;
     let read = |r: &Value| {
         let id = text(r, "/videoId")?;
