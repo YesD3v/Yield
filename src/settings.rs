@@ -2410,8 +2410,8 @@ fn about(app: &mut App, ui: &mut Ui, r: &mut Rows) {
     let p = ui.p;
     emblem(ui, r);
     r.card(ui);
-    if r.button(ui, &icons::KOFI, "Support me on Ko-fi", "Yield and everything else I make is free, and I don't earn anything from it", (Some(&icons::OPEN), "Open Ko-fi")) {
-        crate::win::open(crate::welcome::KOFI);
+    if r.button(ui, &icons::HEART_FULL, "Support me on Patreon", "Yield is free for everybody. Your support gives me more time to work on it", (Some(&icons::OPEN), "Open Patreon")) {
+        crate::win::open(crate::welcome::PATREON);
     }
     r.card(ui);
     crate::update::settings(app, ui, r);

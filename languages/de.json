@@ -903,7 +903,6 @@
   "Nigeria": "Nigeria",
   "Nightcore": "Nightcore",
   "No": "Kein",
-  "No ads, nothing to buy: I don't earn anything from Yield or my other projects. If you like it, you can support me on Ko-fi.": "Keine Werbung, nichts zu kaufen: Ich verdiene weder an Yield noch an meinen anderen Projekten etwas. Wenn es dir gefällt, kannst du mich auf Ko-fi unterstützen.",
   "No albums found for “{0}”.": "Keine Alben zu „{0}“ gefunden.",
   "No artists found for “{0}”.": "Keine Künstler zu „{0}“ gefunden.",
   "No background, three lines": "Kein Hintergrund, drei Zeilen",
@@ -1007,7 +1006,6 @@
   "Open": "Öffnen",
   "Open Album": "Album öffnen",
   "Open and close": "Öffnen und schließen",
-  "Open Ko-fi": "Ko-fi öffnen",
   "Open Library": "Bibliothek öffnen",
   "Open or close the sidebar": "Seitenleiste öffnen oder schließen",
   "Open the sidebar": "Seitenleiste öffnen",
@@ -1337,7 +1335,6 @@
   "Style": "Stil",
   "Suggested for you": "Vorschlag für dich",
   "Support": "Support",
-  "Support me on Ko-fi": "Unterstütze mich auf Ko-fi",
   "Sure?": "Sicher?",
   "Sure? Click again to remove": "Sicher? Zum Entfernen noch einmal klicken",
   "Sure? It can't be undone": "Sicher? Das lässt sich nicht rückgängig machen",
@@ -1507,7 +1504,6 @@
   "Wrong or badly timed? Try another place's": "Falsch oder unpassend? Nimm den von woanders",
   "Wrong song?": "Falscher Song?",
   "Yield": "Yield",
-  "Yield and everything else I make is free, and I don't earn anything from it": "Yield und alles andere, was ich mache, ist kostenlos, und ich verdiene nichts daran",
   "Yield can't change files in {0}. Move Yield.AppImage to a folder you own, like Documents, and try again.": "Yield kann in {0} keine Dateien ändern. Verschieb Yield.AppImage in einen eigenen Ordner, etwa Dokumente, und versuch es noch einmal.",
   "Yield can't change files in {0}. Move Yield.exe to a folder you own, like Documents, and try again.": "Yield kann in {0} nichts ändern. Verschiebe Yield.exe in einen eigenen Ordner, zum Beispiel Dokumente, und versuch es noch einmal.",
   "Yield can't make an icon out of that file": "Aus dieser Datei kann Yield kein Symbol machen",
@@ -2210,5 +2206,10 @@
   "Couldn't check all of the songs": "Nicht alle Songs konnten geprüft werden",
   "Yield asks YouTube far less, while you type and after an import, so it keeps answering": "Yield fragt YouTube viel weniger, während du tippst und nach einem Import, damit es weiter antwortet",
   "Albums can be removed from your library, also the ones that are only there because of your songs": "Alben lassen sich aus deiner Bibliothek entfernen, auch die, die nur wegen deiner Songs da sind",
-  "An album you removed no longer comes back after a restart": "Ein Album, das du entfernt hast, ist nach einem Neustart nicht mehr zurück"
+  "An album you removed no longer comes back after a restart": "Ein Album, das du entfernt hast, ist nach einem Neustart nicht mehr zurück",
+  "Support me on Patreon": "Unterstütze mich auf Patreon",
+  "Open Patreon": "Patreon öffnen",
+  "Yield is free for everybody. Your support gives me more time to work on it": "Yield ist für alle kostenlos. Mit deiner Unterstützung habe ich mehr Zeit dafür",
+  "No ads, no account, and nothing is locked. If you like Yield, you can support me on Patreon. That gives me more time to work on it.": "Keine Werbung, kein Konto, und nichts ist gesperrt. Wenn dir Yield gefällt, kannst du mich auf Patreon unterstützen. So habe ich mehr Zeit dafür.",
+  "If you like Yield, you can support me on Patreon now, in Settings under About. Yield stays free for everybody": "Wenn dir Yield gefällt, kannst du mich jetzt auf Patreon unterstützen, in den Einstellungen unter Info. Yield bleibt für alle kostenlos"
 }

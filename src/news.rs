@@ -18,7 +18,13 @@ struct News {
     fixed: &'static [&'static str],
 }
 
-const ALL: [News; 12] = [
+const ALL: [News; 13] = [
+    News {
+        version: "2027.1.2.2",
+        added: &[],
+        changes: &["If you like Yield, you can support me on Patreon now, in Settings under About. Yield stays free for everybody"],
+        fixed: &[],
+    },
     News {
         version: "2027.1.2",
         added: &[],

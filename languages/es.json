@@ -903,7 +903,6 @@
   "Nigeria": "Nigeria",
   "Nightcore": "Nightcore",
   "No": "Sin",
-  "No ads, nothing to buy: I don't earn anything from Yield or my other projects. If you like it, you can support me on Ko-fi.": "Sin anuncios y sin nada que comprar: no gano nada con Yield ni con mis otros proyectos. Si te gusta, puedes apoyarme en Ko-fi.",
   "No albums found for “{0}”.": "No hay álbumes para “{0}”.",
   "No artists found for “{0}”.": "No hay artistas para “{0}”.",
   "No background, three lines": "Sin fondo, tres líneas",
@@ -1007,7 +1006,6 @@
   "Open": "Abrir",
   "Open Album": "Abrir álbum",
   "Open and close": "Abrir y cerrar",
-  "Open Ko-fi": "Abrir Ko-fi",
   "Open Library": "Abrir Biblioteca",
   "Open or close the sidebar": "Abrir o cerrar la barra lateral",
   "Open the sidebar": "Abrir la barra lateral",
@@ -1337,7 +1335,6 @@
   "Style": "Estilo",
   "Suggested for you": "Sugerencia para ti",
   "Support": "Soporte",
-  "Support me on Ko-fi": "Apóyame en Ko-fi",
   "Sure?": "¿Seguro?",
   "Sure? Click again to remove": "¿Seguro? Haz clic otra vez para eliminar",
   "Sure? It can't be undone": "¿Seguro? No se puede deshacer",
@@ -1507,7 +1504,6 @@
   "Wrong or badly timed? Try another place's": "¿Equivocada o mal sincronizada? Prueba la de otro sitio",
   "Wrong song?": "¿No es la canción?",
   "Yield": "Yield",
-  "Yield and everything else I make is free, and I don't earn anything from it": "Yield y todo lo demás que hago es gratis, y no gano nada con ello",
   "Yield can't change files in {0}. Move Yield.AppImage to a folder you own, like Documents, and try again.": "Yield no puede cambiar archivos en {0}. Mueve Yield.AppImage a una carpeta tuya, como Documentos, e inténtalo de nuevo.",
   "Yield can't change files in {0}. Move Yield.exe to a folder you own, like Documents, and try again.": "Yield no puede cambiar archivos en {0}. Mueve Yield.exe a una carpeta tuya, como Documentos, e inténtalo otra vez.",
   "Yield can't make an icon out of that file": "Yield no puede hacer un icono con ese archivo",
@@ -2210,5 +2206,10 @@
   "Couldn't check all of the songs": "No se pudieron revisar todas las canciones",
   "Yield asks YouTube far less, while you type and after an import, so it keeps answering": "Yield le pregunta mucho menos a YouTube, mientras escribes y después de importar, para que siga respondiendo",
   "Albums can be removed from your library, also the ones that are only there because of your songs": "Los álbumes se pueden quitar de tu biblioteca, también los que solo están por tus canciones",
-  "An album you removed no longer comes back after a restart": "Un álbum que quitaste ya no vuelve después de reiniciar"
+  "An album you removed no longer comes back after a restart": "Un álbum que quitaste ya no vuelve después de reiniciar",
+  "Support me on Patreon": "Apóyame en Patreon",
+  "Open Patreon": "Abrir Patreon",
+  "Yield is free for everybody. Your support gives me more time to work on it": "Yield es gratis para todos. Tu apoyo me da más tiempo para trabajar en él",
+  "No ads, no account, and nothing is locked. If you like Yield, you can support me on Patreon. That gives me more time to work on it.": "Sin anuncios, sin cuenta y sin nada bloqueado. Si te gusta Yield, puedes apoyarme en Patreon. Así tengo más tiempo para trabajar en él.",
+  "If you like Yield, you can support me on Patreon now, in Settings under About. Yield stays free for everybody": "Si te gusta Yield, ahora puedes apoyarme en Patreon, en Ajustes, en Acerca de. Yield sigue siendo gratis para todos"
 }

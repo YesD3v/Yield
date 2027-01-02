@@ -100,11 +100,11 @@ const PAGES: [Page; 14] = [
 ];
 
 /// The very last page. Every way out of the tour leads here first, and only from here does it close.
-const THANKS: Page = Page { kind: Kind::Thanks, title: "Free, like everything I make", about: "No ads, nothing to buy: I don't earn anything from Yield or my other projects. If you like it, you can support me on Ko-fi.", steps: &[], long: 1.0, color: 0xFFFF8A8C };
+const THANKS: Page = Page { kind: Kind::Thanks, title: "Free, like everything I make", about: "No ads, no account, and nothing is locked. If you like Yield, you can support me on Patreon. That gives me more time to work on it.", steps: &[], long: 1.0, color: 0xFFFF8A8C };
 const LAST: usize = PAGES.len();
 
-/// Where Yield's maker takes a coffee.
-pub const KOFI: &str = "https://ko-fi.com/yesd3v";
+/// Where people can support Yield's maker.
+pub const PATREON: &str = "https://www.patreon.com/YesDev";
 /// Where people say what they'd like, and what doesn't work.
 pub const FEEDBACK: &str = "https://yesdev.net/yield/feedback";
 
@@ -464,7 +464,7 @@ fn thanks(ui: &mut Ui, pg: &Page, come: f32) -> Option<usize> {
     let tall = 112.0 + 30.0 + th + 14.0 + ah + 34.0 + 46.0;
     let mut y = ((ui.h - tall) / 2.0).max(56.0);
     let cx = ui.w / 2.0;
-    // Ko-fi's cup, with a few hearts rising from it like steam.
+    // A big heart, with a few small ones rising from it.
     let b = rect(cx - 56.0, y, 112.0, 112.0);
     for i in 0..5 {
         let f = i as f32;
@@ -481,7 +481,7 @@ fn thanks(ui: &mut Ui, pg: &Page, come: f32) -> Option<usize> {
     ui.g.shadow(b, 32.0, 30.0, 12.0, if p.light { 0.16 } else { 0.4 });
     ui.g.fill(b, 32.0, if p.light { Color::rgb(1.0, 1.0, 1.0) } else { Color::hex(0xFF17181C).mix(red, 0.06) });
     ui.g.edge(b, 32.0, 1.0, red.alpha(0.4));
-    ui.g.icon(&icons::KOFI, b, 62.0, red);
+    ui.g.icon(&icons::HEART_FULL, b, 62.0, red);
     ui.g.pop_layer();
     ui.g.pop_move();
     y += 112.0 + 30.0;
@@ -491,14 +491,14 @@ fn thanks(ui: &mut Ui, pg: &Page, come: f32) -> Option<usize> {
     let r = rect(cx - aw / 2.0, y, aw, ah + 8.0);
     enter(ui, come, 3.0, 0.0, r, |ui| { ui.g.text(t(pg.about), r, &small, p.subtle); });
     y += ah + 34.0;
-    let (give, on) = (t("Support me on Ko-fi"), t("Start listening"));
+    let (give, on) = (t("Support me on Patreon"), t("Start listening"));
     let (gw, ow) = (ui.pill_width(give, true).max(200.0), ui.pill_width(on, false).max(150.0));
     let x = cx - (gw + 12.0 + ow) / 2.0;
     let mut to = None;
     let r = rect(x, y, gw + 12.0 + ow, 46.0);
     enter(ui, come, 4.5, 0.0, r, |ui| {
-        if ui.pill(id("tour kofi"), give, Some(&icons::KOFI), rect(x, y, gw, 46.0), true) {
-            crate::win::open(KOFI);
+        if ui.pill(id("tour patreon"), give, Some(&icons::HEART_FULL), rect(x, y, gw, 46.0), true) {
+            crate::win::open(PATREON);
         }
         if ui.pill(id("tour done"), on, None, rect(x + gw + 12.0, y, ow, 46.0), false) {
             to = Some(LAST + 1);
